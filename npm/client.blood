@@ -155,21 +155,40 @@ fn registry_options(client: Client, name: str) -> Vec<str> {
     options
 }
 
-/// The call that prints `field` of one version of the package `name` as JSON. `version` can be a dist-tag.
+/// The options of each question about the package `name`.
 ///
-/// The options say again what a file with settings could change. The client does not repeat a question
-/// itself, because `ask` does. npm would look for a newer npm each time that its cache is empty.
+/// They say again what a file with settings could change. The client does not repeat a question itself,
+/// because `answer_to` does. pnpm before 12.11 repeats it anyway. npm would look for a newer npm each
+/// time that its cache is empty.
 // @mara implements REQ-NPM-ASK
 // @mara implements REQ-NPM-CLIENT
-pub fn view_call(client: Client, name: str, version: str, field: str) -> Vec<str> {
-    let words: Vec<str> = [client.name(), "view", "$name@$version", field.clone(), "--json"]
-    for option in registry_options(client, name) { words.push(option.clone()) }
+fn question_options(client: Client, name: str) -> Vec<str> {
+    let words = registry_options(client, name)
     let own: Vec<str> = if client is .Npm {
         ["--offline=false", "--workspaces=false", "--update-notifier=false", "--fetch-retries=0", "--fetch-timeout=60000"]
     } else {
         ["--config.prefer-offline=false", "--config.offline=false", "--config.fetch-retries=0", "--config.fetch-timeout=60000"]
     }
     for option in own { words.push(option.clone()) }
+    words
+}
+
+/// The call that prints `field` of one version of the package `name` as JSON. `version` can be a dist-tag.
+// @mara implements REQ-NPM-ASK
+pub fn view_call(client: Client, name: str, version: str, field: str) -> Vec<str> {
+    let words: Vec<str> = [client.name(), "view", "$name@$version", field.clone(), "--json"]
+    for option in question_options(client, name) { words.push(option.clone()) }
+    words
+}
+
+/// The call that prints each dist-tag of the package `name` as a line `TAG: VERSION`.
+///
+/// npm writes only an error as JSON, and pnpm refuses the option.
+// @mara implements REQ-NPM-ASK
+pub fn tags_call(client: Client, name: str) -> Vec<str> {
+    let words: Vec<str> = [client.name(), "dist-tag", "ls", name.clone()]
+    if client is .Npm { words.push("--json") }
+    for option in question_options(client, name) { words.push(option.clone()) }
     words
 }
 
@@ -188,8 +207,12 @@ pub fn publish_call(client: Client, file: str, name: str, tag: str, dry_run: boo
     words
 }
 
-/// Refuses a pnpm that hands its work to npm. It passes the registry of a scope on in a form that npm
-/// ignores, so a package could go to another registry.
+/// The first pnpm that writes each error as JSON.
+const OLDEST_PNPM: str = "12.1.0"
+
+/// Refuses a pnpm whose answers this program cannot read. Before version 12, it also hands its work to
+/// npm, and passes the registry of a scope on in a form that npm ignores, so a package could go to
+/// another registry.
 // @mara implements REQ-NPM-CLIENT
 pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped } {
     if client is .Npm { return }
@@ -197,7 +220,7 @@ pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped }
     let shown = std.text.from_utf8_lossy(answer.out).trim()
     let found = dev.version.read(shown) catch { dev.version.TooHigh {} => .None }
     if answer.status != 0 || found.is_none() { fail failure("Cannot read the version of pnpm: ${if answer.err.is_empty() { shown } else { answer.err.clone() }}") }
-    if found is .Some(version) && version.major < 12 { fail failure("pnpm $version is too old. dev-npm needs pnpm 12 or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
+    if found is .Some(version) && is_lower("$version", OLDEST_PNPM)? { fail failure("pnpm $version is too old. dev-npm needs pnpm $OLDEST_PNPM or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
 }
 
 /// The error that a call with `--json` printed. `text` is "" if npm said nothing.
@@ -272,18 +295,16 @@ pub fn read_answer(answer: Answer) -> Found fails { NoAnswer } {
 
 pub const SECOND: u64 = 1_000_000_000
 
-/// Asks for `field` of one version of the package `name`, or of the one with the dist-tag `version`. An
-/// error that can pass is tried again.
+/// The answer to the question `words` about the package `name`, as `read` understands it. An error that
+/// can pass is tried again.
 // @mara implements REQ-NPM-ASK
-pub fn ask(client: Client, name: str, version: str, field: str) -> Found needs { Machine } fails { Failure, Stopped } {
-    let words = view_call(client, name, version, field)
+fn answer_to<T>(client: Client, name: str, words: Vec<str>, read: (Answer) -> Result<T, NoAnswer>) -> T needs { Machine } fails { Failure, Stopped } {
     let pause = SECOND
     loop {
         // pnpm does not answer from its cache if the registry fails.
         let answer = if client is .Npm { Machine.ask_uncached(words)? } else { Machine.ask(words)? }
-        let asked = try read_answer(answer)
-        match asked {
-            .Ok(found) => return found.clone(),
+        match read(answer) {
+            .Ok(found) => return found,
             .Err(problem) => {
                 if !problem.can_pass || pause > 4 * SECOND { fail failure("Cannot read $name on npm${problem.why}") }
             },
@@ -291,4 +312,46 @@ pub fn ask(client: Client, name: str, version: str, field: str) -> Found needs {
         Machine.pause(pause)?
         pause *= 2
     }
+}
+
+/// Asks for `field` of one version of the package `name`, or of the one with the dist-tag `version`.
+// @mara implements REQ-NPM-ASK
+pub fn ask(client: Client, name: str, version: str, field: str) -> Found needs { Machine } fails { Failure, Stopped } {
+    answer_to(client, name, view_call(client, name, version, field)) { answer => try read_answer(answer) }?
+}
+
+/// Reads what a call of `tags_call` printed.
+///
+/// A registry can answer with success and an error in the place of the dist-tags. The clients print it
+/// like a dist-tag, so each line has to name a version. A package on npm has at least one dist-tag, so
+/// an empty answer is an error too.
+// @mara implements REQ-NPM-ASK
+pub fn read_tags(answer: Answer) -> Map<str, str> fails { NoAnswer } {
+    if answer.status != 0 {
+        // The question is about a package that exists, so also a missing one is an error here.
+        let _ = read_answer(answer)?
+        fail NoAnswer { why: ": it does not show the dist-tags.", can_pass: true }
+    }
+    let tags: Map<str, str> = Map.new()
+    let printed = std.text.from_utf8_lossy(answer.out).trim()
+    if printed.is_empty() { fail NoAnswer { why: ": it shows no dist-tags.", can_pass: true } }
+    for line in printed.lines() {
+        let end = line.find(": ") catch { NotFound { .. } => fail NoAnswer { why: ": its dist-tags are not readable: $line", can_pass: false } }
+        let version = line[end + 2..line.len()].clone()
+        // One with numbers that are too high is still a version.
+        let is_version = try { dev.version.read(version)?.is_some() } catch { dev.version.TooHigh {} => true }
+        if !is_version { fail NoAnswer { why: ": its dist-tags are not readable. Not a version: $version", can_pass: false } }
+        tags.insert(line[0..end].clone(), version)
+    }
+    tags
+}
+
+/// The dist-tags of the package `name` with their versions, or nothing if the registry lacks the package.
+///
+/// The list of dist-tags also shows one whose version the registry does not show yet. `view` does not.
+/// But only `view` tells a missing package from a failure.
+// @mara implements REQ-NPM-ASK
+pub fn tags_of(client: Client, name: str) -> Option<Map<str, str>> needs { Machine } fails { Failure, Stopped } {
+    if ask(client, name, "latest", "version")? is .NoPackage { return .None }
+    .Some(answer_to(client, name, tags_call(client, name)) { answer => try read_tags(answer) }?)
 }

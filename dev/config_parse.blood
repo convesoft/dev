@@ -181,7 +181,7 @@ fn variants_of(at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
 }
 
 /// Whether `name` is a command of `dev`, also of a later version.
-fn is_own_command(name: str) -> bool { name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" | "exec" }
+fn is_own_command(name: str) -> bool { name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" | "exec" | "hook" }
 
 fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     check_name("task", "[task]", name)?
@@ -303,6 +303,21 @@ fn extension_of(name: str, value: toml.Value) -> Vec<toml.Entry> fails { Invalid
     entries.clone()
 }
 
+/// The commands that `[guard]` lists.
+// @mara implements REQ-GUARD-REFUSE
+fn refused_of(value: toml.Value) -> Vec<Command> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("guard", "must be a table. Write [guard] and refuse below it.") }
+    let refused: Vec<Command> = []
+    for entry in entries {
+        if entry.key != "refuse" { fail unknown_key("guard", entry.key, "refuse") }
+        refused = commands_of("guard.refuse", entry.value)?
+    }
+    for command in refused {
+        if dev.shell.file_name(command.words[0]) == "dev" { fail invalid("guard.refuse", "lists dev itself, which is what agents should call instead. Remove the entry.") }
+    }
+    refused
+}
+
 /// Checks the names in `[extension]`, and that each has a table.
 // @mara implements REQ-EXTENSION-SETTINGS
 fn check_extensions(value: toml.Value) fails { Invalid } {
@@ -351,7 +366,7 @@ fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
 // @mara implements REQ-SHARED-ENV
 fn parse(root: str, text: str) -> Config fails { Invalid } {
     let document = document_of(text)?
-    let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [] }
+    let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
     for entry in entries {
@@ -365,8 +380,9 @@ fn parse(root: str, text: str) -> Config fails { Invalid } {
             "setup" => config.setup = .Some(setup_of(entry.value)?),
             "release" => config.release = .Some(release_of(entry.value)?),
             "doctor" => config.programs = programs_of(entry.value)?,
+            "guard" => config.refused = refused_of(entry.value)?,
             "extension" => check_extensions(entry.value)?,
-            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release, extension"),
+            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release, guard, extension"),
         }
     }
     config.env = shared.clone()

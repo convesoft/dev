@@ -4,20 +4,30 @@ namespace npm
 struct Package { name: str, version: str, integrity: str, tag: str, hidden: u64 }
 
 /// The registry behind the fake client, and what the program did.
-struct World { packages: Vec<Package>, hidden: u64, broken: str, failures: u64, pauses: Vec<u64>, uploads: Vec<str> }
+struct World { packages: Vec<Package>, hidden: u64, broken: str, failures: u64, is_confused: bool, pauses: Vec<u64>, uploads: Vec<str> }
 
 /// What a test can see and change.
 service Registry {
     fn put(name: str, version: str, integrity: str, tag: str);
-    /// Each package that is uploaded from now on stays hidden for `questions`.
+    /// Each package that comes from now on stays hidden for `questions`.
     fn hide(questions: u64);
     /// The next `times` questions about `name` get the answer 503.
     fn break_for(name: str, times: u64);
+    /// From now on, the registry answers with success and an error in the place of the content.
+    fn confuse();
     fn pauses() -> Vec<u64>;
     fn uploads() -> Vec<str>;
 }
 
 fn said(text: str) -> Answer { Answer { status: 0, out: std.bytes.of_str(text), err: "" } }
+
+/// Answers a call of `npm dist-tag ls`. It also shows the dist-tag of a package that is hidden.
+fn tags(world: World, name: str) -> Answer {
+    if world.is_confused { return said("error: Service unavailable\n") }
+    let lines = ""
+    for package in world.packages { if package.name == name { lines.push("${package.tag}: ${package.version}\n") } }
+    said(lines)
+}
 
 /// Answers a call of `npm view`.
 fn view(mut world: World, spec: str, field: str) -> Answer {
@@ -28,6 +38,8 @@ fn view(mut world: World, spec: str, field: str) -> Answer {
         return error_of("E503", "503 Service Unavailable")
     }
     let wanted = spec[at + 1..spec.len()].clone()
+    // npm finds no versions in an answer that is only an error.
+    if world.is_confused { return if wanted == "latest" { said("") } else { error_of("E404", "No match found for version $wanted") } }
     let is_known = false
     for i in 0..world.packages.len() {
         let package = world.packages[i].clone()
@@ -63,10 +75,10 @@ fn upload_in(mut world: World, words: Vec<str>, tarball: Tarball) {
 
 /// A machine whose clock moves only in a pause. Its registry answers only without a cache.
 layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestControl } {
-    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World { packages: [], hidden: 0, broken: "", failures: 0, pauses: [], uploads: [] })
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World { packages: [], hidden: 0, broken: "", failures: 0, is_confused: false, pauses: [], uploads: [] })
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { tar_says(words) }
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } {
-        std.sync.Shared.with_mutex(state) { (mut world: World) -> Answer => view(mut world, words[2], words[3]) }
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> Answer => if words[1] == "dist-tag" { tags(world, words[3]) } else { view(mut world, words[2], words[3]) } }
     }
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped } {
         let tarball = provide { Machine.Tar } { read_tarball(words[2])? }
@@ -80,7 +92,7 @@ layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestCont
     fn has_terminal() -> bool { false }
     fn read_line() -> str { "" }
     fn put(name: str, version: str, integrity: str, tag: str) {
-        std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.packages.push(Package { name: name.clone(), version: version.clone(), integrity: integrity.clone(), tag: tag.clone(), hidden: 0 }) }
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.packages.push(Package { name: name.clone(), version: version.clone(), integrity: integrity.clone(), tag: tag.clone(), hidden: world.hidden }) }
     }
     fn hide(questions: u64) { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.hidden = questions } }
     fn break_for(name: str, times: u64) {
@@ -89,6 +101,7 @@ layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestCont
             world.failures = times
         }
     }
+    fn confuse() { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.is_confused = true } }
     fn pauses() -> Vec<u64> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<u64> => world.pauses.clone() } }
     fn uploads() -> Vec<str> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<str> => world.uploads.clone() } }
 }
@@ -185,5 +198,35 @@ test "a package without the usual dist-tag is there, and can get it" {
         assert missing_of(.Npm, ["part", "other", "main"])? == ["other"]
         assert outcome() == "done"
         assert Registry.uploads() == ["part as latest", "main as latest"]
+    }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+// @mara verifies REQ-NPM-ASK
+test "a dist-tag on a version that npm does not show yet stays there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        Registry.put("main", "1.0.0", "sha512-old", "first")
+        Registry.hide(1000)
+        Registry.put("main", "2.0.0", "sha512-new", "latest")
+        Registry.hide(0)
+        assert outcome() == "done"
+        assert Registry.uploads() == ["part as latest", "main as old"]
+    }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+// @mara verifies REQ-NPM-ASK
+test "an error that the registry sends with success is no package without dist-tags" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        Registry.confuse()
+        assert outcome() == "Cannot read part on npm: its dist-tags are not readable. Not a version: Service unavailable"
+        assert Registry.uploads().is_empty()
+        let checked = try { std.text.join(missing_of(.Npm, ["part"])?, " ") } catch {
+            Failure { message } => message,
+            Stopped { .. } => "stopped",
+        }
+        assert checked == outcome()
     }
 }

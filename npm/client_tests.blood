@@ -29,6 +29,13 @@ test "each question names the registry, that of the scope, and what a file with 
     let pnpm = view_call(.Pnpm, "@me/tool", "latest", "version")
     assert pnpm.slice(0, 5) == ["pnpm", "view", "@me/tool@latest", "version", "--json"]
     for option in ["--registry=$general", "--config.@me:registry=$general", "--config.offline=false", "--config.prefer-offline=false"] { assert pnpm.contains(option) }
+    // The question about the dist-tags has the same options.
+    let npm_tags = tags_call(.Npm, "@me/tool")
+    assert npm_tags.slice(0, 5) == ["npm", "dist-tag", "ls", "@me/tool", "--json"]
+    assert npm_tags.slice(5, npm_tags.len()) == npm.slice(5, npm.len())
+    let pnpm_tags = tags_call(.Pnpm, "@me/tool")
+    assert pnpm_tags.slice(0, 4) == ["pnpm", "dist-tag", "ls", "@me/tool"]
+    assert pnpm_tags.slice(4, pnpm_tags.len()) == pnpm.slice(5, pnpm.len())
     assert !std.text.join(view_call(.Npm, "tool", "latest", "version"), " ").contains(":registry=")
 }
 
@@ -55,7 +62,7 @@ fn why(answer: Answer) -> NoAnswer {
     }
 }
 
-// The texts are those of npm 9.9, 10.9, 11.21 and 12.2, and of pnpm 12.30.
+// The texts are those of npm 9.9, 10.9, 11.21 and 12.2, and of pnpm 12.1 to 12.31.
 // @mara verifies REQ-NPM-ASK
 test "only a missing package is missing" {
     assert read_answer(error_of("E404", "Not Found - GET https://registry.npmjs.org/tool - Not found"))? == .NoPackage
@@ -88,4 +95,38 @@ test "an answer has to be JSON" {
     assert read_answer(read)? == .Nothing
     read.out = std.bytes.of_str("<html>")
     assert why(read) == NoAnswer { why: ": its answer is not JSON.", can_pass: false }
+}
+
+fn why_no_tags(answer: Answer) -> NoAnswer {
+    try {
+        let tags = read_tags(answer)?
+        NoAnswer { why: "found ${tags.len()}", can_pass: false }
+    } catch { NoAnswer { why, can_pass } => NoAnswer { why, can_pass } }
+}
+
+// The texts are those of npm 10.9, 11.21 and 12.2, and of pnpm 12.1 to 12.31.
+// @mara verifies REQ-NPM-ASK
+test "each dist-tag has to name a version" {
+    let read = Answer { status: 0, out: std.bytes.of_str("latest: 1.2.3\nnext: 2.0.0-rc.1\n"), err: "npm warn" }
+    let tags = read_tags(read)?
+    assert tags.len() == 2
+    assert tags.lookup("latest") == .Some("1.2.3") && tags.lookup("next") == .Some("2.0.0-rc.1") && tags.lookup("old") == .None
+    // The registry said this with success.
+    read.out = std.bytes.of_str("error: Service unavailable\n")
+    assert why_no_tags(read) == NoAnswer { why: ": its dist-tags are not readable. Not a version: Service unavailable", can_pass: false }
+    read.out = std.bytes.of_str("latest: 1.2.3\n<html>\n")
+    assert why_no_tags(read) == NoAnswer { why: ": its dist-tags are not readable: <html>", can_pass: false }
+    read.out = []
+    assert why_no_tags(read) == NoAnswer { why: ": it shows no dist-tags.", can_pass: true }
+}
+
+// @mara verifies REQ-NPM-ASK
+test "a failed question about dist-tags is no package without them" {
+    assert why_no_tags(error_of("E503", "503 Service Unavailable")) == NoAnswer { why: ": it answered with 503.", can_pass: true }
+    assert why_no_tags(error_of("E403", "403 Forbidden")) == NoAnswer { why: ": it answered with 403.", can_pass: false }
+    // `view` found the package a moment ago.
+    assert why_no_tags(error_of("E404", "404 Not Found")) == NoAnswer { why: ": it does not show the dist-tags.", can_pass: true }
+    assert why_no_tags(failed("{\"error\": {\"summary\": \"No dist-tags found for tool\"}}")) == NoAnswer { why: ": No dist-tags found for tool", can_pass: true }
+    // pnpm writes only text here.
+    assert why_no_tags(failed("")) == NoAnswer { why: ": said", can_pass: true }
 }

@@ -43,7 +43,8 @@ print(resource.getrlimit(resource.RLIMIT_NOFILE), os.umask(0), os.getcwd(), os.l
 # number of the call at which it kills the whole program, and `before` or `after` the call had its
 # effect. The file `offline` holds the name of a package about which the registry answers with an
 # error, and after a space the number of times, or nothing for always. Like npm, `npm` then answers from
-# its cache if it can. While the file `hold` exists, the command that it names does not end, and says in
+# its cache if it can. The file `confused` holds the name of a package about which the registry answers
+# with success, and an error in the place of the content. While the file `hold` exists, the command that it names does not end, and says in
 # the file `held` that it began.
 CLIENT = f"""#!{sys.executable} -IS
 import atexit, base64, hashlib, json, os, pathlib, signal, sys, tarfile, time
@@ -64,6 +65,7 @@ stop("before")
 atexit.register(stop, "after")
 packages = json.loads((fake / "packages").read_text())
 words = [word for word in sys.argv[2:] if not word.startswith("--")]
+confused = (fake / "confused").read_text() if (fake / "confused").exists() else ""
 options = dict(word.partition("=")[::2] for word in sys.argv[2:] if word.startswith("--"))
 def refuse(problem):
     print(problem, file=sys.stderr)
@@ -82,18 +84,16 @@ def check_registry(name):
     registries = ["--registry", *([f"{{own}}{{name.split('/')[0]}}:registry"] if name.startswith("@") else [])]
     if any(options.get(key) != "https://registry.npmjs.org/" for key in registries) or (client == "npm" and options.get("--scope") != ""):
         refuse("another registry")
-if sys.argv[1] == "view":
-    spec, field = words
-    name, _, wanted = spec[1:].partition("@")
-    name = spec[0] + name
+def check_question(name):
     check_registry(name)
     needed = ["--offline"] if client == "npm" else ["--config.offline", "--config.prefer-offline"]
-    if "--json" not in options or any(options.get(key) != "false" for key in needed):
+    if any(options.get(key) != "false" for key in needed):
         refuse("an option is missing")
+def cache_of(question):
     cache = pathlib.Path(options.get("--cache", os.environ["npm_config_cache"]))
     cache.mkdir(exist_ok=True)
-    cached = cache / spec.replace("/", "+")
-    hold()
+    return cache / question.replace("/", "+")
+def fail_if_offline(name, cached):
     offline = fake / "offline"
     broken, _, times = offline.read_text().partition(" ") if offline.exists() else ("", "", "")
     if broken == name and times != "0":
@@ -103,6 +103,22 @@ if sys.argv[1] == "view":
             print(cached.read_text())
             sys.exit()
         error("E503" if client == "npm" else "ERR_PNPM_FETCH_503", "503 Service Unavailable")
+if sys.argv[1] == "view":
+    spec, field = words
+    name, _, wanted = spec[1:].partition("@")
+    name = spec[0] + name
+    check_question(name)
+    if "--json" not in options:
+        refuse("an option is missing")
+    cached = cache_of(spec)
+    hold()
+    fail_if_offline(name, cached)
+    if confused == name:
+        if client == "pnpm":
+            error("ERR_PNPM_RESOLVING_NPM_RESOLVER_DECODE_ERROR", "Failed to decode metadata")
+        if wanted == "latest":
+            sys.exit()
+        error("E404", "No match found for version " + wanted)
     versions, tags = {{}}, {{}}
     for key, package in packages.items():
         if key.rsplit("@", 1)[0] != name:
@@ -127,6 +143,21 @@ if sys.argv[1] == "view":
     if answer is not None:
         cached.write_text(json.dumps(answer))
         print(json.dumps(answer))
+elif sys.argv[1] == "dist-tag":
+    command, name = words
+    check_question(name)
+    # npm writes an error as JSON only with this option, and pnpm refuses it.
+    if command != "ls" or ("--json" in options) != (client == "npm"):
+        refuse("an option is wrong")
+    cached = cache_of(name)
+    hold()
+    fail_if_offline(name, cached)
+    # This shows also the dist-tag of a version that is hidden.
+    lines = [f"{{package['tag']}}: {{key.rsplit('@', 1)[1]}}" for key, package in packages.items() if key.rsplit("@", 1)[0] == name]
+    if confused == name:
+        lines = ["error: Service unavailable"]
+    cached.write_text("\\n".join(lines))
+    print(cached.read_text())
 elif sys.argv[1] == "publish":
     file = pathlib.Path(words[0])
     with tarfile.open(file) as tar:
@@ -277,6 +308,12 @@ class Packages(NpmTest):
         after = {file.name: (file.read_bytes(), file.stat().st_ino) for file in tarballs.iterdir()}
         self.assertEqual({name: content for name, (content, _) in after.items()}, {name: content for name, (content, _) in before.items()})
         self.assertNotEqual(after, before, "the tarballs are still the old ones")
+
+    # @mara verifies REQ-NPM-PACKAGES
+    def test_packages_can_go_to_any_folder(self):
+        self.folder = self.folder / "R&D files"
+        self.folder.mkdir()
+        self.assertEqual(len(list(self.pack_both().iterdir())), 6)
 
     # @mara verifies REQ-NPM-PACKAGES
     def test_refused_input_leaves_the_old_packages(self):
@@ -599,10 +636,10 @@ class Publish(NpmTest):
         for file in self.tarballs.iterdir():
             file.unlink()
 
-    def put(self, name, version, tag="latest", integrity="sha512-other"):
+    def put(self, name, version, tag="latest", integrity="sha512-other", hidden=0):
         """Puts a package into the registry."""
         packages = json.loads((self.folder / "packages").read_text())
-        packages[f"{name}@{version}"] = {"integrity": integrity, "tag": tag, "hidden": 0}
+        packages[f"{name}@{version}"] = {"integrity": integrity, "tag": tag, "hidden": hidden}
         (self.folder / "packages").write_text(json.dumps(packages))
 
     def published(self):
@@ -614,6 +651,7 @@ class Publish(NpmTest):
         (self.folder / "calls").write_text("")
         (self.folder / "settings").write_text("")
         (self.folder / "offline").unlink(missing_ok=True)
+        (self.folder / "confused").unlink(missing_ok=True)
 
     def packages(self):
         """The versions in the registry with their dist-tags, in the order in which they came."""
@@ -746,7 +784,7 @@ class Publish(NpmTest):
         (self.folder / "offline").write_text(NAMES[1])
         ran = self.run_program("check", *NAMES)
         self.assertEqual(ran.returncode, 1)
-        self.assertEqual(len(self.calls()), 3 + 3 + 1 + 4)
+        self.assertEqual(self.commands(), ["view"] * 3 + ["view", "dist-tag"] * 3 + ["view", "dist-tag"] + ["view"] * 4)
         self.assertIn(f"Cannot read {NAMES[1]} on npm: it answered with 503", ran.stderr)
 
     # @mara verifies REQ-NPM-ASK
@@ -759,7 +797,8 @@ class Publish(NpmTest):
         for question in (("tool@latest", "version"), ("tool@1.0.0", "dist.integrity")):
             options = ["--json", "--offline=false", "--scope=", "--registry=https://registry.npmjs.org/"]
             self.assertEqual(self.run_script("npm", "view", *question, *options).returncode, 0)
-        self.assertEqual(sorted(os.listdir(self.folder / "cache")), ["tool@1.0.0", "tool@latest"])
+        self.assertEqual(self.run_script("npm", "dist-tag", "ls", "tool", *options).returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.folder / "cache")), ["tool", "tool@1.0.0", "tool@latest"])
         # A higher version has the tag now, but the registry does not say so.
         self.put("tool", "2.0.0")
         (self.folder / "offline").write_text("tool")
@@ -772,6 +811,38 @@ class Publish(NpmTest):
         self.assertEqual(self.packages()["tool@1.2.3"], "old")
         self.assertEqual(self.caches(), [])
 
+    def use(self, client):
+        """Empties the registry and names `client` in dev.toml."""
+        self.reset()
+        (self.repository / "dev.toml").write_text(f'format = 1\n[extension.npm]\nclient = "{client}"\n')
+
+    # @mara verifies REQ-NPM-PUBLISH
+    # @mara verifies REQ-NPM-ASK
+    def test_tag_of_a_version_that_is_not_shown_yet_stays(self):
+        self.clear()
+        self.write_tarball("a", "tool")
+        for client in ("npm", "pnpm"):
+            with self.subTest(client):
+                self.use(client)
+                self.put("tool", "1.0.0", "first")
+                self.put("tool", "2.0.0", hidden=99)
+                ran = self.publish()
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(self.packages(), {"tool@1.0.0": "first", "tool@2.0.0": "latest", "tool@1.2.3": "old"})
+
+    # @mara verifies REQ-NPM-PUBLISH
+    # @mara verifies REQ-NPM-ASK
+    def test_error_that_the_registry_sends_with_success_counts(self):
+        self.clear()
+        self.write_tarball("a", "tool")
+        self.put("tool", "2.0.0")
+        (self.folder / "confused").write_text("tool")
+        problem = "Cannot read tool on npm: its dist-tags are not readable. Not a version: Service unavailable"
+        self.refuses(problem)
+        ran = self.run_program("check", "tool")
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(problem, ran.stderr)
+
     # @mara verifies REQ-NPM-ASK
     def test_missing_temporary_folder_is_explained(self):
         ran = self.run_program("check", "tool", TMPDIR=str(self.folder / "missing"))
@@ -783,8 +854,7 @@ class Publish(NpmTest):
     def test_package_without_the_usual_tag_can_be_published(self):
         for client in ("npm", "pnpm"):
             with self.subTest(client):
-                self.reset()
-                (self.repository / "dev.toml").write_text(f'format = 1\n[extension.npm]\nclient = "{client}"\n')
+                self.use(client)
                 for name, version, tag in zip(NAMES, ("0.0.0", "2.0.0-rc.1", "0.0.0"), ("bootstrap", "next", "old")):
                     self.put(name, version, tag)
                 self.assertEqual(self.run_program("check", *NAMES).returncode, 0)
@@ -896,12 +966,16 @@ class Publish(NpmTest):
         # Nothing starts with a pnpm that would lose the registry, or with settings that are wrong.
         self.reset()
         for command in (("publish", "1.2.3", self.tarballs), ("check", "other")):
-            ran = self.run_program(*command, PNPM="11.29.1")
-            self.assertEqual(ran.returncode, 1)
-            self.assertIn("pnpm 11.29.1 is too old", ran.stderr)
+            for version in ("11.29.1", "12.0.0"):
+                ran = self.run_program(*command, PNPM=version)
+                self.assertEqual(ran.returncode, 1)
+                self.assertIn(f"pnpm {version} is too old. dev-npm needs pnpm 12.1.0 or later", ran.stderr)
             ran = self.run_program(*command, PNPM="")
             self.assertEqual(ran.returncode, 1)
             self.assertIn("Cannot read the version of pnpm", ran.stderr)
+        ran = self.run_program("check", "other", PNPM="12.1.0")
+        self.assertIn("npm does not have other yet", ran.stderr)
+        self.reset()
         settings.write_text('format = 1\n[extension.npm]\ntag = "beta"\n')
         ran = self.publish()
         self.assertEqual(ran.returncode, 2)

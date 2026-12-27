@@ -1,6 +1,6 @@
 # dev-npm
 
-Sets up npm packages with one command, and publishes finished npm tarballs in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm or pnpm 12.
+Sets up npm packages with one command, and publishes finished npm tarballs in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
 npx --yes @convesoft/dev-npm@VERSION init                              # creates the packages and names their publisher
@@ -58,4 +58,4 @@ For `publish` and `check`, npm asks the registry and uploads by default. To let 
 client = "pnpm"
 ```
 
-This needs pnpm 12 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.
+This needs pnpm 12.1 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.

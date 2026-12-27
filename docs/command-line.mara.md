@@ -13,6 +13,8 @@
 | `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it |
 | `dev release apply` | Write the version that `dev release plan` shows |
 | `dev release publish` | Publish the version in the manifest, or finish a release that stopped |
+| `dev hook install` | Make agents call `dev` instead of the [commands that a repository refuses](queue.mara.md) |
+| `dev hook uninstall` | Remove that hook |
 
 These commands do not exist yet. Their requirements are drafts:
 
@@ -64,7 +66,7 @@ A command runs in the repository root, even if you call `dev` from another direc
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status` or `release` is an error in `dev.toml`, even if this version of `dev` lacks that command.
+A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status`, `release` or `hook` is an error in `dev.toml`, even if this version of `dev` lacks that command.
 
 ---
 
