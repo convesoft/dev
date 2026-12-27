@@ -1,6 +1,6 @@
 ---
 title: Pack a library at the top of its repository
-status: todo
+status: in-progress
 type: feature
 parent: dev-a5z5we
 discovered_from: dev-7jxs8q
