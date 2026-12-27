@@ -332,6 +332,34 @@ needs = ["build"]
         self.assertFalse(os.path.exists("continued"))
 
     # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_killed_step_does_not_keep_the_call(self):
+        self.prepare("""format = 1
+[task.build]
+run = "sh leave"
+[task.next]
+run = "touch continued"
+needs = ["build"]
+[task.other]
+run = "sh hold other"
+[task.all]
+needs = ["build", "next", "other"]
+""")
+        # Both the command and what it left running hold the output until the end of the test.
+        pathlib.Path("leave").write_text("setsid sh -c 'until [ -e stop ]; do sleep .02; done' & echo text; echo build >>started; until [ -e stop ]; do sleep .02; done")
+        self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
+        self.end("other")
+        with open("shown", "w") as file:
+            call = self.begin("all", stdout=file)
+        self.until_started("build")
+        shown = json.loads(subprocess.run([self.dev, "status", "--json"], env=self.environment, capture_output=True, check=True).stdout)
+        os.kill(shown["running"][0]["pid"], signal.SIGKILL)
+        self.assertEqual(call.wait(10), 1)
+        shown = pathlib.Path("shown").read_text()
+        self.assertIn("text\n", shown)
+        self.assertTrue(shown.endswith("dev: build: failed with status 137\ndev: next: skipped\ndev: other: passed\n"), shown)
+
+    # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-SIGNALS
     def test_unread_output_does_not_take_the_results_along(self):
         self.prepare('format = 1\n[task.a]\nrun = "head -c 1000000 /dev/zero"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')

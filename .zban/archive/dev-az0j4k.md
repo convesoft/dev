@@ -84,3 +84,7 @@ The fifth review found three defects, all fixed with tests: a signal to the proc
 Settled here: a signal to the process of one step stops only that step, which then counts as failed.
 
 Proof: `dev checks` passed with 402 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The sixth review found one defect, fixed with a test: after SIGKILL to the process of one step, the call waited for everything that the step had left running. Now the step ends at once. If `dev` itself is killed, the output of the commands still appears, as before.
+
+Proof: `dev checks` passed with 403 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.

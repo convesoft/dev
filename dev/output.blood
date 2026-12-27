@@ -4,8 +4,9 @@
 ///   name, so the step never waits and the memory does not fill. A file as the output would not do: a
 ///   script that opens `/dev/stderr` for writing would empty it.
 /// - The process that runs the step tells the printer in the pipe `news` what happens, and at last that
-///   the step ended. The printer then prints the block. If that process was killed instead, the commands
-///   go on, and the printer waits for them.
+///   the step ended. The printer then prints the block. If only that process was killed, the step ended too,
+///   because `dev` waits, and the commands can go on for ever. If `dev` was killed, nothing waits, and the
+///   printer goes on as long as the commands do.
 /// - Steps never write for the user, because that can take as long as a reader wants. A step can hold a
 ///   slot for which that reader waits. While the step runs, not even its printer may wait, because the pipe
 ///   would fill. So a process of its own, the herald, writes the lines of `dev`. The system cannot say
@@ -253,11 +254,11 @@ fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Lib
     last
 }
 
-/// In the printer of the step `name`: keeps what it writes, prints that after its end, and returns the
-/// exit status. That is 1 if the user does not get all of it.
+/// In the printer that the process `call` started for the step `name`: keeps what the
+/// step writes, prints that after its end, and returns the exit status. That is 1 if the user does not get all of it.
 // @mara implements REQ-PARALLEL-STEPS
 // @mara implements ADR-STEP-PROCESS
-pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, call: i32, name: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     for pair in [l.out, l.err, l.news] { dev.process.close(pair.write) }
     // The reader of the output can be gone, or a file too large. The printer reports that, and must not
     // end before the step.
@@ -282,6 +283,7 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
             if got <= 0 {
                 dev.process.close(news)
                 news = -1
+                has_ended = dev.process.parent_of(dev.process.Libc.getpid()) == call
             }
             let from: u64 = 0
             for i in 0..std.num.max(got, 0).to_u64() {

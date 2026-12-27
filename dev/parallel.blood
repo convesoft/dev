@@ -99,7 +99,7 @@ fn start(signals: dev.process.Signals, i: u64, step: dev.plan.Step, name: str, b
     // Without a worker, the end of these pipes also ends the printer.
     defer { lane.close() }
     let printer = dev.process.Libc.fork()?
-    if printer == 0 { dev.process.Libc.exit(lane.print(signals, board, name)) }
+    if printer == 0 { dev.process.Libc.exit(lane.print(signals, board, call, name)) }
     let worker = dev.process.Libc.fork()?
     if worker == 0 { work(signals, i, step, lane, board, call) }
     .Running { worker, printer, status: 0 }

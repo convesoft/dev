@@ -55,7 +55,7 @@ A call that runs one step exits with the status of its command, or with 128 plus
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach every running command. After such a signal, `dev` starts no further step. If several steps run, each has a process of its own, which `dev status` shows. A signal to that process stops only this step, which then counts as failed, even if its command handles the signal and succeeds. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
+SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach every running command. After such a signal, `dev` starts no further step. If several steps run, each has a process of its own, which `dev status` shows. A signal to that process stops only this step, which then counts as failed, even if its command handles the signal and succeeds. SIGKILL to it leaves the command running, and `dev` goes on without the rest of its output. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
 
 ---
 
