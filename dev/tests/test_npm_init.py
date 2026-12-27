@@ -494,6 +494,7 @@ class Init(DevTest):
         status, shown = repository.init(HIDDEN="2")
         self.assertEqual(status, 0, shown)
         self.assertEqual(shown.count(f"waiting until npm shows {NEW[0]}. This can take several minutes."), 1, shown)
+        self.assertEqual(shown.count("\anpm shows the new packages. Now confirm in the browser."), 1, shown)
         self.assertEqual(repository.publishers(), {name: [OWN] for name in NEW})
 
     # @mara verifies REQ-NPM-INIT

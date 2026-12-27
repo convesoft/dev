@@ -47,9 +47,9 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 - Review: every change to code gets an independent review of the pushed commit before it is merged to `main`. Exempt: changes to `.zban/` only. Sensitive paths, where any change gets `thermo-nuclear-review`: code that starts or signals processes, and code that tags or publishes releases.
 - Temporary files: never hardcode `/tmp`; use writable disk-backed `$TMPDIR` (otherwise `mkdir -p -m 700 "$HOME/.tmp"` and export `TMPDIR="$HOME/.tmp"`), create scratch dirs with `mktemp -d "$TMPDIR/agent.XXXXXXXX"`, prefer `$XDG_RUNTIME_DIR` for Unix sockets, and remove your own temp files when done.
 
-## The first release on npm
+## The packages on npm
 
-npm accepts a Trusted Publisher only for a package that exists. `@convesoft/dev`, its two platform packages and `@convesoft/dev-npm` have theirs. `@convesoft/dev-npm-linux-x64` and `@convesoft/dev-npm-linux-arm64` do not exist yet, so no release can be published before they do. The operator creates them with `dev npm init`, which needs `[extension.npm]` in `dev.toml`. Add that table only after `.github/tools` pins a `dev` later than 0.4.0, because 0.4.0 refuses it. Until then, run the program from `dev build`, `dist/dev-npm init`, in a scratch repository with the table, the same `origin` and the same workflow file. The first release must follow within two days.
+All six packages exist and let `release.yml` publish them. For a new one, the operator runs `dev npm init`, which needs `[extension.npm]` in `dev.toml`. Add that table only after `.github/tools` pins a `dev` later than 0.4.0, because 0.4.0 refuses it (dev-z5r4re). A release must follow within two days, or npm drops the permission.
 
 ## Delegation
 
