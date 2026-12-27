@@ -259,6 +259,7 @@ class Release(DevTest):
         self.assertTrue(self.plan("--version", "1.0.0-x")["prerelease"])
         for words, problem in {
             ("--version", "0.2.0-rc.1"): "not higher than 0.2.0-rc.1",
+            ("--pre", "beta"): "version 0.2.0-beta.1 is not higher than 0.2.0-rc.1",
             ("--version", "1.0"): "no semantic version",
             ("--version", "1.0.0+1"): "build metadata",
             ("--version", "$(touch x)"): "no semantic version",
