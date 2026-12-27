@@ -27,7 +27,7 @@ The operator deferred this earlier on 2026-12-27. Later that day they asked for 
 ## Summary of Changes
 
 - `[guard] refuse` in `dev.toml`, and `hook` as a reserved name for tasks. `dev` 0.4.0 and older refuse a file with `[guard]`. So this repository cannot use it before its CI pins a later version.
-- `dev hook claude|codex|antigravity` refuses a listed command. It names a task only if that task surely runs the same command, and otherwise points to `dev list`. It always names `dev exec` for a command that no task fits. Whatever fails, it exits with 0 and prints nothing.
+- `dev hook claude|codex|antigravity` refuses a listed command. It names a task only if that task runs the same command and no other, in the same directory. Otherwise it points to `dev list`. It always names `dev exec` for a command that no task fits. Whatever fails, it exits with 0 and prints nothing.
 - `dev hook install` and `uninstall`, with `--dry-run` (REQ-GUARD-INSTALL).
 
 New since the version of pull request 7:
@@ -49,3 +49,6 @@ Decided:
 - `dev` does not write the trust entry of Codex. Its hash comes from Codex alone, so `install` names the step `/hooks` instead.
 - Under npx, `install` stops, because npm deletes that copy at some time.
 - Command substitutions are read, because skipping them needs the same reader. Backquotes, here-documents, `eval` and `xargs` are not.
+
+- Three reviews showed that a guessed task can publish or build something else, so the hook no longer guesses.
+- A directory after a conditional `cd` counts as unknown, and then the command runs. Compared with Bash on 40,000 random lines with existing directories: no command was refused that Bash ran outside the guarded repository. About 1,850 that ran inside were let through.
