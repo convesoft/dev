@@ -16,17 +16,21 @@ pub struct Direct { pub dir: str, pub words: Vec<str> }
 @derive(Copy)
 struct Unreadable {}
 
-/// `Enter` and `Leave` enclose the commands of a subshell, whose `cd` ends with it.
-enum Event { Run { words: Vec<str> }, Enter, Leave }
+/// `Enter` and `Leave` enclose the commands of a subshell, whose `cd` ends with it. `Enter` and `Merge`
+/// enclose a compound command, and `Branch` separates its branches. Nobody knows which of them runs.
+enum Event { Run { words: Vec<str> }, Enter, Leave, Branch, Merge }
 
 /// Where the current list of commands and the current part of its pipeline start in the events.
 @derive(Copy)
 struct Span { chain: u64, part: u64, piped: bool = false }
 
-/// What is still open around a list: a `(`, or a compound command such as `while`. `before` is the
-/// span around it. `body` is where the events of a function start, which only a call of it runs.
+@derive(Copy, std.Eq)
+enum Kind { Paren, Brace, Case, Other }
+
+/// What is still open around a list. `before` is the span around it. `body` is where the events of a
+/// function start, which only a call of it runs.
 @derive(Copy)
-struct Open { paren: bool, before: Span, body: Option<u64> }
+struct Open { kind: Kind, before: Span, body: Option<u64> }
 
 struct Heredoc { end: str, tabs: bool }
 
@@ -67,19 +71,44 @@ fn Reader.compound(mut r: Reader, words: Vec<str>, mut outer: Vec<Open>, mut spa
             defines = true
             i += 1
         } else if word is "if" | "while" | "until" | "for" | "select" | "case" | "{" {
-            outer.push(Open { paren: false, before: span, body: if defines { .Some(start) } else { .None } })
+            let kind: Kind = if word == "{" { .Brace } else if word == "case" { .Case } else { .Other }
+            outer.push(Open { kind, before: span, body: if defines { .Some(start) } else { .None } })
             defines = false
-            span = Span { chain: start, part: start }
+            if kind != .Brace { r.events.push(.Enter) }
+            span = Span { chain: r.events.len(), part: r.events.len() }
             if word is "for" | "select" | "case" { return }
         } else if word is "fi" | "done" | "esac" | "}" {
-            if outer.is_empty() || outer[outer.len() - 1].paren { return }
+            if outer.is_empty() || outer[outer.len() - 1].kind == .Paren { return }
             let .Ok(open) = (try outer.pop()) else { return }
+            if open.kind != .Brace { r.events.push(.Merge) }
             if open.body is .Some(from) { r.forget(from) }
             span = open.before
-        } else if !(word is "!" | "then" | "elif" | "else" | "do" | "time") {
+        } else if word is "elif" | "else" {
+            r.events.push(.Branch)
+        } else if !(word is "!" | "then" | "do" | "time") {
             return
         }
     }
+}
+
+/// Moves behind the `)` of the next pattern of `case`, or to its `esac`.
+fn Reader.pattern(mut r: Reader, depth: u64) fails { Unreadable } {
+    while !r.ended() {
+        let c = r.peek(0)
+        if c == '#' {
+            while !r.ended() && r.peek(0) != '\n' { r.at += 1 }
+        } else if is_blank(c) || c == '\n' || c == ';' || c == '&' || c == '|' || c == '<' || c == '>' || c == '(' || c == ')' {
+            r.at += 1
+            if c == ')' { return }
+        } else {
+            let start = r.at
+            if r.word(depth)? == "esac" {
+                r.at = start
+                return
+            }
+        }
+    }
+    fail Unreadable {}
 }
 
 /// Reads the values of `name=(...)` to the `)`. Only their substitutions run something.
@@ -179,11 +208,14 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
             }
             while r.peek(0) == '<' || r.peek(0) == '>' || r.peek(0) == '&' || r.peek(0) == '|' { r.at += 1 }
         } else if c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' {
-            if c == '(' && (words.len() == 1 || (words.len() == 2 && words[0] == "function")) {
+            let named = words.len()
+            while named > 0 && is_keyword(words[words.len() - named]) { named -= 1 }
+            if c == '(' && (named == 1 || (named == 2 && words[words.len() - 2] == "function")) {
                 let end = r.at + 1
                 while end < r.text.len() && is_blank(r.text[end]) { end += 1 }
                 if end < r.text.len() && r.text[end] == ')' {
                     // `name()` defines a function.
+                    r.compound(words, mut outer, mut span, mut defines)
                     words.clear()
                     defines = true
                     r.at = end + 1
@@ -200,7 +232,7 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
             heredoc = .None
             if c == '\n' { r.skip_heredocs(mut pending) }
             if c == '(' {
-                outer.push(Open { paren: true, before: span, body: if defines { .Some(r.events.len()) } else { .None } })
+                outer.push(Open { kind: .Paren, before: span, body: if defines { .Some(r.events.len()) } else { .None } })
                 defines = false
                 r.events.push(.Enter)
                 span = Span { chain: r.events.len(), part: r.events.len() }
@@ -213,13 +245,16 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
             if c == '&' && !double { r.isolate(span.chain) }
             if c == ')' {
                 if outer.is_empty() && nested { return }
-                // Without a `(`, it ends a pattern of `case`.
-                if !outer.is_empty() && outer[outer.len() - 1].paren && (try outer.pop()) is .Ok(open) {
+                if !outer.is_empty() && outer[outer.len() - 1].kind == .Paren && (try outer.pop()) is .Ok(open) {
                     r.events.push(.Leave)
                     if open.body is .Some(from) { r.forget(from) }
                     span = open.before
                     continue
                 }
+            }
+            if c == ';' && (next == ';' || next == '&') && !outer.is_empty() && outer[outer.len() - 1].kind == .Case {
+                r.events.push(.Branch)
+                r.pattern(depth)?
             }
             let end = r.events.len()
             span = Span { chain: if pipe || double { span.chain } else { end }, part: end, piped: pipe }
@@ -228,6 +263,12 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
             let word = r.word(depth)?
             if word == "[[" && !target && heredoc.is_none() && only_keywords(words) {
                 r.test(depth)?
+            }
+            if word == "in" && words.len() > 1 && words[words.len() - 2] == "case" {
+                r.compound(words, mut outer, mut span, mut defines)
+                words.clear()
+                r.pattern(depth)?
+                continue
             }
             if heredoc is .Some(tabs) {
                 pending.push(Heredoc { end: word, tabs })
@@ -308,10 +349,16 @@ fn Reader.expansion(mut r: Reader, mut word: std.bytes.Bytes, quoted: bool, dept
     if c == '`' {
         r.skip_to('`', true)?
     } else if c == '$' && next == '(' && r.peek(1) == '(' {
-        // Arithmetic has no commands and no quotes.
+        // Arithmetic has no commands but those of its substitutions.
+        if depth > DEPTH { fail Unreadable {} }
         let open: u64 = 0
         loop {
             if r.ended() { fail Unreadable {} }
+            if r.peek(0) == '`' || (r.peek(0) == '$' && (r.peek(1) == '(' || r.peek(1) == '{')) {
+                let unused = std.bytes.Bytes.new()
+                r.expansion(mut unused, true, depth + 1)?
+                continue
+            }
             if r.peek(0) == '(' { open += 1 }
             if r.peek(0) == ')' { open -= 1 }
             r.at += 1
@@ -445,6 +492,7 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
             }
             if program != "env" { continue }
             if flag.starts_with("--chdir=") { value = flag["--chdir=".len()..flag.len()].clone() }
+            if flag.starts_with("-C") && flag.len() > 2 { dir = enter(dir, flag[2..flag.len()].clone(), home) }
             if flag == "-C" || flag == "--chdir" || flag.starts_with("--chdir=") { dir = enter(dir, value, home) }
             if flag.starts_with("--split-string=") { value = flag["--split-string=".len()..flag.len()].clone() }
             if flag == "-S" || flag == "--split-string" || flag.starts_with("--split-string=") {
@@ -467,6 +515,8 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
         k += 1
         if flag == "--" { break }
         if flag.starts_with("--") { continue }
+        // With `-n`, it only checks the syntax.
+        if flag.starts_with("-") && flag.contains("n") { return }
         if flag.contains("c") { runs_text = true }
         if flag.ends_with("o") || flag.ends_with("O") { k += 1 }
     }
@@ -478,20 +528,36 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
     }
 }
 
+/// The directory around a subshell or a compound command. `left` says that a branch ended elsewhere.
+struct Outside { dir: Option<str>, left: bool = false }
+
 fn collect(mut out: Vec<Direct>, line: str, start: Option<str>, home: Option<str>, depth: u64) {
     if depth > DEPTH { return }
     let reader = Reader { text: std.bytes.of_str(line) }
     reader.list(false, depth) catch { Unreadable {} => return }
     let dir = start.clone()
-    let outer: Vec<Option<str>> = []
+    let outer: Vec<Outside> = []
     for event in reader.events {
         match event {
-            .Enter => outer.push(dir.clone()),
-            .Leave => dir = outer.pop() catch { NotFound {} => .None },
+            .Enter => outer.push(Outside { dir: dir.clone() }),
+            .Leave => {
+                let .Ok(around) = (try outer.pop()) else { return }
+                dir = around.dir.clone()
+            },
+            .Branch => {
+                if outer.is_empty() { return }
+                let last = outer.len() - 1
+                outer[last].left = outer[last].left || dir != outer[last].dir
+                dir = outer[last].dir.clone()
+            },
+            .Merge => {
+                let .Ok(around) = (try outer.pop()) else { return }
+                dir = if around.left || dir != around.dir { .None } else { around.dir.clone() }
+            },
             .Run { words } => {
                 unwrap(mut out, words, dir, home, depth)
                 let i: u64 = 0
-                while i < words.len() && (is_keyword(words[i]) || is_assignment(words[i]) || words[i] is "command" | "builtin" | "time") { i += 1 }
+                while i < words.len() && (is_keyword(words[i]) || is_assignment(words[i]) || words[i] is "command" | "builtin" | "time" || (i > 0 && words[i].starts_with("-"))) { i += 1 }
                 if i < words.len() { dir = after(words.slice(i, words.len()), dir, home) }
             }
         }

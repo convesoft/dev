@@ -56,6 +56,7 @@ It guides agents that cooperate and is no security boundary. These commands run:
 - A command in backquotes, in a here-document, or below `eval`, `xargs`, `find -exec` or another program.
 - A command with other words in between, such as `cargo --locked build` for the entry `cargo build`.
 - A command after a `cd` to a directory that only the shell knows, such as `cd "$DIR"`.
+- A command after a `cd` that runs only in some cases, such as in one branch of `if`.
 - What a script or a function runs.
 - A line with an open quote or group.
 
@@ -270,7 +271,7 @@ A command uses the settings from the time of its call. After a change of the fil
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names the closest task, and `dev exec` for a command that no task fits. It never rewrites a command, and it lets calls of `dev` run.
+The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names a task only if it surely runs the same command, and `dev exec` for a command that no task fits. It never rewrites a command, and it lets calls of `dev` run.
 
 ---
 

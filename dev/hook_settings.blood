@@ -125,7 +125,15 @@ fn check(text: Vec<u8>, agent: Agent) fails { Unfit } {
     if !doc.root().is_object() { fail Unfit { problem: "is not a JSON object" } }
     let root = std.json.skip_ws(text, 0)
     check_once(text, root, section_of(agent))?
-    if below(text, root, section_of(agent)) is .Some((section, _)) { check_once(text, section, "PreToolUse")? }
+    if below(text, root, section_of(agent)) is .Some((section, _)) {
+        check_once(text, section, "PreToolUse")?
+        let .Some((groups, _)) = below(text, section, "PreToolUse") else { return }
+        for group in children(text, groups) {
+            check_once(text, group.value, "hooks")?
+            let .Some((handlers, _)) = below(text, group.value, "hooks") else { continue }
+            for handler in children(text, handlers) { check_once(text, handler.value, "command")? }
+        }
+    }
 }
 
 /// Checks that `key` stands at most once in the object at `at`, because `dev` changes only one of them.

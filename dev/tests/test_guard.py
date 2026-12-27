@@ -24,6 +24,15 @@ args = ["--release"]
 [task.test]
 run = ["tool prepare", "timeout 60 tool test {args}"]
 
+[task.deploy]
+run = "tool run deploy"
+
+[task.many]
+run = ["tool make", "other thing"]
+
+[task.many.variant.fast]
+run = "tool make"
+
 [task.slow]
 run = "scripts/slow.sh"
 """
@@ -68,8 +77,13 @@ class Hook(Guard):
             ("bash scripts/slow.sh", "Run `dev slow` instead"),
             ("other one", "put `dev exec` in front of the command: `dev exec other ...`"),
             ("tool fetch --all", "Run `dev setup` instead. If no task fits"),
-            ("tool fetch --locked", "No task runs it, so put `dev exec` in front"),
-            ("tool lint", "No task runs it, so put `dev exec` in front"),
+            ("tool fetch --locked", "Look in `dev list` for a task that does the same. If there is none, put `dev exec` in front"),
+            ("tool lint", "Look in `dev list`"),
+            ("tool --quiet lint", "Look in `dev list`"),
+            ("tool run", "Look in `dev list`"),
+            ("tool prepare", "Run `dev test` instead. If no task fits"),
+            ("tool prepare --safe", "Look in `dev list`"),
+            ("tool make -j2", "Run `dev many --variant fast` instead. Arguments"),
             ("tool build", "If no task fits (see `dev list`), put `dev exec` in front"),
         ):
             with self.subTest(line):

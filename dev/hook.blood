@@ -99,68 +99,86 @@ fn is_program(word: str, name: str) -> bool {
     word == path || word.ends_with("/$path")
 }
 
-/// How many words `a` and `b` share from the start.
-fn shared(a: Vec<str>, b: Vec<str>) -> u64 {
-    if a.is_empty() || b.is_empty() || !is_program(a[0], dev.shell.file_name(b[0])) { return 0 }
-    let n: u64 = 1
-    while n < a.len() && n < b.len() && a[n] == b[n] { n += 1 }
-    n
-}
-
 /// Whether `words` start with the words of `entry`.
 fn is_listed(words: Vec<str>, entry: Vec<str>) -> bool {
     words.len() >= entry.len() && is_program(words[0], entry[0]) && words.slice(1, entry.len()) == entry.slice(1, entry.len())
 }
 
-/// Whether `command` does something else than `words`, which has the same first `n` words: both go on,
-/// and not with an option. `tool build` says nothing about `tool lint`.
-fn differs(command: Vec<str>, words: Vec<str>, n: u64) -> bool {
-    n < command.len() && n < words.len() && command[n] != "{args}" && !command[n].starts_with("-") && !words[n].starts_with("-")
+/// How well a command of a task stands for the command of an agent: how many of its words it has, and
+/// whether it gets the arguments of the call.
+@derive(Copy)
+struct Fit { score: u64, takes_args: bool }
+
+/// The place that the arguments of a call get in a command.
+const ARGS: str = "{args}"
+
+/// How `command` stands for `words`. `None` unless it surely does the same: all its words without a
+/// `-` have to follow in `words` too, and it has to get what `words` has more. Whether a word belongs
+/// to the option before it, only the program knows.
+fn fit(command: Vec<str>, words: Vec<str>) -> Option<Fit> {
+    let plain: Vec<str> = []
+    for word in words[1..words.len()] { if !word.starts_with("-") { plain.push(word.clone()) } }
+    let next: u64 = 0
+    for word in command[1..command.len()] {
+        if word == ARGS || word.starts_with("-") { continue }
+        if next >= plain.len() || plain[next] != word { return .None }
+        next += 1
+    }
+    let takes_args = command.contains(ARGS)
+    let score: u64 = 1
+    for word in words[1..words.len()] { if command.contains(word) { score += 1 } }
+    if score < words.len() && !takes_args { .None } else { .Some(Fit { score, takes_args }) }
 }
 
-/// How many words of `words` one of `commands` starts with, if it starts with `entry` too.
-fn likeness(commands: Vec<dev.config.Command>, entry: Vec<str>, words: Vec<str>) -> u64 {
-    let best: u64 = 0
+/// The best fit of `commands`, the first of two. `takes_args` says that their call accepts arguments.
+fn best_fit(commands: Vec<dev.config.Command>, takes_args: bool, entry: Vec<str>, words: Vec<str>) -> Option<Fit> {
+    let best: Option<Fit> = .None
     for command in commands {
-        for found in dev.shell.commands(dev.call.to_shell(command.words), "/", .None) {
-            let score = shared(found.words, words)
-            if is_listed(found.words, entry) && !differs(found.words, words, score) { best = std.num.max(best, score) }
+        let own: Vec<str> = []
+        for word in command.words { if takes_args || word != ARGS { own.push(word.clone()) } }
+        // Without a place, a single command gets the arguments at its end.
+        if takes_args && commands.len() == 1 && !own.contains(ARGS) { own.push(ARGS.clone()) }
+        for found in dev.shell.commands(dev.call.to_shell(own), "/", .None) {
+            if !is_listed(found.words, entry) { continue }
+            let .Some(new) = fit(found.words, words) else { continue }
+            if best is .Some(old) && old.score >= new.score { continue }
+            best = .Some(new)
         }
     }
     best
 }
 
-/// The calls that are most like a command with `length` words, and how many words they share with it.
-/// `takes_args` says that each of them passes arguments on.
-struct Best { length: u64, score: u64 = 1, calls: Vec<str> = [], takes_args: bool = true }
+/// The calls that fit a command best. `takes_args` says that each of them passes arguments on to it.
+struct Best { score: u64 = 0, calls: Vec<str> = [], takes_args: bool = true }
 
-fn Best.offer(mut b: Best, score: u64, call: str, takes_args: bool) {
-    if score < b.score || (score < b.length && !takes_args) { return }
-    if score > b.score {
+fn Best.offer(mut b: Best, new: Fit, call: str) {
+    if new.score < b.score { return }
+    if new.score > b.score {
         b.calls.clear()
         b.takes_args = true
     }
-    b.score = score
+    b.score = new.score
     b.calls.push(call.clone())
-    b.takes_args = b.takes_args && takes_args
+    b.takes_args = b.takes_args && new.takes_args
 }
 
-/// The calls of `dev` whose commands are most like `words`.
+/// The calls of `dev` that run what `words` runs.
 fn calls_for(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> Best {
-    let best = Best { length: words.len() }
+    let best = Best {}
     for task in config.tasks {
-        let own = likeness(dev.plan.commands_of(task.settings.run ?? [], task.settings.args), entry, words)
-        best.offer(own, dev.plan.shortest(task, .None), dev.help.refusal(config, task.name, [], ["ARGUMENT"]).is_none())
+        let takes_args = dev.help.refusal(config, task.name, [], ["ARGUMENT"]).is_none()
+        let own = best_fit(dev.plan.commands_of(task.settings.run ?? [], task.settings.args), takes_args, entry, words)
+        if own is .Some(new) { best.offer(new, dev.plan.shortest(task, .None)) }
         for variant in task.variants {
             let settings = dev.config.combine(task.settings, variant.settings)
-            let score = likeness(dev.plan.commands_of(settings.run ?? [], settings.args), entry, words)
+            let accepts = dev.help.refusal(config, task.name, [variant.name.clone()], ["ARGUMENT"]).is_none()
+            let .Some(new) = best_fit(dev.plan.commands_of(settings.run ?? [], settings.args), accepts, entry, words) else { continue }
             // The task itself is the better answer, unless the variant comes closer.
-            if score > own { best.offer(score, dev.plan.shortest(task, .Some(variant.name.clone())), dev.help.refusal(config, task.name, [variant.name.clone()], ["ARGUMENT"]).is_none()) }
+            if own is .Some(usual) && usual.score >= new.score { continue }
+            best.offer(new, dev.plan.shortest(task, .Some(variant.name.clone())))
         }
     }
-    if config.setup is .Some(setup) {
-        best.offer(likeness(setup.run, entry, words), "dev setup", false)
-    }
+    if config.setup is .Some(setup) && best_fit(setup.run, false, entry, words) is .Some(new) { best.offer(new, "dev setup") }
     best
 }
 
@@ -172,7 +190,7 @@ fn reason(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> str {
     let start = "This repository runs `$listed` through dev."
     // Without a task, the command itself still belongs in the queue of the machine.
     let queued = "put `dev exec` in front of the command: `dev exec $listed ...`."
-    if calls.is_empty() { return "$start No task runs it, so $queued `dev list` shows every task." }
+    if calls.is_empty() { return "$start Look in `dev list` for a task that does the same. If there is none, $queued" }
     if calls.len() > CALLS { return "$start Run `dev list` and call the task that fits: `dev TASK -- ARGUMENT...`. If none fits, $queued" }
     let shown = std.text.join(["`${call}`" for call in calls], " or ")
     let pass = if best.takes_args { " Arguments for the command go after `--`." } else { "" }
