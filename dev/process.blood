@@ -23,6 +23,8 @@ pub extern service Libc {
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
     /// The binding of the standard library takes only UTF-8 text. An inherited variable can hold any bytes.
     fn spawn(mut pid: std.sys.SpawnPid, file: std.ffi.CStr, actions: u64, mut attrs: std.sys.SpawnAttrs, @ptr argv: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
+    /// Keeps the environment byte for byte. The binding of the standard library takes only UTF-8 text.
+    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn faccessat(dir: i32, path: std.ffi.CStr, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv";
     fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
@@ -31,8 +33,6 @@ pub extern service Libc {
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write";
-    /// The program gets the environment of `dev`.
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn sysconf(name: i32) -> i64 = "sysconf";
 }
 
@@ -66,7 +66,7 @@ const POLL_NS: u64 = 10_000_000
 /// A wait with no deadline. Every signal ends it early.
 const IDLE_NS: u64 = 3_600_000_000_000
 
-/// What to start. `env` holds one `NAME=value` for each variable, and `cwd` is absolute. `path` is the
+/// What to start. `env` holds one `NAME=value` for each variable, and `cwd` is absolute or `.`. `path` is the
 /// PATH that `dev.toml` or the settings of the machine set, if any.
 pub struct Start { pub argv: Vec<str>, pub env: Vec<std.bytes.Bytes>, pub path: Option<str>, pub cwd: str }
 
@@ -273,14 +273,16 @@ fn collect(leader: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
     .None
 }
 
+/// A relative path starts from the current directory.
+const AT_FDCWD: i32 = -100
+
 /// Whether `path` leads to a file that `dev` may execute.
 pub fn is_program(path: std.path.OsPath) -> bool needs { std.sys.Fs, Libc } {
     let .Ok(stat) = (try std.sys.Fs.stat_follow_os(path)) else { return false }
     if stat.kind != .File { return false }
     provide { std.mem.Arena } {
         try {
-            // An absolute path needs no directory.
-            Libc.faccessat(-1, std.ffi.CStr.from_bytes(path.clone().into_bytes())?, std.os.X_OK, std.os.AT_EACCESS)? == 0
+            Libc.faccessat(AT_FDCWD, std.ffi.CStr.from_bytes(path.clone().into_bytes())?, std.os.X_OK, std.os.AT_EACCESS)? == 0
         } catch { std.os.Errno { .. } => false, std.Malformed { .. } => false }
     }
 }

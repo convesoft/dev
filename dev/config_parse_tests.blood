@@ -131,7 +131,7 @@ test "a newer format asks for a newer dev, even with keys that this version does
 
 // @mara verifies REQ-RESERVED-NAMES
 test "a task cannot have the name of a command of dev" {
-    for name in ["init", "setup", "cleanup", "doctor", "list", "status", "release"] {
+    for name in ["init", "setup", "cleanup", "doctor", "exec", "list", "status", "release"] {
         refuses("[task]\n$name = \"a\"", "task.$name", "Rename the task")
         refuses("[task.$name]\nrun = \"a\"", "task.$name", "Rename the task")
     }

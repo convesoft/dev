@@ -3,6 +3,8 @@
 | Command | What it does |
 | --- | --- |
 | `dev <task>` | Run a declared task |
+| `dev exec <command>` | Run any command in the [queue](queue.mara.md) of this machine |
+| `dev <name>` | Run the [extension](adapters.mara.md) `dev-<name>`, if no task has that name |
 | `dev list` | Show tasks and variants |
 | `dev status` | Show the [running and queued tasks](queue.mara.md) of this machine |
 | `dev setup` | Prepare a checkout or worktree |
@@ -17,7 +19,6 @@ These commands do not exist yet. Their requirements are drafts:
 | Planned command | What it will do |
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
-| `dev exec <command>` | Run any command in the queue of this machine |
 | `dev <task> --project <name>` | Run a task in one project of a repository |
 
 Flags of `dev` come before `--`. Everything else belongs to the task.
@@ -48,7 +49,7 @@ A command runs in the repository root, even if you call `dev` from another direc
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name is an error, and no process starts.
+`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name starts nothing in the repository. It runs an [extension](adapters.mara.md) if one has that name, and is an error otherwise.
 
 ---
 
@@ -63,7 +64,7 @@ A command runs in the repository root, even if you call `dev` from another direc
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task named `init`, `setup`, `cleanup`, `doctor`, `list`, `status` or `release` is an error in `dev.toml`, even if this version of `dev` lacks that command.
+A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status` or `release` is an error in `dev.toml`, even if this version of `dev` lacks that command.
 
 ---
 
@@ -216,13 +217,13 @@ programs = ["cargo", "cargo-nextest", "zban", "mara"]
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-EXEC |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
 `dev exec cargo test slots` runs `cargo test slots` in one shared slot, and `dev exec --exclusive cargo bench` runs it alone. The flags of `dev` stand before the command, and every word from the command on is passed unchanged. A `--` before the command is accepted.
 
-The command runs in the caller's directory with the caller's environment and the `[env]` of the machine's settings. It gets nothing from `dev.toml`, and needs none. Everything else is as for a queued task: order, wait limits, nested calls, signals, scopes and the exit status. It appears in `dev status`.
+The command runs in the caller's directory with the caller's environment and the `[env]` of the machine's settings. It gets nothing from `dev.toml`, and needs none. Everything else is as for a queued task: order, wait limits, nested calls, signals, scopes and the exit status. It appears in `dev status` with that directory.
 
 ## Decisions
 

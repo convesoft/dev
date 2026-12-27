@@ -2,7 +2,7 @@
 namespace dev.plan
 
 /// Commands that run in order and stop at the first failure. `root` is the directory of `dev.toml`, and
-/// `cwd` is absolute too.
+/// `cwd` is absolute too, or `.` for the directory of the caller.
 ///
 /// `after` holds the places in the plan of the steps that must succeed first. They always come
 /// earlier. A group is a step without commands.
@@ -183,6 +183,13 @@ pub fn setup(root: str, name: str, commands: Vec<dev.config.Command>, declared: 
     let env = declared.clone()
     env.push(dev.config.Variable { name: "DEV_MAIN_CHECKOUT", value: main_checkout.clone() ?? "" })
     [own(root, name, commands, env)]
+}
+
+/// The step of `dev exec`: the command `words` of the caller, who is in the directory `root`.
+// @mara implements REQ-EXEC
+// @mara implements ADR-EXEC
+pub fn exec(root: str, words: Vec<str>, exclusive: bool) -> Vec<Step> {
+    [Step { cwd: ".", weight: if exclusive { .Exclusive } else { .Shared }, ..own(root, "exec", [dev.config.Command { words: words.clone() }], []) }]
 }
 
 /// A step of a command of `dev` itself: it runs in `root` and never waits in the queue.

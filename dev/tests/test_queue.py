@@ -319,6 +319,19 @@ class Queue(DevTest):
         self.assertNotIn("measured", self.names("late"))
         self.finish(stays, "next")
 
+    # @mara verifies REQ-NESTED-SLOT
+    def test_dead_ticket_does_not_raise_the_numbers(self):
+        self.slots.mkdir(parents=True)
+        # Left from before a restart, when the clock was ahead. The second number is the highest possible.
+        for number in (10**18, 2**64 - 1):
+            self.slots.joinpath(f"{number}-99").write_text('R S {"checkout":"/","task":"dead","command":"dead"}\n')
+        first = self.begin("first")
+        self.until_started("first")
+        names = [file.name for file in self.slots.glob("[0-9]*")]
+        self.assertEqual(len(names), 1, names)
+        self.assertLess(int(names[0].split("-")[0]), 10**18)
+        self.finish(first, "first")
+
     # @mara verifies REQ-QUEUE-FAILURE
     def test_umask_of_one_call_does_not_lock_out_the_next(self):
         ran = subprocess.run([self.dev, "now"], env=self.environment, umask=0o277, capture_output=True, text=True, timeout=30)
