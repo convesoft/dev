@@ -132,11 +132,11 @@ dev exec --exclusive cargo bench
 
 ## Release
 
-1. On a new branch from `main`, look at the plan and write the version. Without `--version`, the commits decide it. This needs `dev` 0.3.0 or later.
+1. On a new branch from `main`, look at the plan and write the version. Without `--version`, the commits decide it. This needs `dev` 0.4.1 or later.
 
    ```sh
-   dev release plan --version 0.3.0
-   dev release apply --version 0.3.0
+   dev release plan --version 0.5.0
+   dev release apply --version 0.5.0
    ```
 
 2. Open a pull request with that change and merge it.
