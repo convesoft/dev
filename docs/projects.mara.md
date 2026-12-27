@@ -29,6 +29,17 @@ A `dev.toml` can be there for another reason, such as an example or the input of
 exclude = ["tests/fixtures/**"]
 ```
 
+Two choices work together, and each also works alone:
+
+```sh
+dev test --changed --variant affected
+```
+
+- `--changed` lets `dev` choose the projects.
+- `--variant affected` lets the tool of each project choose inside it, such as the packages or the tests. `dev` gives the name of the variant no meaning.
+
+A tool can miss a change outside the folder of its project. So the settings of that tool must name such files too, for example `forceRerunTriggers` of Vitest. If it has no such setting, leave out the variant.
+
 Run everything in CI on the main branch. It finds what an affected run skipped because of a file that `affected_by` lacks. Each repository sets this up in its own CI workflow. `dev` does not enforce it.
 
 ## Requirements
@@ -62,6 +73,21 @@ Every folder below the root with a `dev.toml` is a project, and its path from th
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
 At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project. `dev list` includes the projects and their tasks.
+
+---
+
+<a id="01MAWDAAGNSG73Z5PZT8Y0XZBC"></a>
+
+### Run the task where a project lacks the variant
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-PROJECT-VARIANT |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+If a call names a variant and selects several projects, a project whose task lacks that variant runs the task without it. If the task has it in no project of the repository, `dev` starts nothing and says so.
 
 ---
 
@@ -187,7 +213,7 @@ In a repository without projects, any change affects every task. Without a chang
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-A selection of affected projects keeps a project if one of these is true:
+`--changed` keeps a project if one of these is true, and says for each project which one:
 
 - A file in its `path` changed.
 - A changed file fits one of its patterns in `affected_by`, which start at the root of the repository.
