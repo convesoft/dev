@@ -2,6 +2,7 @@
 import os
 import pathlib
 import subprocess
+import tomllib
 
 from support import DevTest
 
@@ -76,3 +77,66 @@ class Doctor(DevTest):
                 status, shown, said = self.doctor("", *words)
                 self.assertEqual((status, shown), (2, ""))
                 self.assertIn("doctor takes no arguments", said)
+
+
+class Limits(DevTest):
+    def setUp(self):
+        self.root = os.path.join(os.path.realpath(self.dir.name), self.id().rsplit(".", 1)[1])
+        self.repository(self.root, "format = 1\n")
+        self.home = {"HOME": os.path.join(self.root, "home"), "PATH": "/usr/bin:/bin"}
+        self.file = pathlib.Path(self.home["HOME"], ".config/dev/config.toml")
+
+    def doctor(self, settings=None, **variables):
+        if settings is not None:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            self.file.write_text(settings)
+        ran = self.call("doctor", env={**self.home, **variables})
+        return ran.returncode, ran.stdout, ran.stderr
+
+    # @mara verifies REQ-LIMITS-SUGGESTED
+    def test_suggested_file_works_as_it_is(self):
+        status, shown, said = self.doctor()
+        self.assertEqual((status, said), (0, ""))
+        valid, about, file = shown.split("\n\n", 2)
+        self.assertEqual(valid, "dev.toml is valid")
+        self.assertIn(str(self.file), about)
+        self.assertIn("turns the queue on", about)
+        settings = tomllib.loads(file)
+        self.assertEqual(list(settings), ["slots", "memory_high", "memory_max", "project"])
+        self.assertIn("memory_high", settings["project"]["default"])
+        # It is only printed.
+        self.assertFalse(os.path.exists(self.home["HOME"]))
+        # The printed file is valid and has no limit that is too high.
+        self.assertEqual(self.doctor(file), (0, "dev.toml is valid\n", ""))
+
+    # @mara verifies REQ-LIMITS-SUGGESTED
+    def test_path_of_the_suggestion(self):
+        config = os.path.join(self.root, "config")
+        shown = self.doctor(XDG_CONFIG_HOME=config)[1]
+        self.assertIn(f"{config}/dev/config.toml", shown)
+        self.assertFalse(os.path.exists(config))
+        self.assertIn(str(self.file), self.doctor(XDG_CONFIG_HOME="config")[1])
+        self.assertEqual(self.doctor(HOME="")[1], "dev.toml is valid\n")
+
+    # @mara verifies REQ-LIMITS-SUGGESTED
+    def test_suggestion_does_not_hide_a_missing_program(self):
+        pathlib.Path("dev.toml").write_text('format = 1\n[doctor]\nprograms = ["no-such-program"]\n')
+        status, shown, said = self.doctor()
+        self.assertEqual((status, said), (1, "dev: cannot find the program no-such-program\n"))
+        self.assertNotIn("dev.toml is valid", shown)
+        self.assertIn("slots = ", shown)
+
+    # @mara verifies REQ-LIMITS-CHECKED
+    def test_limits_that_are_too_high(self):
+        status, shown, said = self.doctor('slots = 1000000\nmemory_high = "900000G"\nmemory_max = "800000G"\n[project.site]\nmemory_high = "700000G"\n')
+        self.assertEqual((status, shown), (0, "dev.toml is valid\n"))
+        lines = said.splitlines()
+        self.assertEqual(len(lines), 4)
+        for line, start, better in zip(lines, ("slots is 1000000,", 'memory_high is "900000G",', 'memory_max is "800000G",', 'in [project.site], memory_high is "700000G",'), (r"slots = \d+", *[rf'{key} = "\d+M"' for key in ("memory_high", "memory_max", "memory_high")])):
+            with self.subTest(line):
+                self.assertTrue(line.startswith(f"dev: {self.file}: {start} but "))
+                self.assertRegex(line, rf" Write {better}\.$")
+
+    # @mara verifies REQ-LIMITS-SUGGESTED
+    def test_broken_file_gets_no_suggestion(self):
+        self.assertEqual(self.doctor("slots = 0\n")[:2], (1, ""))

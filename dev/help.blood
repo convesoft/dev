@@ -134,6 +134,10 @@ pub fn doctor() -> str {
     settings file of this machine too, ~/.config/dev/config.toml, if there is one. The exit status is 1
     if a program is missing or the settings file is wrong, and 2 if dev.toml is wrong.
 
+    Without the settings file, it prints one with limits that fit this machine. It does not write it,
+    because the file turns the queue on. With the file, it warns about limits that are too high for
+    this machine, and still succeeds.
+
     Usage: dev doctor
 
     Example: dev doctor && dev setup

@@ -1,0 +1,127 @@
+namespace dev.limits
+
+const LARGE: Facts = Facts { memory: 64 * GIB, threads: 32, max: NO_CEILING, high: NO_CEILING }
+
+fn shown(facts: Facts) -> str {
+    let limits = suggest(facts)
+    "${limits.slots} ${amount(limits.high)} ${amount(limits.max)} ${amount(limits.project_high)}"
+}
+
+// @mara verifies ADR-LIMIT-FORMULAS
+test "the limits follow from the memory and the CPU threads" {
+    assert shown(LARGE) == "4 39321M 49152M 31457M"
+    // Few threads or little memory allow fewer slots, and a single one gets all of the memory.
+    assert shown(Facts { threads: 8, ..LARGE }) == "2 39321M 49152M 31457M"
+    assert shown(Facts { memory: 8 * GIB, ..LARGE }) == "2 4915M 6144M 3932M"
+    assert shown(Facts { threads: 2, ..LARGE }) == "1 39321M 49152M 39321M"
+    assert shown(Facts { memory: 2 * GIB, ..LARGE }) == "1 1228M 1536M 1228M"
+    assert shown(Facts { threads: 0, ..LARGE }) == "1 39321M 49152M 39321M"
+}
+
+// @mara verifies ADR-LIMIT-FORMULAS
+test "the control groups around dev lower the limits" {
+    assert shown(Facts { max: 10 * GIB, ..LARGE }) == "4 8192M 10240M 6553M"
+    assert shown(Facts { high: 5 * GIB, ..LARGE }) == "2 5120M 49152M 4096M"
+    // Higher ones change nothing.
+    assert shown(Facts { max: 60 * GIB, high: 50 * GIB, ..LARGE }) == shown(LARGE)
+}
+
+// @mara verifies REQ-LIMITS-SUGGESTED
+// @mara verifies REQ-LIMITS-CHECKED
+test "dev accepts each suggested file and finds no problem in it" {
+    for memory in [1u64, 2, 7, 15, 64, 2000] {
+        for threads in [1u64, 3, 8, 256] {
+            for ceiling in [GIB, 9 * GIB + 1, NO_CEILING] {
+                for facts in [Facts { memory: memory * GIB + 12_345, threads, max: ceiling, high: NO_CEILING }, Facts { memory: memory * GIB, threads, max: NO_CEILING, high: ceiling }] {
+                    let settings = dev.machine.parse(file_for(facts))?
+                    std.test.assert_eq("$facts", std.text.join(problems(settings, facts), "; "), "")
+                    let limits = suggest(facts)
+                    std.test.assert_eq("$facts", "${settings.slots} ${settings.memory_high} ${settings.memory_max}", "${limits.slots} ${amount(limits.high)} ${amount(limits.max)}")
+                    std.test.assert_eq("$facts", "${settings.projects[0].name} ${settings.projects[0].memory_high ?? ""}", "default ${amount(limits.project_high)}")
+                }
+            }
+        }
+    }
+}
+
+fn found(text: str, facts: Facts) -> str fails { dev.config.Invalid } { std.text.join(problems(dev.machine.parse(text)?, facts), "\n") }
+
+// @mara verifies REQ-LIMITS-CHECKED
+test "a limit above the machine gets a better value" {
+    let machine = "this machine has only 65536M of memory"
+    assert found("memory_high = \"900G\"", LARGE)? == "memory_high is \"900G\", but $machine. Write memory_high = \"39321M\"."
+    assert found("memory_max = \"65G\"", LARGE)? == "memory_max is \"65G\", but $machine. Write memory_max = \"49152M\"."
+    assert found("slots = 33", LARGE)? == "slots is 33, but dev may use only 32 CPU threads. Write slots = 4."
+    // The default of a file without the key counts too.
+    assert found("", Facts { threads: 2, ..LARGE })? == "slots is 4, but dev may use only 2 CPU threads. Write slots = 1."
+    assert found("[project.site]\nmemory_high = \"65G\"", LARGE)? == "in [project.site], memory_high is \"65G\", but $machine. Write memory_high = \"31457M\"."
+    // A better value stays below a lower one that is right.
+    assert found("memory_high = \"900G\"\nmemory_max = \"10G\"", LARGE)?.ends_with("Write memory_high = \"8192M\".")
+}
+
+// @mara verifies REQ-LIMITS-CHECKED
+test "a limit above a control group gets a better value" {
+    let facts = Facts { max: 32 * GIB, high: 16 * GIB, ..LARGE }
+    assert found("memory_high = \"50%\"", facts)? == "memory_high is \"50%\", but a control group around dev allows only 16384M. Write memory_high = \"16384M\"."
+    assert found("memory_max = \"51%\"", facts)? == "memory_max is \"51%\", but a control group around dev allows only 32768M. Write memory_max = \"32768M\"."
+    assert found("memory_high = \"25%\"\nmemory_max = \"50%\"", facts)? == ""
+}
+
+// @mara verifies REQ-LIMITS-CHECKED
+test "a limit that fits gives no warning" {
+    for text in ["slots = 32", "memory_high = \"64G\"\nmemory_max = \"100%\"", "memory_high = \"infinity\"\nmemory_max = \"\"", ""] { std.test.assert_eq(text, found(text, LARGE)?, "") }
+    // Nobody can say how many threads there are.
+    assert found("slots = 99", Facts { threads: 0, ..LARGE })? == ""
+}
+
+// @mara verifies REQ-LIMITS-MEASURED
+test "the threads are those that the process may use" {
+    let cases: [(str, u64); 6] = [("0-31", 32), ("3", 1), ("0-3,8,10-11", 7), ("", 0), ("x", 0), ("4-1", 0)]
+    for (list, count) in cases { std.test.assert_eq(list, "${threads_in("Name:\tdev\nCpus_allowed:\tff\nCpus_allowed_list:\t$list\nThreads:\t1\n")}", "$count") }
+    assert threads_in("") == 0
+}
+
+const MANAGER: str = "/user.slice/user-1000.slice/user@1000.service"
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+    std.sys.write_text(path, text)?
+}
+
+fn gib(bytes: u64) -> str { if bytes == NO_CEILING { "none" } else { "${bytes / GIB}" } }
+
+/// The ceilings around a `dev` in `cgroup`, in GiB.
+fn around(cgroup: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    put("/proc/7/cgroup", "0::$cgroup\n")?
+    let facts = measure(["agents.slice"], 64 * GIB, 7)
+    "${gib(facts.max)} ${gib(facts.high)}"
+}
+
+// @mara verifies REQ-LIMITS-MEASURED
+test "the lowest ceiling around dev counts, but none of its own" {
+    provide { std.sys.MemFs } {
+        // Without any file, only the memory of the machine is known.
+        assert measure([], 5, 7) == Facts { memory: 5, threads: 0, max: NO_CEILING, high: NO_CEILING }
+        assert around("$MANAGER/agents.slice/one.scope")? == "none none"
+        let base = "/sys/fs/cgroup$MANAGER"
+        let groups: [(str, u64, u64); 7] = [
+            ("agents.slice", 12, 10), ("agents.slice/agents-1.slice", 20, 0), ("agents.slice/agents-dev.slice", 3, 2),
+            ("agents.slice/agents-dev.slice/agents-dev-site.slice", 0, 1), ("dev.slice", 3, 2), ("dev.slice/dev-site.slice", 0, 1), ("other-dev.slice", 4, 0),
+        ]
+        for (path, max, high) in groups {
+            let files: [(str, u64); 2] = [("max", max), ("high", high)]
+            for (name, size) in files { put("$base/$path/memory.$name", if size == 0 { "max\n" } else { "${size * GIB}\n" })? }
+        }
+        assert around("$MANAGER/agents.slice/agents-1.slice/one.scope")? == "12 10"
+        assert around("$MANAGER/agents.slice/agents-dev.slice/agents-dev-site.slice/dev-1-2.scope")? == "12 10"
+        assert around("$MANAGER/dev.slice/dev-site.slice/dev-1-2.scope")? == "none none"
+        // Nobody nests under `other.slice`, so this slice belongs to someone else.
+        assert around("$MANAGER/other-dev.slice/one.scope")? == "4 none"
+        // A container sees its own group as the root.
+        put("/sys/fs/cgroup/memory.max", "${2 * GIB}\n")?
+        assert around("/")? == "2 none"
+        assert around("/../../elsewhere")? == "2 none"
+        put("/sys/fs/cgroup/memory.max", "unclear\n")?
+        assert around("/")? == "none none"
+    }
+}

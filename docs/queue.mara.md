@@ -219,7 +219,7 @@ A command uses the settings from the time of its call. After a change of the fil
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-LIMITS-SUGGESTED |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
@@ -234,7 +234,7 @@ On a machine without a settings file, `dev doctor` prints a complete one that fi
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-LIMITS-CHECKED |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
@@ -249,7 +249,7 @@ On a machine without a settings file, `dev doctor` prints a complete one that fi
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-LIMITS-MEASURED |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
@@ -403,7 +403,7 @@ Limit: a process that a command leaves behind stays in its scope, and so does ev
 | Type | Decision |
 | --- | --- |
 | ID | ADR-LIMIT-FORMULAS |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-LIMITS-SUGGESTED](#01MAW656ENM45G3XPF8TJJNXDN) |
 
 The formulas are those of Berth, which gave sensible values on three machines:
