@@ -62,6 +62,17 @@ fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
     std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
 }
 
+/// The dist-tag for a new `version`.
+fn channel_of(version: str) -> str { if version.contains("-") { "next" } else { "latest" } }
+
+/// Refuses a tarball that names another dist-tag than `tag`.
+// @mara implements REQ-NPM-PUBLISH
+fn check_tags(tarball: Tarball, tag: str) fails { Failure } {
+    for other in tarball.tags {
+        if other != "\"$tag\"" { fail failure("${tarball.name} names the dist-tag $other in its package.json, which could replace \"$tag\". Remove it.") }
+    }
+}
+
 /// Waits until the registry shows `upload`. After an upload, it can take a while.
 // @mara implements REQ-NPM-PUBLISH
 fn wait_for(client: Client, mut upload: Upload) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
@@ -88,9 +99,7 @@ fn plan(client: Client, tarballs: Vec<Tarball>, channel: str) -> Vec<Upload> nee
         let is_old = if state.current is .Some(current) { is_lower(tarball.version, current)? } else { false }
         let tag = if is_old { "old" } else { channel.clone() }
         if !state.found {
-            for other in tarball.tags {
-                if other != "\"$tag\"" { fail failure("${tarball.name} names the dist-tag $other in its package.json, which could replace \"$tag\". Remove it.") }
-            }
+            check_tags(tarball, tag)?
         }
         all.push(Upload { tarball: tarball.clone(), tag, shown: state.found, at: 0 })
     }
@@ -104,7 +113,7 @@ fn plan(client: Client, tarballs: Vec<Tarball>, channel: str) -> Vec<Upload> nee
 pub fn publish(client: Client, version: str, directory: str, dry_run: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
     let tarballs = read_tarballs(directory, version)?
     check_client(client)?
-    let uploads = plan(client, tarballs, if version.contains("-") { "next" } else { "latest" })?
+    let uploads = plan(client, tarballs, channel_of(version))?
     for i in 0..uploads.len() {
         let tarball = uploads[i].tarball.clone()
         if uploads[i].shown {

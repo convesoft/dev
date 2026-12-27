@@ -24,6 +24,19 @@ test "a program says its version as a word" {
     for said in ["", "tool 1.2.30", "tool 11.2.3", "tool 1.2.3-rc.1", "tool 1.2.3+build"] { assert !says_version(said, "1.2.3") }
 }
 
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "the folder for the tarballs is found as the system finds it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/dist")?
+        for (path, place) in [("/repo/dist", "/repo/dist"), ("/repo/new/npm", "/repo/new/npm"), ("/repo/dist/../npm/.", "/repo/npm"), ("/new/../npm/", "/npm"), ("/", "/")] { assert place_on_disk(path)? == place }
+    }
+}
+
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "a pattern starts with a path" {
+    for (pattern, start) in [("dist/**/*.js", "dist/"), ("./dist/*.js", "dist/"), ("/lib/{a,b}", "lib/"), ("*.js", "")] { assert start_of(pattern) == start }
+}
+
 fn listing(text: str) -> Option<Vec<str>> { read_listing(Answer { status: 0, out: std.bytes.of_str(text), err: "" }) }
 
 test "each npm names the files in its own form" {

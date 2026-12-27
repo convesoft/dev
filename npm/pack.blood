@@ -17,6 +17,21 @@ struct Origin { path: str, folder: str, manifest: std.json.Value, files: Vec<str
 
 fn io_failure(path: str, kind: std.sys.IoKind) -> Failure { if kind is .NotFound { failure("$path is missing.") } else { failure("Cannot use $path: $kind.") } }
 
+/// The absolute `path` without links and `..`, also if its last folders do not exist yet. A `..` after a link
+/// leads up from its target, as the system reads it.
+// @mara implements REQ-NPM-PACK-CHECKS
+pub fn place_on_disk(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let parts = [part.clone() for part in path.split("/") if !part.is_empty()]
+            let last = parts.pop() catch { std.NotFound { .. } => return "/" }
+            let above = place_on_disk("/${std.text.join(parts, "/")}")?
+            match last { "." => above, ".." => std.path.parent(above) ?? "/", _ => std.path.join(above, last) }
+        }
+        std.sys.IoError { kind, .. } => fail io_failure(path, kind),
+    }
+}
+
 /// Where `path` of `dev.toml` leads. `folder` has no links in it.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn path_inside(folder: str, path: str) -> str needs { std.sys.Fs } fails { Failure } {
@@ -85,6 +100,25 @@ fn machine_of(content: [u8]) -> Option<str> {
     .Some(match number_at(content, header + 4, 2) { 0x8664 => "win32-x64", 0xaa64 => "win32-arm64", _ => "another processor" })
 }
 
+/// The C library that a program for Linux asks for, or "" if it is static or names no known one. A Linux
+/// program names the file that loads it in its third kind of segment.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn libc_of(content: [u8]) -> str {
+    if number_at(content, 0, 4) != 0x464c457f { return "" }
+    let table = number_at(content, 32, 8)
+    let size = number_at(content, 54, 2)
+    for i in 0..number_at(content, 56, 2) {
+        let segment = table + i * size
+        if number_at(content, segment, 4) != 3 { continue }
+        let start = number_at(content, segment + 8, 8)
+        let length = number_at(content, segment + 32, 8)
+        if start > content.len() || content.len() - start < length { return "" }
+        let loader = std.text.from_utf8_lossy(content[start..start + length])
+        return if loader.contains("ld-musl") { "musl" } else if loader.contains("ld-linux") { "gnu" } else { "" }
+    }
+    ""
+}
+
 /// A platform without its C library.
 fn machine_in(platform: str) -> str {
     let parts = platform.split("-")
@@ -126,6 +160,8 @@ fn says_version(said: str, version: str) -> bool {
 fn check_version(path: str, file: str, content: [u8], platform: str, version: str) needs { std.sys.Env, Machine } fails { Failure, Stopped } {
     let own = match std.os.host_arch() { .Some(.X86_64) => "linux-x64", .Some(.Aarch64) => "linux-arm64", .None => "" }
     if machine_in(platform) == own {
+        // The system itself refuses a file that was compiled but not linked.
+        if number_at(content, 0, 4) == 0x464c457f && number_at(content, 16, 2) == 1 { fail failure("$path is not a finished program, but an object file. Link it first.") }
         // One for another C library does not start here.
         let answer: Option<Answer> = try { .Some(Machine.ask([file.clone(), "--version"])?) } catch {
             Failure { .. } => .None,
@@ -209,7 +245,7 @@ fn remote_of(folder: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys
 }
 
 /// The options of each call of `npm pack`. A file with settings could change them.
-const PACK_OPTIONS: [str; 5] = ["--ignore-scripts", "--offline", "--workspaces=false", "--update-notifier=false", "--loglevel=error"]
+const PACK_OPTIONS: [str; 4] = ["--ignore-scripts", "--offline", "--update-notifier=false", "--loglevel=error"]
 
 fn pack_call(words: Vec<str>) -> Vec<str> {
     let all: Vec<str> = ["npm", "pack"]
@@ -233,10 +269,19 @@ fn read_listing(answer: Answer) -> Option<Vec<str>> {
     if files.contains("") { .None } else { .Some(files) }
 }
 
+/// The answer of `npm pack` about `folder`. It runs there, because npm then also follows the rules of the
+/// repository, such as its `.npmignore`, if the folder is one of its workspaces.
+// @mara implements ADR-NPM-PACK
+fn list_files(folder: str) -> Answer needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let cache = std.r#test.TempDir.with_prefix("dev-npm") catch { std.sys.IoError { path, kind } => fail failure("Cannot make a temporary folder in $path: $kind.") }
+    defer std.r#test.TempDir.close_quiet(move cache)
+    Machine.ask_in(folder, pack_call(["--dry-run=true", "--json=true", "--cache=${cache.path()}"]), [], .None)? ?? fail failure("npm did not end.")
+}
+
 /// Reads the folder `path`, which `from` names for the package `name`.
 // @mara implements REQ-NPM-PACK
 // @mara implements ADR-NPM-PACK
-fn origin_of(root: str, path: str, name: str) -> Origin needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+fn origin_of(root: str, path: str, name: str) -> Origin needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
     let folder = path_inside(root, path)?
     let file = "$path/package.json"
     let place = path_inside(root, file)?
@@ -244,7 +289,7 @@ fn origin_of(root: str, path: str, name: str) -> Origin needs { std.sys.Fs, Mach
     let manifest: std.json.Value = std.json.decode(std.text.from_utf8_lossy(source)) catch { std.json.Bad { .. } => fail failure("$file is not valid JSON.") }
     let own = text_in(manifest, "name")
     if own != name { fail failure("$file has the name \"$own\", but dev.toml calls the package $name.") }
-    let answer = Machine.ask_uncached(pack_call([folder.clone(), "--dry-run=true", "--json=true"]))?
+    let answer = list_files(folder)?
     if answer.status != 0 { fail failure("npm cannot pack $path${reason(answer)}") }
     let files = read_listing(answer) ?? fail failure("npm does not say which files of $path it packs.")
     Origin { path: path.clone(), folder, manifest, files }
@@ -260,21 +305,39 @@ fn texts_in(value: std.json.Value, mut all: Vec<str>) {
     }
 }
 
+/// The part of a pattern before its first sign, from the folder of the package.
+fn start_of(pattern: str) -> str {
+    let end: u64 = 0
+    while end < pattern.len() && !has_pattern(pattern[0..end + 1]) { end += 1 }
+    let start = pattern[0..end].clone()
+    if start.starts_with("./") { start = start[2..start.len()].clone() }
+    if start.starts_with("/") { start = start[1..start.len()].clone() }
+    start
+}
+
 fn has_pattern(path: str) -> bool { path.contains("*") || path.contains("?") || path.contains("[") || path.contains("{") || path.contains("!") }
 
 /// Refuses a package whose `package.json` names a file that it lacks, such as one that nobody built.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failure } {
-    for key in ["files", "main", "module", "types", "typings", "bin", "exports"] {
+    for key in ["files", "main", "module", "types", "typings", "bin", "exports", "imports"] {
         let named: Vec<str> = []
         texts_in(manifest.get(key) ?? .Null, mut named)
         for one in named {
             // An export can also lead to another package, and a folder stands for what is in it.
-            if has_pattern(one) || (key == "exports" && !one.starts_with("./")) { continue }
+            if one.starts_with("!") || (key is "exports" | "imports" && !one.starts_with("./")) { continue }
+            if has_pattern(one) {
+                // At least something must be where the pattern begins.
+                let start = start_of(one)
+                let found = start.is_empty()
+                for known in stage.files.keys_view() { found = found || known.starts_with(start) }
+                if !found { fail failure("${stage.name} has nothing for $one, which \"$key\" in $file names. Was it built?") }
+                continue
+            }
             let path = std.text.join([part.clone() for part in one.split("/") if !part.is_empty() && part != "."], "/")
-            let found = path.is_empty()
+            let found = path is "" | "package.json"
             for end in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { found = found || (stage.files.contains("$path$end") && (end.is_empty() || key is "main" | "module")) }
-            if key is "files" | "exports" { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
+            if key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
             if !found { fail failure("${stage.name} lacks $one, which \"$key\" in $file names. Was it built?") }
         }
     }
@@ -286,7 +349,7 @@ fn check_dependencies(name: str, manifest: std.json.Value, file: str) fails { Fa
     for key in ["dependencies", "optionalDependencies", "peerDependencies"] {
         for member in members(file, manifest, key)? {
             let .Str(wanted) = member.value else { continue }
-            for start in ["workspace:", "catalog:", "link:", "file:", "portal:"] {
+            for start in ["workspace:", "catalog:", "link:", "file:", "portal:", ".", "/", "~/"] {
                 if wanted.starts_with(start) { fail failure("$name depends on ${member.key} as \"$wanted\" in $file, which works only in this repository. Write a version.") }
             }
         }
@@ -317,6 +380,8 @@ fn stage_platform(settings: Settings, package: Declared, about: About, platform:
     let content = std.sys.Fs.read(source) catch { std.sys.IoError { kind, .. } => fail io_failure(path, kind) }
     let machine = machine_of(content) ?? "nothing that dev-npm knows"
     if machine != machine_in(platform) { fail failure("$path is not a program for $platform, but for $machine.") }
+    let libc = libc_of(content)
+    if !libc.is_empty() && platform.split("-").len() == 3 && !platform.ends_with("-$libc") { fail failure("$path is not a program for $platform, because it needs the C library of $machine-$libc.") }
     let place = "${if package.launcher.is_some() { version.clone() } else { "bin" }}/${last_of(pattern)}$end"
     add_file(mut stage, place, content, true)?
     check_version(path, std.path.join(stage.root, place), content, platform, version)?
@@ -424,6 +489,17 @@ fn check_tarball(stage: Stage, file: str, folder: str) needs { std.sys.Fs, Machi
     }
 }
 
+/// Refuses `directory` if it is in what a package holds, or else the tarballs would go into the package.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn check_apart(settings: Settings, package: Declared, origin: Option<Origin>, directory: str) needs { std.sys.Fs } fails { Failure } {
+    let paths = [path.clone() for path in package.files]
+    for platform in package.platforms { for pattern in package.platform_files { paths.push(pattern.replace(PLATFORM, platform)) } }
+    for path in paths { if "$directory/".starts_with("${path_inside(settings.folder, path)?}/") { fail failure("$directory is in $path, which goes into ${package.name}. Pack into another folder.") } }
+    if origin is .Some(from) {
+        for path in from.files { if std.path.join(from.folder, path).starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Pack into another folder.") } }
+    }
+}
+
 /// Refuses to replace anything but tarballs. Returns whether `directory` exists.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn check_directory(directory: str) -> bool needs { std.sys.Fs } fails { Failure } {
@@ -450,21 +526,21 @@ fn replace_directory(directory: str, new: str, old: str) needs { std.sys.Fs } fa
     } catch { std.sys.IoError { kind, .. } => fail io_failure(directory, kind) }
 }
 
-/// Packs every declared package as `version` into `directory`, which is absolute.
+/// Packs every declared package as `version` into `directory`, a result of `place_on_disk`.
 // @mara implements REQ-NPM-PACK
 pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
     if settings.declared.is_empty() { fail failure("dev.toml names no package. Add [[extension.npm.package]] with name = \"@me/tool\".") }
     // The modes of the files must not depend on the caller.
     let usual = dev.process.Libc.umask(0o022)
     defer { let _ = dev.process.Libc.umask(usual) }
-    let place = std.sys.Fs.resolve(directory) ?? directory.clone()
-    let _ = check_directory(place)?
+    let _ = check_directory(directory)?
     let origins: Vec<Option<Origin>> = []
     for package in settings.declared { origins.push(if package.from is .Some(path) { .Some(origin_of(settings.folder, path, package.name)?) } else { .None }) }
+    for i in 0..origins.len() { check_apart(settings, settings.declared[i], origins[i], directory)? }
     let repository = remote_of(settings.folder)
 
     // A folder can be renamed only within its file system.
-    let parent = std.path.parent(place) ?? "/"
+    let parent = std.path.parent(directory) ?? "/"
     let folder = try {
         std.sys.Fs.make_dir_all(parent)?
         std.r#test.TempDir.new_in(parent, "dev-npm")?
@@ -491,16 +567,17 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
     let new = "$scratch/new"
     std.sys.Fs.make_dir_all(new) catch { std.sys.IoError { kind, .. } => fail io_failure(new, kind) }
     let words = [stage.root.clone() for stage in stages]
-    for option in ["--pack-destination=$new", "--dry-run=false", "--json=false"] { words.push(option.clone()) }
+    for option in ["--pack-destination=$new", "--dry-run=false", "--json=false", "--workspaces=false"] { words.push(option.clone()) }
     let answer = Machine.ask_uncached(pack_call(words))?
     if answer.status != 0 { fail failure("npm could not pack the packages${reason(answer)}") }
     let tarballs = read_tarballs(new, version)?
+    for tarball in tarballs { check_tags(tarball, channel_of(version))? }
     for i in 0..stages.len() {
         let found: Option<str> = .None
         for tarball in tarballs { if tarball.name == stages[i].name { found = .Some(tarball.file.clone()) } }
         let .Some(file) = found else { fail failure("npm did not write a tarball for ${stages[i].name}.") }
         check_tarball(stages[i], file, "$scratch/unpacked/$i")?
     }
-    replace_directory(place, new, "$scratch/old")?
+    replace_directory(directory, new, "$scratch/old")?
     for tarball in tarballs { print("packed ${tarball.name}@$version")? }
 }

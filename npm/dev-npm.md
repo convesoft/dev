@@ -100,7 +100,7 @@ from = "packages/library"
 - The files `LICENSE*` beside `dev.toml` go into every package, and `README.md` into the main one. A folder in `from` can have its own.
 - `repository` in `package.json` comes from the remote `origin`, if that is on github.com.
 - `pack` checks that each program is for its platform and has the version. It starts those for this machine with `--version`, and looks for the version as text in the others. It also checks that every file is in its tarball.
-- If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else.
+- If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else, and must not be in a folder that goes into a package.
 - On Windows, the file of the program ends in `.exe`. Leave that out in `program`.
 - `pack` needs npm, also with `client = "pnpm"`.
 

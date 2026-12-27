@@ -253,13 +253,15 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 `dev-npm pack` fails, names the reason and leaves DIRECTORY as it was, if
 
 - a program, or another program among `platform_files`, is for another processor or system than its package
+- a program asks for another C library than its package names, or was compiled but not linked for this machine
 - the program for this machine does not print the version with `--version`, or one that this machine cannot start does not contain it as text
 - a declared file, a licence, the README or a file that `package.json` of `from` names is missing, or is a link that npm would leave out
 - a path leads out of the folder of `dev.toml`, or two files want the same place in a package
-- a package depends on something that only works in its own repository, such as `workspace:*`
+- `package.json` of `from` has a pattern for files, and nothing is where it begins
+- a package depends on something that only works in its own repository, such as `workspace:*` or `../other`
 - a tarball lacks a file, has other content or has a program that is not executable
 - `publish` would refuse a tarball
-- DIRECTORY holds anything but tarballs
+- DIRECTORY holds anything but tarballs, or is part of what a package holds
 
 ---
 
@@ -277,7 +279,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 `launcher` decides how the command of a package starts its program:
 
 - `"shell"`: a script for `/bin/sh` becomes the program. It needs no Node and no install script, and works on Linux and macOS.
-- `"node"`: Node starts the program and waits for it. The program gets the arguments, the streams and the signals, and Node ends with its exit status, or by the same signal. It also works on Windows.
+- `"node"`: Node starts the program and waits for it. The program gets the arguments, the streams and the signals, and Node ends with its exit status, or by the same signal. A signal to the whole process group, such as from `kill -- -PID`, can reach the program twice. It also works on Windows.
 - `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm and with pnpm, and exits with 127.
 
 Without `launcher`, `dev-npm` adds no command.

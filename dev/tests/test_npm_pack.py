@@ -236,6 +236,11 @@ class Pack(PackTest):
             ({"exports": "./dist/other.js"}, '@me/tool lacks ./dist/other.js, which "exports" in packages/tool/package.json names.'),
             ({"bin": "dist/cli.js"}, '@me/tool lacks dist/cli.js, which "bin"'),
             ({"files": ["dist", "lib"]}, '@me/tool lacks lib, which "files"'),
+            ({"files": ["dist", "lib/**/*.js"]}, '@me/tool has nothing for lib/**/*.js, which "files"'),
+            ({"exports": {"./*": "./lib/*.js"}}, '@me/tool has nothing for ./lib/*.js, which "exports"'),
+            ({"imports": {"#help": "./dist/help.js"}}, '@me/tool lacks ./dist/help.js, which "imports"'),
+            ({"dependencies": {"near": "../near"}}, '@me/tool depends on near as "../near"'),
+            ({"publishConfig": {"tag": "beta"}}, '@me/tool names the dist-tag "beta" in its package.json'),
         ]
         for fields, message in cases:
             with self.subTest(message):
@@ -244,13 +249,48 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
-        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other"}}):
+        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other"}, "files": ["dist/**/*.js", "!dist/**/*.map"]}):
             with self.subTest(fields):
                 self.library(**fields)
                 self.packed()
                 shutil.rmtree(self.tarballs)
         shutil.rmtree(self.repository / "packages")
         self.assertIn("packages/tool/package.json is missing.", self.pack().stderr)
+
+    # @mara verifies REQ-NPM-PACK
+    def test_library_in_a_workspace_follows_the_rules_of_the_repository(self):
+        self.write("package.json", {"private": True, "workspaces": ["packages/*"]})
+        self.write(".npmignore", "private.txt\n")
+        for file in ("package.json", "index.js", "private.txt"):
+            self.write(f"packages/library/{file}", {"name": "library", "version": "0.0.0"} if file == "package.json" else "")
+        self.declare('name = "library"\nfrom = "packages/library"\n')
+        self.packed()
+        self.assertEqual(set(self.read("library")[1]), {"index.js", "LICENSE-MIT", "README.md", "package.json"})
+
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_tarballs_never_go_into_a_package(self):
+        self.write("out/page.md", "page")
+        self.write("out/package.json", {"name": "whole", "version": "0.0.0"})
+        self.declare('name = "first"\n', 'name = "second"\nfiles = ["out"]\n')
+        ran = self.pack()
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("/out/npm is in out, which goes into second. Pack into another folder.", ran.stderr)
+        self.declare('name = "whole"\nfrom = "out"\n')
+        self.packed()
+        ran = self.pack()
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("whole would hold npm/whole-1.2.3.tgz, which is in ", ran.stderr)
+
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_folder_behind_a_link_is_the_one_that_the_system_means(self):
+        self.declare('name = "plain"\n')
+        (self.repository / "build/v1").mkdir(parents=True)
+        (self.repository / "current").symlink_to("build/v1")
+        self.write("release/old.tgz", "old")
+        ran = self.run_script(self.publisher, "pack", "1.2.3", "current/../release", cwd=self.repository)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(os.listdir(self.repository / "release"), ["old.tgz"])
+        self.assertEqual(os.listdir(self.repository / "build/release"), ["plain-1.2.3.tgz"])
 
     # @mara verifies REQ-NPM-PACK-CHECKS
     def test_wrong_input_leaves_the_old_tarballs(self):
@@ -334,6 +374,21 @@ class Pack(PackTest):
         ran = self.pack()
         self.assertEqual(ran.returncode, 1)
         self.assertIn("must print its version with --version, but fails with the status 3.", ran.stderr)
+
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_program_that_cannot_start_is_refused(self):
+        code = 'int puts(const char *); int main(void) { puts("tool 1.2.3"); return 0; }'
+        for options, platform, message in (
+            (["-c"], f"linux-{OWN}", "is not a finished program, but an object file."),
+            ([], f"linux-{OWN}-musl", f"because it needs the C library of linux-{OWN}-gnu."),
+        ):
+            with self.subTest(platform):
+                file = self.write(f"dist/{platform}/tool", "")
+                subprocess.run(["clang", *options, "-x", "c", "-", "-o", file], input=code, text=True, check=True)
+                self.declare(self.tool("shell", [platform]))
+                ran = self.pack()
+                self.assertEqual(ran.returncode, 1)
+                self.assertIn(message, ran.stderr)
 
 
 class LaunchTest(PackTest):
