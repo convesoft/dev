@@ -33,11 +33,14 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
+      - uses: ./.github/actions/tools
+        with:
+          cache: "false"
       - name: Check that npm has the packages
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if problem="$(node npm/dev-npm.mjs check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 \
+          if problem="$(dev npm check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 \
             @convesoft/dev @convesoft/dev-npm 2>&1)"; then exit; fi
           if [ "$DRY_RUN" = true ]; then
             echo "::warning::This could not be published. $problem"
@@ -71,7 +74,10 @@ jobs:
         with:
           name: dev-linux-arm64
           path: dist/arm64
-      - run: scripts/pack-release.sh dist
+      - uses: ./.github/actions/tools
+        with:
+          cache: "false"
+      - run: dev pack
       - run: cat dist/release/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -117,7 +123,10 @@ jobs:
             "dist/npm/convesoft-dev-npm-$version.tgz"
           [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
           [ "$("$RUNNER_TEMP/npm/bin/dev-npm" --version)" = "dev-npm $version" ]
-      - run: DEV="$RUNNER_TEMP/npm/bin/dev" scripts/test.sh test_processes
+      - uses: ./.github/actions/tools
+        with:
+          cache: "false"
+      - run: DEV="$RUNNER_TEMP/npm/bin/dev" dev test test_processes
 
   # The steps of the job publish, without the right to publish.
   rehearse:
@@ -137,14 +146,14 @@ jobs:
         with:
           name: release
           path: dist
-      - name: Unpack the tested program
-        run: |
-          (cd dist/release && sha256sum -c SHA256SUMS)
-          mkdir dist/program
-          tar -xzf dist/release/dev-*-linux-x86_64.tar.gz -C dist/program
-      - run: node npm/dev-npm.mjs publish "$(scripts/version.sh)" dist/npm --dry-run
+      - run: sha256sum -c SHA256SUMS
+        working-directory: dist/release
+      - uses: ./.github/actions/tools
+        with:
+          cache: "false"
+      - run: dev npm publish "$(scripts/version.sh)" dist/npm --dry-run
       - if: ${{ github.ref == 'refs/heads/main' }}
-        run: dist/program/dev release publish --dry-run
+        run: dev release publish --dry-run
         env:
           GH_TOKEN: ${{ github.token }}
       - if: ${{ github.ref != 'refs/heads/main' }}
@@ -173,11 +182,11 @@ jobs:
         with:
           name: release
           path: dist
-      - name: Unpack the tested program
-        run: |
-          (cd dist/release && sha256sum -c SHA256SUMS)
-          mkdir dist/program
-          tar -xzf dist/release/dev-*-linux-x86_64.tar.gz -C dist/program
-      - run: dist/program/dev release publish
+      - run: sha256sum -c SHA256SUMS
+        working-directory: dist/release
+      - uses: ./.github/actions/tools
+        with:
+          cache: "false"
+      - run: dev release publish
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,9 +1,10 @@
 ---
 title: Publish npm packages with the program dev-npm
-status: in-progress
+status: done
 type: feature
 parent: dev-kxj5m7
 created_at: 2026-12-27T13:00:42Z
+closed_at: 2026-12-27T14:05:56Z
 ---
 
 Goal: a repository publishes its npm tarballs with `@convesoft/dev-npm` and needs no upload script of its own.
@@ -35,3 +36,7 @@ Decided:
 - Packages that do not need each other go up without a wait between them, so the longest wait is 30 minutes for each level of dependencies. `dev` has two levels, so the job may take 75 minutes.
 
 Until `@convesoft/dev-npm` exists on npm, `release.yml` stops at its first job, or warns in a dry run.
+
+## Summary of Changes
+
+0.4.0-rc.1 was published on 2026-12-27 with `dev-npm` from the workflow `Release` (run 52118635768), with Trusted Publishing. All four packages have it under `next`, and `latest` of the three older ones stayed at 0.3.0. That proves what was open: the packages with the real programs, the workflow and the upload.

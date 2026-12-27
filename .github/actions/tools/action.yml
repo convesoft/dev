@@ -1,0 +1,22 @@
+name: Install dev and the other npm programs
+description: Puts the programs of .github/tools/package-lock.json on PATH. Needs Node.
+inputs:
+  cache:
+    description: Keep the programs between runs. A job that can publish must not use what another run stored.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - id: cache
+      if: ${{ inputs.cache == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .github/tools/node_modules
+        key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/tools/package-lock.json') }}
+    - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: npm ci --prefix .github/tools --ignore-scripts --no-audit --no-fund
+    - shell: bash
+      run: |
+        echo "$GITHUB_WORKSPACE/.github/tools/node_modules/.bin" >>"$GITHUB_PATH"
+        .github/tools/node_modules/.bin/dev --version
