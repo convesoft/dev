@@ -14,7 +14,7 @@ test "order and the way to write a number do not count" {
         (r#"{"a": 1, "b": [1.50, {"c": 1e3, "d": null}]}"#, r#"{"b": [1.5, {"d": null, "c": 1000}], "a": 1}"#),
         (r#"{"a": 1, "a": 2}"#, r#"{"a": 2}"#),
     ] { assert is_same(json(a), json(b)) }
-    for (a, b) in [("[1, 2]", "[2, 1]"), ("[1]", "[1, 2]"), (r#"{"a": null}"#, "{}"), (r#"{"a": 1}"#, r#"{"b": 1}"#), ("1", "\"1\""), ("1.5", "1.51"), ("[]", "{}"), ("true", "false")] {
+    for (a, b) in [("[1, 2]", "[2, 1]"), ("[1]", "[1, 2]"), (r#"{"a": null}"#, "{}"), (r#"{"a": 1}"#, r#"{"b": 1}"#), ("1", "\"1\""), ("1.5", "1.51"), ("[]", "{}"), ("true", "false"), (r#"{"exports": {"node": "a", "default": "b"}}"#, r#"{"exports": {"default": "b", "node": "a"}}"#), (r#"{"imports": {"a": [{"node": "a", "default": "b"}]}}"#, r#"{"imports": {"a": [{"default": "b", "node": "a"}]}}"#)] {
         assert !is_same(json(a), json(b))
         assert !is_same(json(b), json(a))
     }
@@ -34,6 +34,9 @@ test "pnpm may only make the changes that it makes for publishing" {
         (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#),
         (r#"{"repository": {"type": "git", "url": "https://github.com/me/tool/tree/main/a", "directory": "a"}}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git#main", "directory": "a"}}"#),
         (r#"{"repository": {"type": "git", "url": "git@github.com:me/tool.git"}}"#, r#"{"repository": {"type": "git", "url": "git+ssh://git@github.com/me/tool.git"}}"#),
+        (r#"{"repository": "gist:abc"}"#, r#"{"repository": {"type": "git", "url": "git+https://gist.github.com/abc.git"}}"#),
+        (r#"{"repository": "bitbucket:me/tool#semver:^1"}"#, r#"{"repository": {"type": "git", "url": "git+https://bitbucket.org/me/tool.git#semver:^1"}}"#),
+        (r#"{"repository": "git+https://user@github.com/me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://user@github.com/me/tool.git"}}"#),
     ] { assert conversion(source, converted) == "" }
     for (source, converted, key) in [
         ("{}", r#"{"hooked": true}"#, "hooked"),
@@ -41,11 +44,16 @@ test "pnpm may only make the changes that it makes for publishing" {
         (r#"{"pnpm": {"overrides": {}, "config": "a.json"}}"#, r#"{"pnpm": {"config": "b.json"}}"#, "pnpm"),
         (r#"{"scripts": {"prepare": "a", "install": "d"}}"#, r#"{"scripts": {}}"#, "scripts"),
         (r#"{"publishConfig": {"main": "b"}}"#, r#"{"main": "c"}"#, "main"),
+        (r#"{"exports": {"node": "a", "default": "b"}}"#, r#"{"exports": {"default": "b", "node": "a"}}"#, "exports"),
         (r#"{"publishConfig": {"tag": "old", "main": "b"}}"#, r#"{"main": "b"}"#, "publishConfig"),
         (r#"{"publishConfig": {"tag": "old"}}"#, "{}", "publishConfig"),
         (r#"{"name": "@me/tool", "bin": "a.js"}"#, r#"{"name": "@me/tool", "bin": {"other": "a.js"}}"#, "bin"),
         (r#"{"peerDependenciesMeta": {"a": {}}}"#, r#"{"peerDependenciesMeta": {"a": {"optional": true}}}"#, "peerDependenciesMeta"),
         (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/other.git"}}"#, "repository"),
+        (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/to.git"}}"#, "repository"),
+        (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://gitlab.com/me/tool.git"}}"#, "repository"),
+        (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git#other"}}"#, "repository"),
+        (r#"{"repository": "me/tool#main"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#, "repository"),
         (r#"{"repository": {"type": "git", "url": "me/tool", "directory": "a"}}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#, "repository"),
     ] { assert conversion(source, converted).starts_with("pnpm changed \"$key\" of package.json") }
 }
@@ -68,7 +76,10 @@ test "a dependency in the workspace gets the version of the release" {
     assert version_for("devDependencies", "@me/near", "workspace:*", "0.4.2") == "1.2.3"
     assert version_for("dependencies", "far", "^1.0.0", "^1.0.0") == "^1.0.0"
     assert version_for("dependencies", "far", "^1.0.0", "^1.0.1").starts_with("pnpm changed the dependency on far")
-    assert version_for("dependencies", "@a/b", "jsr:^1.0.0", "npm:@jsr/a__b@^1.0.0") == "npm:@jsr/a__b@^1.0.0"
+    for (wanted, shown) in [("jsr:^1.0.0", "npm:@jsr/a__b@^1.0.0"), ("jsr:@c/d@^1.0.0", "npm:@jsr/c__d@^1.0.0"), ("jsr:@c/d", "npm:@jsr/c__d")] {
+        assert version_for("dependencies", "@a/b", wanted, shown) == shown
+        assert version_for("dependencies", "@a/b", wanted, "npm:@jsr/other__pkg@^2.0.0").starts_with("pnpm changed the dependency on @a/b")
+    }
 }
 
 // @mara verifies REQ-NPM-PACK-PNPM

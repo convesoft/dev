@@ -65,8 +65,8 @@ for table in ("dependencies", "optionalDependencies", "peerDependencies", "devDe
     if table in manifest:
         manifest[table] = {{name: convert(name, wanted) for name, wanted in manifest[table].items()}}
 config = manifest.pop("publishConfig", {{}})
-manifest.update({{key: value for key, value in config.items() if key in ("main", "types", "exports", "bin")}})
-if rest := {{key: value for key, value in config.items() if key not in ("main", "types", "exports", "bin")}}:
+manifest.update({{key: value for key, value in config.items() if key in ("main", "types", "exports", "bin", "browser")}})
+if rest := {{key: value for key, value in config.items() if key not in ("main", "types", "exports", "bin", "browser")}}:
     manifest["publishConfig"] = rest
 if isinstance(manifest.get("bin"), str):
     manifest["bin"] = {{manifest["name"].split("/")[-1]: manifest["bin"]}}
@@ -130,7 +130,7 @@ class PnpmPack(PackTest):
     def workspace(self, **fields):
         """A library that depends on another package of its workspace, whose package.json has an old version.
         The workspace has settings and hooks that would change the tarball."""
-        self.write("pnpm-workspace.yaml", {"packages": ["packages/*"], "catalog": {"far": "^3.0.0"}, "catalogs": {"old": {"older": "^1.0.0", "@me/near": "workspace:^", "hidden": "workspace:*"}}, "embedReadme": True, "skipManifestObfuscation": True, "ignoreScripts": False})
+        self.write("pnpm-workspace.yaml", {"packages": ["packages/*"], "catalog": {"far": "^3.0.0", "nested": "npm:far@catalog:old"}, "catalogs": {"old": {"older": "^1.0.0", "@me/near": "workspace:^", "hidden": "workspace:*"}}, "embedReadme": True, "skipManifestObfuscation": True, "ignoreScripts": False})
         self.write("package.json", {"name": "root", "private": True, "packageManager": "pnpm@11.0.0"})
         self.write(".pnpmfile.cjs", "module.exports = {hooks: {beforePacking: (manifest) => ({...manifest, hooked: true})}}\n")
         self.write("LICENSE", "the licence")
@@ -189,7 +189,7 @@ class PnpmPack(PackTest):
         self.assertFalse(made, "pnpm wrote into the repository")
         for wanted, expected in (("workspace:", "1.2.3"), ("workspace:~", "~1.2.3"), ("workspace:^", "^1.2.3"), ("catalog:old", "^1.2.3")):
             with self.subTest(wanted):
-                self.workspace(dependencies={"@me/near": wanted})
+                self.workspace(dependencies={"@me/near": wanted}, browser={"./dist/index": "./dist/cli.js", "util": False, "fs": "other"}, unpkg="dist/index.js")
                 self.packed()
                 self.assertEqual(self.read("@me/library")[0]["dependencies"], {"@me/near": expected})
         self.workspace(optionalDependencies={"other": "workspace:@me/near@^"})
@@ -210,6 +210,11 @@ class PnpmPack(PackTest):
             ({"publishConfig": {"directory": "dist"}}, 'packages/library/package.json has "directory" in its publishConfig.'),
             ({"publishConfig": {"name": "other"}}, 'packages/library/package.json has "name" in its publishConfig.'),
             ({"publishConfig": {"main": "./dist/other.js"}}, '@me/library lacks ./dist/other.js, which "main" in packages/library/package.json names.'),
+            ({"publishConfig": {"main": "./dist/index.js", "browser": "./dist/other.js"}}, '@me/library lacks ./dist/other.js, which "browser" in packages/library/package.json names.'),
+            ({"unpkg": "./dist/other.js"}, '@me/library lacks ./dist/other.js, which "unpkg" in packages/library/package.json names.'),
+            ({"dependencies": {"nested": "catalog:"}}, '@me/library depends on nested as "npm:far@catalog:old"'),
+            ({"bundleDependencies": ["@me/near"]}, "@me/library bundles @me/near of the workspace in packages/library/package.json"),
+            ({"bundledDependencies": True}, "@me/library bundles @me/near of the workspace in packages/library/package.json"),
             ({"private": True}, "@me/library is private"),
         ):
             with self.subTest(message):
@@ -244,6 +249,7 @@ class StandIn(PnpmPack):
         for broken, message in (
             ({"dry": {"hooked": True}}, f'pnpm changed "hooked" of {file}'),
             ({"dry": {"main": "./dist/cli.js"}}, f'pnpm changed "main" of {file}'),
+            ({"dry": {"exports": {"default": "./dist/index.js", "node": "./dist/cli.js"}}}, f'pnpm changed "exports" of {file}'),
             ({"dry": {"number": 1.51}}, f'pnpm changed "number" of {file}'),
             ({"dry": {"scripts": {}}}, f'pnpm changed "scripts" of {file}'),
             ({"dry": {"repository": {"type": "git", "url": "git+https://github.com/me/other.git"}}}, f'pnpm changed "repository" of {file}'),
@@ -254,7 +260,7 @@ class StandIn(PnpmPack):
             ({"add": "more.js"}, "pnpm added more.js to the tarball of @me/library."),
         ):
             with self.subTest(message):
-                self.workspace()
+                self.workspace(exports={"node": "./dist/cli.js", "default": "./dist/index.js"})
                 (self.bin / "break").write_text(json.dumps(broken))
                 self.refuses(message)
                 self.assertFalse(self.tarballs.exists())

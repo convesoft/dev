@@ -399,12 +399,15 @@ fn has_pattern(path: str) -> bool {
 /// Refuses a package whose `package.json` names a file that it lacks, such as one that nobody built.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failure } {
-    for key in ["files", "main", "module", "types", "typings", "bin", "exports", "imports"] {
+    for key in ["files", "main", "module", "types", "typings", "bin", "exports", "imports", "browser", "unpkg"] {
         let named: Vec<str> = []
-        texts_in(manifest.get(key) ?? .Null, mut named)
+        let value = manifest.get(key) ?? .Null
+        texts_in(value, mut named)
+        // An object there can name other packages too.
+        let is_mixed = key is "exports" | "imports" || (key == "browser" && value is .Object { .. })
         for one in named {
             // An export can also lead to another package, and can write a letter as `%20`.
-            if one.starts_with("!") || one.contains("%") || (key is "exports" | "imports" && !one.starts_with("./")) { continue }
+            if one.starts_with("!") || one.contains("%") || (is_mixed && !one.starts_with("./")) { continue }
             if has_pattern(one) {
                 // At least something must be where the pattern begins.
                 let start = start_of(one)
@@ -415,7 +418,7 @@ fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failur
             }
             let path = std.text.join([part.clone() for part in one.split("/") if !part.is_empty() && part != "."], "/")
             let found = path is "" | "package.json"
-            for end in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { found = found || (stage.files.contains("$path$end") && (end.is_empty() || key is "main" | "module")) }
+            for end in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { found = found || (stage.files.contains("$path$end") && (end.is_empty() || key is "main" | "module" | "browser")) }
             if key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
             if !found { fail failure("${stage.name} lacks $one, which \"$key\" in $file names. Was it built?") }
         }
@@ -435,7 +438,7 @@ fn check_dependencies(name: str, manifest: std.json.Value, file: str) fails { Fa
         for member in members(file, manifest, key)? {
             let .Str(wanted) = member.value else { continue }
             for start in ["workspace:", "catalog:", "link:", "file:", "portal:", ".", "/", "~/"] {
-                if wanted.starts_with(start) || is_tarball(wanted) { fail failure("$name depends on ${member.key} as \"$wanted\" in $file, which works only in this repository. Write a version.") }
+                if wanted.starts_with(start) || wanted.contains("@$start") && start is "workspace:" | "catalog:" || is_tarball(wanted) { fail failure("$name depends on ${member.key} as \"$wanted\" in $file, which works only in this repository. Write a version.") }
             }
         }
     }

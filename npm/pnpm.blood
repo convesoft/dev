@@ -42,7 +42,19 @@ fn value_of(all: Vec<Member>, key: str) -> Option<std.json.Value> {
     .None
 }
 
-/// Whether two values mean the same in JSON. The order of members and the way to write a number do not count.
+/// Whether the objects in `a` and `b` name their members in the same order. Both are otherwise the same.
+fn is_same_order(a: std.json.Value, b: std.json.Value) -> bool {
+    if a is .List { items: left } && b is .List { items: right } {
+        for i in 0..left.len() { if !is_same_order(left.get(i), right.get(i)) { return false } }
+    }
+    let left = members_in(a)
+    let right = members_in(b)
+    for i in 0..left.len() { if left[i].key != right[i].key || !is_same_order(left[i].value, right[i].value) { return false } }
+    true
+}
+
+/// Whether two values mean the same in `package.json`. The way to write a number does not count, and neither does
+/// the order of members, except in the fields where the first one that fits wins.
 // @mara implements REQ-NPM-PACK-PNPM
 fn is_same(a: std.json.Value, b: std.json.Value) -> bool {
     match a {
@@ -54,6 +66,7 @@ fn is_same(a: std.json.Value, b: std.json.Value) -> bool {
             for member in left {
                 let .Some(other) = value_of(right, member.key) else { return false }
                 if !is_same(member.value, other) { return false }
+                if member.key is "exports" | "imports" | "typesVersions" && !is_same_order(member.value, other) { return false }
             }
             true
         }
@@ -74,9 +87,9 @@ fn is_same(a: std.json.Value, b: std.json.Value) -> bool {
     }
 }
 
-/// Whether both have the same value, or both have none.
-fn is_same_field(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
-    if a is .Some(left) && b is .Some(right) { return is_same(left, right) }
+/// Whether both have the same value for the field `key`, or both have none.
+fn is_same_field(key: str, a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return is_same(object_of([Member { key: key.clone(), value: left.clone() }]), object_of([Member { key: key.clone(), value: right.clone() }])) }
     a.is_none() && b.is_none()
 }
 
@@ -93,17 +106,33 @@ fn is_same_repository(before: std.json.Value, after: std.json.Value) -> bool {
     set_member(mut old, "url", json_text(to))
     if !is_same(object_of(old), after) { return false }
     if from == to { return true }
-    // `me/tool` of `git+https://github.com/me/tool.git#main`.
-    let end = to.find(".git#") ?? if to.ends_with(".git") { to.len() - 4 } else { return false }
+    // `github.com`, `me/tool` and `main` of `git+https://github.com/me/tool.git#main`.
     let start = to.find("://") catch { NotFound { .. } => return false }
-    let path = to.find_from("/", start + 3) catch { NotFound { .. } => return false }
-    path + 1 < end && from.contains(to[path + 1..end])
+    let address = to[start + 3..to.len()].clone()
+    let end = address.find(".git#") ?? if address.ends_with(".git") { address.len() - 4 } else { return false }
+    let slash = address.find("/") catch { NotFound { .. } => return false }
+    if slash + 1 >= end { return false }
+    let login = address[0..slash].clone()
+    let users = login.split("@")
+    let host = users[users.len() - 1].clone()
+    let branch = if end + 5 < address.len() { address[end + 5..address.len()].clone() } else { "" }
+    let short = match host { "github.com" => "github:", "gitlab.com" => "gitlab:", "bitbucket.org" => "bitbucket:", "gist.github.com" => "gist:", _ => return false }
+    if !(std.text.ascii_lower_str(from).contains(host) || from.starts_with(short) || (host == "github.com" && !from.contains(":"))) { return false }
+    if !(if branch.is_empty() { !from.contains("#") } else { from.ends_with("#$branch") || from.contains("/tree/$branch") }) { return false }
+    // The whole path, and not a part of another name.
+    let parts = from.split(address[slash + 1..end])
+    for i in 1..parts.len() {
+        let left = parts[i - 1]
+        let right = parts[i]
+        if (left.is_empty() || left.ends_with("/") || left.ends_with(":")) && (right.is_empty() || right.starts_with("/") || right.starts_with("#") || right.starts_with(".git")) { return true }
+    }
+    false
 }
 
 /// Whether pnpm may turn the field `key` from `before` into `after` for the package `name`.
 // @mara implements REQ-NPM-PACK-PNPM
 fn is_known_change(key: str, name: str, before: Option<std.json.Value>, after: Option<std.json.Value>) -> bool {
-    if is_same_field(before, after) { return true }
+    if is_same_field(key, before, after) { return true }
     let .Some(old) = before else { return false }
     let .Some(new) = after else { return key is "packageManager" | "pnpm" }
     match key {
@@ -182,6 +211,30 @@ fn without_catalog(name: str, wanted: str, catalogs: std.json.Value) -> str {
     if found.is_empty() { wanted.clone() } else { found }
 }
 
+/// What pnpm makes of the entry `wanted`, which starts with `jsr:`: `npm:@jsr/me__tool@^1.0.0` for `jsr:^1.0.0`
+/// or `jsr:@me/tool@^1.0.0`.
+fn from_jsr(name: str, wanted: str) -> str {
+    let range = wanted["jsr:".len()..wanted.len()].clone()
+    let target = name.clone()
+    if range.starts_with("@") {
+        let parts = range.split("@")
+        target = "@${parts[1]}"
+        range = std.text.join(parts.slice(2, parts.len()), "@")
+    }
+    let package = "npm:@jsr/${target.replace("@", "").replace("/", "__")}"
+    if range.is_empty() { package } else { "$package@$range" }
+}
+
+/// Whether the package brings its dependency `name` of `table` along, in its own `node_modules`.
+fn is_bundled(source: std.json.Value, table: str, name: str) -> bool {
+    for key in ["bundleDependencies", "bundledDependencies"] {
+        let all = source.get(key) ?? .Null
+        if all == (std.json.Value.Bool { value: true }) && table == "dependencies" { return true }
+        if all is .List { items } { for i in 0..items.len() { if items.get(i) == json_text(name) { return true } } }
+    }
+    false
+}
+
 /// An entry of the table with dependencies `table`. `wanted` is its version in `package.json` or in the catalog, and
 /// `shown` what pnpm made of it.
 struct Dependency { table: str, name: str, wanted: str, shown: str }
@@ -203,7 +256,7 @@ fn released(package: str, file: str, dependency: Dependency, packages: Vec<str>,
         fail failure("$package depends on $name as \"$wanted\" in $file, but $advice")
     }
     // `check_dependencies` refuses a path from a catalog.
-    let is_known = shown == wanted || (wanted.starts_with("jsr:") && shown.starts_with("npm:@jsr/")) || wanted.starts_with("file:") || wanted.starts_with("link:")
+    let is_known = shown == wanted || (wanted.starts_with("jsr:") && shown == from_jsr(name, wanted)) || wanted.starts_with("file:") || wanted.starts_with("link:")
     if !is_known { fail failure("pnpm changed the dependency on $name in $file from \"$wanted\" to \"$shown\", which dev-npm does not know.") }
     shown.clone()
 }
@@ -234,7 +287,10 @@ fn released_manifest(folder: str, file: str, name: str, source: std.json.Value, 
         for member in before {
             let shown = value_of(after, member.key) ?? fail failure("pnpm removed the dependency on ${member.key} in $file.")
             if member.value is .Str(own) && shown is .Str(text) {
-                set_member(mut after, member.key, json_text(released(name, file, Dependency { table: table.clone(), name: member.key.clone(), wanted: without_catalog(member.key, own, catalogs), shown: text.clone() }, packages, version)?))
+                let wanted = without_catalog(member.key, own, catalogs)
+                // The copy in `node_modules` has the version of its `package.json`, not that of the release.
+                if wanted.contains("workspace:") && table != "devDependencies" && is_bundled(source, table, member.key) { fail failure("$name bundles ${member.key} of the workspace in $file, and that copy does not have the version of the release. Do not bundle it.") }
+                set_member(mut after, member.key, json_text(released(name, file, Dependency { table: table.clone(), name: member.key.clone(), wanted, shown: text.clone() }, packages, version)?))
             } else if !is_same(member.value, shown) { fail failure("pnpm changed the dependency on ${member.key} in $file.") }
         }
         set_member(mut all, table, object_of(after))

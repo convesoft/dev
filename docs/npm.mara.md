@@ -42,7 +42,7 @@ Tried on 2026-12-27 with pnpm 12.23.0, 12.25.1, 12.27.0, 12.30.1 and 12.31.0. Th
 
 | Field | What pnpm does |
 | --- | --- |
-| All | Other spaces, another order, and `1.5` for `1.50` |
+| All | Other spaces, another order, and `1.5` for `1.50`. In `exports`, `imports` and `typesVersions`, the order must stay, because the first entry that fits wins |
 | `packageManager`, `pnpm` | Removes them, except `pnpm.config` |
 | `scripts` | Removes `prepublishOnly`, `prepack`, `prepare`, `postpack`, `publish` and `postpublish` |
 | `publishConfig` | Moves `bin`, `engines`, `type`, `imports`, `main`, `module`, `typings`, `types`, `exports`, `browser`, `esnext`, `es2015`, `unpkg`, `umd:main`, `os`, `cpu`, `libc` and `typesVersions` to the top |
@@ -310,7 +310,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 - a path leads out of the folder of `dev.toml`, or two files want the same place in a package
 - `package.json` of `from` has a pattern for files, and nothing is where it begins
 - a package depends on something that only works in its own repository, such as `../other`, or `workspace:*` with npm
-- with pnpm, a package depends through `workspace:` on one that `dev.toml` does not declare, or on a fixed range or a path there. `devDependencies` do not count
+- with pnpm, a package depends through `workspace:` on one that `dev.toml` does not declare, or on a fixed range or a path there, or bundles one of the workspace. `devDependencies` do not count
 - a tarball lacks a file, has other content, has a file that only pnpm added or has a program that is not executable
 - `publish` would refuse a tarball
 - DIRECTORY holds anything but tarballs, is in a folder that `files` or `platform_files` names, or holds a file that a package needs
