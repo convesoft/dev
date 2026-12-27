@@ -9,7 +9,7 @@
 | `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it, and `docs/` |
 | `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
 | `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
-| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which publishes the tarballs of any repository |
+| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which sets up and publishes the packages of any repository |
 
 With `@convesoft/dev` or `@convesoft/dev-npm`, npm installs only the platform package that fits the machine.
 
@@ -31,7 +31,7 @@ npm 10, 11 and 12 answer `npm view` from their cache, with success, if the regis
 
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.30 publishes a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
-npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
+npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
 
@@ -144,9 +144,64 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its only key is `client`, which is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other key or value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
+`dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its key `client` is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
 
-With `"pnpm"`, every question and every upload goes through pnpm, with the same promises. An older pnpm than version 12 is an error, because it passes the registry of a scope on in a form that npm ignores.
+With `"pnpm"`, every question and every upload of `publish` and `check` goes through pnpm, with the same promises. An older pnpm than version 12 is an error, because it passes the registry of a scope on in a form that npm ignores.
+
+---
+
+<a id="01MAW7TN401KXABD6BEKPTWPAT"></a>
+
+### Declare the packages in dev.toml
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-SETTINGS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+`[extension.npm]` can name the `workflow` that publishes, as a file name that ends in `.yml` or `.yaml`, and the `environment` of GitHub in which it runs. Each `[[extension.npm.package]]` has the `name` of a package, and can list `platforms`. A platform is `os-cpu` or `os-cpu-libc`: `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl`, which only Linux has. The platform package is called `NAME-PLATFORM`.
+
+Two packages with the same name are an error, and so is any other key or value. The message names the place. `publish` and `check` work without these keys, and refuse wrong ones too.
+
+---
+
+<a id="01MAW7TN40691P27EE44ZCQDZH"></a>
+
+### Set up the packages with one command
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-INIT |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev-npm init` creates each declared package that npm lacks, and lets the declared workflow and environment of the repository publish all of them. The repository is the one on github.com to which the remote `origin` leads. The workflow must exist in `.github/workflows`. Another host, a missing workflow, no declared package and an npm older than 11.15 are errors. It always uses npm, also with `client = "pnpm"`.
+
+Without a login, it first finds out what npm lacks. It shows the packages, the repository, the workflow and the environment, and asks once whether to continue. Anything but yes changes nothing. With `--dry-run`, it stops before the question. Without a terminal for input and output, it refuses at once, except with `--dry-run`.
+
+A new package gets no usable version. A package that exists keeps its publishers. If one of them is the declared workflow, there is nothing to do. If there are only others, the program changes nothing there, says what to do and fails at the end, after the other packages.
+
+After a stop at any point, the same command continues with what is left. At the end, the program compares what npm says with the settings, unless npm would ask for another confirmation. It says so if it could not compare. It also names the time in which the first release must follow, and the next command.
+
+---
+
+<a id="01MAW7TN40T3BVNP2YQX9T1QS0"></a>
+
+### Keep the login of the setup apart
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-LOGIN |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+The login of `dev-npm init` belongs to this one run. npm keeps it in a temporary folder that only the user can open. No login in a file or variable of the user is used, changed or revoked. At the end, also after a failure or a signal, npm revokes the login and the program removes the folder. If npm cannot revoke it, the program says where to do it. Only SIGKILL leaves the folder behind.
+
+Every question for a password, a code or a passkey comes from npm itself, on the terminal of the user. The program never asks for one, and prints none.
 
 ## Decisions
 
@@ -221,6 +276,50 @@ Rejected:
 - npm support inside `dev`.
 - A script for Node, as up to version 0.4.0: it needed Node also with pnpm, which no longer does.
 - curl for the questions: it knows no proxy and certificate from the settings of npm. Options of `npm view` outrank the files with settings, so curl is not needed to get the right answer.
+
+---
+
+<a id="01MAW7TN40KSYS1Y1HS378ESKV"></a>
+
+### Create a package by staging a placeholder
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-STAGE |
+| Status | Accepted |
+| Justifies | [REQ-NPM-INIT](#01MAW7TN40691P27EE44ZCQDZH) |
+
+`dev-npm init` stages a placeholder with `npm stage publish`. npm then creates the package with a version `0.0.0-stage` of its own, and keeps ours until someone approves it, which nobody has to. By its documentation and source, npm asks for no second factor here, so the calls that do ask, `npm trust`, can follow each other. npm offers to ask no more for 5 minutes.
+
+`npm trust list` can ask too, and only with a terminal for its output. So the program first calls it with captured output. If npm wants a confirmation, the program calls it once with the terminal, and then again with captured output. If npm still asks, the user did not choose the 5 minutes, and the program stops and says so.
+
+If npm refuses to stage, `npm stage list` says whether an earlier run staged the placeholder. The text of the refusal is not documented.
+
+Rejected:
+
+- `npm publish` of a placeholder, as for version 0.3.0: it asks for the second factor for each package, and leaves a useless version that everyone sees.
+- Reading the terminal of npm through a pseudo terminal: the program would see addresses and codes of the login.
+- Setting the publisher without a look at the existing ones: the website of npm allows ten for one package, so a second one could be added unnoticed.
+- A pause of 2 seconds between two packages, as npm advises for bulk changes: a repository has too few packages for that.
+
+---
+
+<a id="01MAW7TN402TSS84GSVT6K87C3"></a>
+
+### Log in for one setup only
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-LOGIN |
+| Status | Accepted |
+| Justifies | [REQ-NPM-LOGIN](#01MAW7TN40T3BVNP2YQX9T1QS0) |
+
+Each call of npm in `dev-npm init` names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
+
+Rejected:
+
+- The login in `~/.npmrc`: it stays on the machine with the right to publish every package.
+- A token that the user makes on the website: more steps, and `npm trust` accepts none that skips the second factor.
 
 ## Risks
 

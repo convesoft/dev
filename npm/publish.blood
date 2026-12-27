@@ -128,5 +128,5 @@ pub fn missing_of(client: Client, names: Vec<str>) -> Vec<str> needs { Machine }
 pub fn check(client: Client, names: Vec<str>) needs { Machine } fails { Failure, Stopped } {
     check_client(client)?
     let missing = missing_of(client, names)?
-    if !missing.is_empty() { fail failure("npm does not have ${std.text.join(missing, " ")} yet. It accepts a Trusted Publisher only for a package that exists, so publish a first version with a login.") }
+    if !missing.is_empty() { fail failure("npm does not have ${std.text.join(missing, " ")} yet. It accepts a Trusted Publisher only for a package that exists. Create them with `dev npm init`.") }
 }

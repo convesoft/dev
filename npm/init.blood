@@ -1,0 +1,308 @@
+/// Creates the packages of a repository on npm, and lets its workflow publish them.
+namespace npm
+
+/// The placeholder that creates a package. npm keeps it until someone approves it, which nobody has to.
+const PLACEHOLDER: str = "0.0.0-bootstrap.0"
+
+/// Who may publish: the workflow file `workflow` of `repository`, which is `owner/name` on github.com.
+@derive(std.Eq, std.Show)
+struct Publisher { repository: str, workflow: str, environment: Option<str> }
+
+/// A package to set up. If it `is_new`, its first release is still to come.
+struct Target { name: str, is_missing: bool, is_new: bool }
+
+/// A publisher that npm shows. `publisher` is `None` for another service than GitHub, or without the right to publish.
+@derive(std.Eq, std.Show)
+struct Shown { id: str, publisher: Option<Publisher> }
+
+/// npm wants a confirmation before it answers.
+@derive(Copy)
+struct Unconfirmed {}
+
+/// The publisher that `settings` and the remote `origin` name.
+// @mara implements REQ-NPM-INIT
+fn publisher_of(settings: Settings) -> Publisher needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    if settings.packages.is_empty() { fail failure("dev.toml names no package. Add [[extension.npm.package]] with name = \"@me/tool\".") }
+    let .Some(workflow) = settings.workflow else { fail failure("dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.npm], with the name of a file in .github/workflows.") }
+    let root = settings.folder.clone()
+    // `dev.toml` can lie deeper than the folder that GitHub reads.
+    while !(std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
+        let parent = std.path.parent(root) ?? root
+        if parent == root { fail failure("${settings.folder} is in no Git repository.") }
+        root = parent
+    }
+    let file = std.path.join(root, ".github/workflows/$workflow")
+    if !(std.sys.Fs.exists(file) ?? false) { fail failure("There is no workflow $file. Create it, or correct workflow in [extension.npm] of dev.toml.") }
+    let out = dev.checkout.ask(root, ["remote", "get-url", "--", "origin"]) catch { dev.checkout.Refused { message } => fail failure("Cannot find the address of the remote origin: $message") }
+    // The address can hold a password, so no message shows it.
+    let wrong = "The remote origin does not lead to a repository on github.com. dev npm init works only with GitHub Actions there."
+    let repo = dev.github.repo_of(std.text.from_utf8_lossy(out).trim(), .None) catch { dev.github.Invalid { .. } => fail failure(wrong) }
+    if repo.host != "github.com" { fail failure(wrong) }
+    Publisher { repository: "${repo.owner}/${repo.name}", workflow: workflow.clone(), environment: settings.environment.clone() }
+}
+
+/// Refuses an npm without `npm stage`, or whose `npm trust` cannot limit a publisher to publishing.
+// @mara implements REQ-NPM-INIT
+fn check_npm() needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask(["npm", "--version"])?
+    let shown = std.text.from_utf8_lossy(answer.out).trim()
+    let found = dev.version.read(shown) catch { dev.version.TooHigh {} => .None }
+    let .Some(version) = found else { fail failure("Cannot read the version of npm: ${if answer.err.is_empty() { shown } else { answer.err.clone() }}") }
+    if is_lower(shown, "11.15.0")? { fail failure("npm $version is too old. dev npm init needs npm 11.15 or later: npm install -g npm@latest") }
+}
+
+/// What npm has of each package. It needs no login.
+// @mara implements REQ-NPM-INIT
+fn look_up(names: Vec<str>) -> Vec<Target> needs { Machine } fails { Failure, Stopped } {
+    let all: Vec<Target> = []
+    for name in names {
+        let (is_missing, is_new) = match ask(.Npm, name, "latest", "version")? {
+            .NoPackage => (true, true),
+            .Value { value: .Str { value: version } } => (false, version.starts_with("0.0.0-")),
+            // It has only versions with other tags, such as prereleases.
+            _ => (false, true),
+        }
+        all.push(Target { name: name.clone(), is_missing, is_new })
+    }
+    all
+}
+
+fn show_plan(publisher: Publisher, packages: Vec<Target>) needs { std.sys.Stdio } fails { Failure } {
+    print("May publish    ${publisher.workflow} in ${publisher.repository} on GitHub")?
+    print("Environment    ${publisher.environment ?? "any, because dev.toml names none"}")?
+    print("npm compares these names exactly, also upper and lower case.\n")?
+    for package in packages { print("${if package.is_missing { "create   " } else { "exists   " }}${package.name}")? }
+    let missing = [package.name.clone() for package in packages if package.is_missing]
+    print("")?
+    if !missing.is_empty() { print("A new package starts with an empty placeholder, which nobody can install.")? }
+    if missing.len() < packages.len() { print("If a package exists and has another publisher, nothing changes there.")? }
+}
+
+/// The options for a call of npm in one setup, whose temporary folder is `folder`. With them, npm reads
+/// no settings but its own there. It also writes nothing elsewhere. So no scope can have another
+/// registry, and none is named, because `npm trust` of npm 11 refuses that option.
+// @mara implements REQ-NPM-LOGIN
+// @mara implements ADR-NPM-LOGIN
+fn own_call(folder: str, words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["npm"]
+    for word in words { all.push(word.clone()) }
+    for option in ["--registry=$REGISTRY", "--scope=", "$OWN_LOGIN$folder/npmrc", "--prefix=$folder", "--cache=$folder/cache", "--logs-max=0", "--update-notifier=false"] { all.push(option.clone()) }
+    all
+}
+
+/// The call that lets `publisher` publish the package `name`. Each value is part of its option.
+// @mara implements REQ-NPM-INIT
+fn trust_call(folder: str, publisher: Publisher, name: str) -> Vec<str> {
+    let words: Vec<str> = ["trust", "github", name.clone(), "--repository=${publisher.repository}", "--file=${publisher.workflow}"]
+    if publisher.environment is .Some(environment) { words.push("--environment=$environment") }
+    for option in ["--allow-publish", "--yes", "--dry-run=false", "--json=false"] { words.push(option.clone()) }
+    own_call(folder, words)
+}
+
+/// What npm said in `answer`, as the end of a sentence.
+fn reason(answer: Answer) -> str {
+    let text = problem_in(answer).text
+    if !text.is_empty() { ": $text" } else if !answer.err.is_empty() { ": ${answer.err}" } else { "." }
+}
+
+/// Creates the package `name`, if no earlier run did.
+// @mara implements REQ-NPM-INIT
+// @mara implements ADR-NPM-STAGE
+fn create(folder: str, publisher: Publisher, name: str) needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let place = "$folder/placeholder"
+    let manifest = "{\"name\": \"$name\", \"version\": \"$PLACEHOLDER\", \"description\": \"Placeholder. The first release follows.\", \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/${publisher.repository}.git\"}, \"os\": [\"none\"]}\n"
+    try {
+        std.sys.Fs.make_dir_all(place)?
+        std.sys.write_text("$place/package.json", manifest)?
+    } catch { std.sys.IoError { path, kind } => fail failure("Cannot write $path: $kind.") }
+    let staged = Machine.ask(own_call(folder, ["stage", "publish", place, "--access=public", "--tag=bootstrap", "--ignore-scripts", "--dry-run=false", "--json"]))?
+    if staged.status != 0 && !is_staged(folder, name)? { fail failure("npm did not create $name${reason(staged)}") }
+    print("created $name")?
+}
+
+/// Whether the placeholder of the package `name` waits on npm already.
+fn is_staged(folder: str, name: str) -> bool needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask(own_call(folder, ["stage", "list", name.clone(), "--json"]))?
+    let list: std.json.Value = std.json.decode(std.text.from_utf8_lossy(answer.out)) ?? .Null
+    if answer.status == 0 && list is .List { items } {
+        for i in 0..items.len() { if text_in(items.get(i), "packageName") == name && text_in(items.get(i), "version") == PLACEHOLDER { return true } }
+    }
+    false
+}
+
+/// Waits until npm shows the package `name`, because it accepts no publisher before.
+// @mara implements REQ-NPM-INIT
+fn wait_until_there(name: str) needs { std.sys.Clock, Machine } fails { Failure, Stopped } {
+    let start = std.sys.Clock.now()
+    while ask(.Npm, name, "latest", "version")? is .NoPackage {
+        if std.sys.Clock.now() - start >= LONGEST_WAIT { fail failure("npm does not show $name yet. Run this again later. It continues with what is left.") }
+        Machine.pause(BETWEEN)?
+    }
+}
+
+/// Reads what `npm trust list --json` printed: one object after the other, or nothing.
+// @mara implements REQ-NPM-INIT
+fn read_publishers(text: str) -> Option<Vec<Shown>> {
+    let all: Vec<Shown> = []
+    let block = ""
+    for line in text.lines() {
+        block.push("$line\n")
+        // npm indents everything inside of an object.
+        if !line.starts_with("}") && !line.starts_with("{}") { continue }
+        let value: std.json.Value = std.json.decode(block) catch { std.json.Bad { .. } => return .None }
+        block = ""
+        all.push(shown_in(value))
+    }
+    if block.trim().is_empty() { .Some(all) } else { .None }
+}
+
+fn shown_in(value: std.json.Value) -> Shown {
+    let id = text_in(value, "id")
+    let may_publish = false
+    if (value.get("permissions") ?? .Null) is .List { items } {
+        for i in 0..items.len() { if items.get(i) is .Str { value: "createPackage" } { may_publish = true } }
+    }
+    if text_in(value, "type") != "github" || !may_publish { return Shown { id, publisher: .None } }
+    let environment = text_in(value, "environment")
+    Shown { id, publisher: .Some(Publisher { repository: text_in(value, "repository"), workflow: text_in(value, "file"), environment: if environment.is_empty() { .None } else { .Some(environment) } }) }
+}
+
+/// The publishers of the package `name`, if npm says so without a confirmation.
+///
+/// npm can ask for one only if its output is the terminal, and this needs the output.
+// @mara implements REQ-NPM-INIT
+fn publishers_of(folder: str, name: str) -> Vec<Shown> needs { Machine } fails { Failure, Stopped, Unconfirmed } {
+    let answer = Machine.ask(own_call(folder, ["trust", "list", name.clone(), "--json"]))?
+    if answer.status != 0 {
+        let problem = problem_in(answer)
+        if problem.code == "EOTP" || (problem.code == "E401" && problem.text.contains("one-time pass")) { fail Unconfirmed {} }
+        fail failure("Cannot read who may publish $name${reason(answer)}")
+    }
+    let found = read_publishers(std.text.from_utf8_lossy(answer.out))
+    found ?? fail failure("Cannot read who may publish $name: the answer of npm has an unknown form.")
+}
+
+/// The same, with a confirmation if npm wants one.
+// @mara implements REQ-NPM-INIT
+// @mara implements ADR-NPM-STAGE
+fn confirmed_publishers_of(folder: str, name: str) -> Vec<Shown> needs { Machine } fails { Failure, Stopped } {
+    publishers_of(folder, name) catch {
+        Unconfirmed {} => {
+            if Machine.show(own_call(folder, ["trust", "list", name.clone(), "--json=false"]))? != 0 { fail failure("npm did not say who may publish $name. Run this again. It continues with what is left.") }
+            publishers_of(folder, name) catch {
+                Unconfirmed {} => fail failure("npm asks for a confirmation each time. Run this again, and choose on the page of npm to skip further questions for 5 minutes. It continues with what is left.")
+                _ => ?,
+            }
+        }
+        _ => ?,
+    }
+}
+
+fn has(all: Vec<Shown>, publisher: Publisher) -> bool {
+    for one in all { if one.publisher is .Some(found) && found == publisher { return true } }
+    false
+}
+
+fn allow(folder: str, publisher: Publisher, name: str) needs { Machine } fails { Failure, Stopped } {
+    if Machine.show(trust_call(folder, publisher, name))? != 0 { fail failure("npm did not let ${publisher.workflow} publish $name. Run this again. It continues with what is left.") }
+}
+
+/// What to do about a package that others may publish.
+fn conflict(name: str, others: Vec<Shown>) -> str {
+    let lines: Vec<str> = ["$name has another publisher, so nothing changed there. If it is wrong, remove it and run this again:"]
+    for other in others { lines.push("  npm trust revoke $name --id ${other.id}") }
+    std.text.join(lines, "\n")
+}
+
+/// Creates what is missing, and names the publisher of each package. npm asks for a confirmation only
+/// from the first `npm trust` on, so nothing slow comes after it. Returns the packages with other publishers.
+// @mara implements REQ-NPM-INIT
+fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    for package in packages { if package.is_missing { create(folder, publisher, package.name)? } }
+    for package in packages { if package.is_missing { wait_until_there(package.name)? } }
+    let conflicts: Vec<str> = []
+    let changed: Vec<str> = []
+    for package in packages {
+        if !package.is_missing { continue }
+        allow(folder, publisher, package.name)?
+        changed.push(package.name.clone())
+    }
+    for package in packages {
+        if package.is_missing { continue }
+        let there = confirmed_publishers_of(folder, package.name)?
+        if there.is_empty() {
+            allow(folder, publisher, package.name)?
+            changed.push(package.name.clone())
+        } else if has(there, publisher) {
+            print("${publisher.workflow} may already publish ${package.name}")?
+        } else {
+            conflicts.push(conflict(package.name, there))
+        }
+    }
+    for name in changed {
+        let there = publishers_of(folder, name) catch {
+            Unconfirmed {} => {
+                print("\nNot checked again, because npm would ask for another confirmation.")?
+                break
+            }
+            _ => ?,
+        }
+        if !has(there, publisher) { fail failure("npm accepted the publisher of $name, but does not show it. Run this again.") }
+    }
+    conflicts
+}
+
+/// Lets npm revoke the login. Without one, there is nothing to do.
+// @mara implements REQ-NPM-LOGIN
+fn log_out(folder: str) needs { std.sys.Stdio, Machine } {
+    let done = try {
+        let answer = Machine.ask(own_call(folder, ["logout", "--json"]))?
+        answer.status == 0 || problem_in(answer).code == "ENEEDAUTH"
+    } catch { Failure { .. } => false, Stopped { .. } => false }
+    if !done { std.sys.Stdio.eprintln("dev-npm: npm could not end the login of this setup. Delete the newest token on https://www.npmjs.com, under Access Tokens.") }
+}
+
+/// A folder that only the user can open.
+// @mara implements REQ-NPM-LOGIN
+fn private_folder() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, dev.process.Libc } fails { Failure } {
+    let usual = dev.process.Libc.umask(0o077)
+    defer { let _ = dev.process.Libc.umask(usual) }
+    std.r#test.TempDir.with_prefix("dev-npm") catch { std.sys.IoError { path, kind } => fail failure("Cannot make a temporary folder in $path: $kind.") }
+}
+
+/// Sets up the packages of `settings` on npm. With `dry_run`, it only shows what it would do.
+// @mara implements REQ-NPM-INIT
+// @mara implements REQ-NPM-LOGIN
+pub fn init(settings: Settings, dry_run: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
+    if !dry_run && !Machine.has_terminal() { fail failure("init needs a terminal for its input and output, because npm asks you to log in. To only see what it would do, add --dry-run.") }
+    let publisher = publisher_of(settings)?
+    check_npm()?
+    let packages = look_up(settings.packages)?
+    show_plan(publisher, packages)?
+    if dry_run { return }
+    std.sys.Stdio.write_out("\nContinue? [y/N] ") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
+    if !(std.text.ascii_lower_str(Machine.read_line()) is "y" | "yes") { fail failure("Nothing changed.") }
+    print("\nnpm now asks you to log in, and later to confirm. When you confirm, choose to skip further questions for 5 minutes.\n")?
+    let folder = private_folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let path = folder.path().clone()
+    // A login that stopped can be saved already.
+    defer log_out(path)
+    if Machine.show(own_call(path, ["login", "--auth-type=web"]))? != 0 { fail failure("npm did not log in. Nothing changed.") }
+    let conflicts = set_up(path, publisher, packages)?
+    finish(publisher, packages, conflicts)?
+}
+
+/// Says what is set up and what follows.
+fn finish(publisher: Publisher, packages: Vec<Target>, conflicts: Vec<str>) needs { std.sys.Stdio } fails { Failure } {
+    let is_new = false
+    for package in packages { if package.is_new { is_new = true } }
+    let count = packages.len() - conflicts.len()
+    print("\nDone: ${publisher.workflow} in ${publisher.repository} may publish ${if count == 1 { "1 package" } else { "$count packages" }}.")?
+    if is_new {
+        print("Publish the first release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
+        print("npm keeps a staged placeholder $PLACEHOLDER of each new package. Nobody has to approve it.")?
+    }
+    if !conflicts.is_empty() { fail failure(std.text.join(conflicts, "\n")) }
+    print("Next, start the workflow: gh workflow run ${publisher.workflow}")?
+}

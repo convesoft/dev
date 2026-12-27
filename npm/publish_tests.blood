@@ -77,6 +77,8 @@ layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestCont
         std.sys.Clock.Test.advance(std.time.Duration { ns: ns.to_i64() })
         std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.pauses.push(ns / SECOND) }
     }
+    fn has_terminal() -> bool { false }
+    fn read_line() -> str { "" }
     fn put(name: str, version: str, integrity: str, tag: str) {
         std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.packages.push(Package { name: name.clone(), version: version.clone(), integrity: integrity.clone(), tag: tag.clone(), hidden: 0 }) }
     }
@@ -97,6 +99,8 @@ layer Machine.Tar: Machine needs { std.sys.Fs } {
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } { tar_says(words) }
     fn show(_words: Vec<str>) -> u8 fails { Failure, Stopped } { 1 }
     fn pause(_ns: u64) fails { Stopped } {}
+    fn has_terminal() -> bool { false }
+    fn read_line() -> str { "" }
 }
 
 /// Two packages, of which `main` needs `part`.

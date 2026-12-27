@@ -1,19 +1,107 @@
 /// Reads `[extension.npm]` in `dev.toml`.
 namespace npm
 
-/// The client that the repository around the directory `start` names.
+/// What `dev.toml` says about npm. `folder` is that of the file, or where the program started without one.
+/// `packages` holds the names of all packages, each main package after those of its platforms.
+@derive(std.Eq, std.Show)
+pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub packages: Vec<str> }
+
+fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { message: "$at $problem" } }
+
+fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at, "has the unknown key \"$key\". This version of dev-npm knows: $known.") }
+
+/// The settings for the repository around the directory `start`.
 // @mara implements REQ-NPM-CLIENT
-pub fn client_of(start: str) -> Client needs { std.sys.Fs } fails { dev.config.Invalid } {
-    let settings = dev.config.extension_settings(start, "npm")?
-    let client: Client = .Npm
-    for entry in settings.entries {
-        if entry.key != "client" { fail dev.config.Invalid { message: "${settings.label} has the unknown key \"${entry.key}\". This version of dev-npm knows: client." } }
-        client = match entry.value {
-            .Str { v: "npm" } => .Npm,
-            .Str { v: "pnpm" } => .Pnpm,
-            .Str { v } => fail dev.config.Invalid { message: "${settings.label}.client is \"$v\", but must be \"npm\" or \"pnpm\"." },
-            _ => fail dev.config.Invalid { message: "${settings.label}.client must be \"npm\" or \"pnpm\"." },
+// @mara implements REQ-NPM-SETTINGS
+pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let found = dev.config.extension_settings(start, "npm")?
+    let at = found.label
+    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, packages: [] }
+    for entry in found.entries {
+        match entry.key {
+            "client" => settings.client = client_of("$at.client", entry.value)?,
+            "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
+            "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
+            "package" => settings.packages = packages_of("$at.package", entry.value)?,
+            _ => fail unknown_key(at, entry.key, "client, workflow, environment, package"),
         }
     }
-    client
+    settings
+}
+
+fn client_of(at: str, value: toml.Value) -> Client fails { dev.config.Invalid } {
+    match value {
+        .Str { v: "npm" } => .Npm,
+        .Str { v: "pnpm" } => .Pnpm,
+        .Str { v } => fail invalid(at, "is \"$v\", but must be \"npm\" or \"pnpm\"."),
+        _ => fail invalid(at, "must be \"npm\" or \"pnpm\"."),
+    }
+}
+
+fn has_control(text: str) -> bool {
+    for c in text.chars() { if c < ' ' || c == 0x7f { return true } }
+    false
+}
+
+fn workflow_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: name } && !name.contains("/") && !has_control(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
+    fail invalid(at, "must be the name of a file in .github/workflows, such as \"release.yml\".")
+}
+
+fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: name } && !name.trim().is_empty() && !has_control(name) { return name.clone() }
+    fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
+}
+
+/// The names of all packages in the list `value`.
+fn packages_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+    let .Array(items) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
+    let all: Vec<str> = []
+    for item in items {
+        for name in names_of(at, item)? {
+            if all.contains(name) { fail invalid(at, "leads to the package $name twice.") }
+            all.push(name.clone())
+        }
+    }
+    all
+}
+
+/// The names of the packages that one table leads to.
+fn names_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+    let .Table(entries) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
+    let name = ""
+    let platforms: Vec<str> = []
+    for entry in entries {
+        match entry.key {
+            "name" => {
+                if entry.value is .Str { v } && is_name(v) { name = v.clone() } else { fail invalid("$at.name", "must be the name of a package, such as \"@me/tool\".") }
+            }
+            "platforms" => platforms = platforms_of("$at.platforms", entry.value)?,
+            _ => fail unknown_key(at, entry.key, "name, platforms"),
+        }
+    }
+    if name.is_empty() { fail invalid(at, "has an entry without a name. Add name = \"@me/tool\".") }
+    let names = ["$name-$platform" for platform in platforms]
+    names.push(name)
+    names
+}
+
+fn platforms_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+    let form = "A platform is os-cpu or os-cpu-libc, such as \"linux-x64\", \"darwin-arm64\" or \"linux-x64-gnu\""
+    let .Array(items) = value else { fail invalid(at, "must be a list. $form.") }
+    let all: Vec<str> = []
+    for item in items {
+        let .Str(platform) = item else { fail invalid(at, "must hold only strings. $form.") }
+        if !is_platform(platform) { fail invalid(at, "has \"$platform\". $form. It knows the systems linux, darwin and win32, the processors x64 and arm64, and only for linux the C libraries gnu and musl.") }
+        all.push(platform.clone())
+    }
+    all
+}
+
+/// Whether `text` is a platform in the words of npm and Node.
+fn is_platform(text: str) -> bool {
+    let parts = text.split("-")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    if !(parts[0] is "linux" | "darwin" | "win32") || !(parts[1] is "x64" | "arm64") { return false }
+    parts.len() == 2 || (parts[0] == "linux" && parts[2] is "gnu" | "musl")
 }

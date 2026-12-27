@@ -49,7 +49,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 ## The first release on npm
 
-npm accepts a Trusted Publisher only for a package that exists. `@convesoft/dev`, its two platform packages and `@convesoft/dev-npm` have theirs. `@convesoft/dev-npm-linux-x64` and `@convesoft/dev-npm-linux-arm64` do not exist yet, so no release can be published before they do. Such a package needs a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
+npm accepts a Trusted Publisher only for a package that exists. `@convesoft/dev`, its two platform packages and `@convesoft/dev-npm` have theirs. `@convesoft/dev-npm-linux-x64` and `@convesoft/dev-npm-linux-arm64` do not exist yet, so no release can be published before they do. The operator creates them with `dev npm init`, which needs `[extension.npm]` in `dev.toml`. Add that table only after `.github/tools` pins a `dev` later than 0.4.0, because 0.4.0 refuses it. Until then, run the program from `dev build`, `dist/dev-npm init`, in a scratch repository with the table, the same `origin` and the same workflow file. The first release must follow within two days.
 
 ## Delegation
 
