@@ -184,7 +184,7 @@ Two packages with the same name are an error, and so is any other key or value. 
 
 `dev-npm init` creates each declared package that npm lacks, and lets the declared workflow and environment of the repository publish all of them. The repository is the one on github.com to which the remote `origin` leads. The workflow must exist in `.github/workflows`. Another host, a missing workflow, no declared package and an npm older than 11.15 are errors. It always uses npm, also with `client = "pnpm"`.
 
-Without a login, it first finds out what npm lacks. It shows the packages, the repository, the workflow and the environment, and asks once whether to continue. Anything but yes changes nothing. With `--dry-run`, it stops before the question. Without a terminal for input and output, it refuses at once, except with `--dry-run`.
+Without a login, it first finds out what npm lacks. After the login, it asks again about these packages, because a private one looks missing before. It shows the packages, the repository, the workflow and the environment, and asks once whether to continue. Anything but yes changes nothing. With `--dry-run`, it stops before the question. Without a terminal for input and output, it refuses at once, except with `--dry-run`.
 
 A new package gets no usable version. A package that exists keeps its publishers. If one of them is the declared workflow, there is nothing to do. If there are only others, the program changes nothing there, says what to do and fails at the end, after the other packages.
 
@@ -318,7 +318,7 @@ Rejected:
 | Status | Accepted |
 | Justifies | [REQ-NPM-LOGIN](#01MAW7TN40T3BVNP2YQX9T1QS0) |
 
-Each call of npm in `dev-npm init`, except `npm view`, names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
+Each call of npm in `dev-npm init`, except `npm view` before the login, names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
 
 Rejected:
 

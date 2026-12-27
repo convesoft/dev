@@ -43,16 +43,19 @@ fn has_control(text: str) -> bool {
     false
 }
 
-/// npm can take a value that starts with `-` for an option, also behind a `=`. So no such name is accepted.
+/// Whether npm takes `name` as it is. It can read a value that starts with `-` as an option, also behind
+/// a `=`, and it drops spaces at the ends.
+fn is_plain(name: str) -> bool { !name.is_empty() && name.trim() == name && !name.starts_with("-") && !has_control(name) }
+
 // @mara implements REQ-NPM-SETTINGS
 fn workflow_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && !name.contains("/") && !name.starts_with("-") && !has_control(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
+    if value is .Str { v: name } && !name.contains("/") && is_plain(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
     fail invalid(at, "must be the name of a file in .github/workflows, such as \"release.yml\".")
 }
 
 // @mara implements REQ-NPM-SETTINGS
 fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && !name.trim().is_empty() && !name.starts_with("-") && !has_control(name) { return name.clone() }
+    if value is .Str { v: name } && is_plain(name) { return name.clone() }
     fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
 }
 

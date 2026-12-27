@@ -11,9 +11,6 @@ struct Publisher { repository: str, workflow: str, environment: Option<str> }
 /// A package to set up. If it `is_new`, its first release is still to come.
 struct Target { name: str, is_missing: bool, is_new: bool }
 
-/// What a setup did: the packages that got the publisher, and what to do about those with others.
-struct Outcome { changed: Vec<str>, conflicts: Vec<str> }
-
 /// A publisher that npm shows. `publisher` is `None` for another service than GitHub, or without the right to publish.
 @derive(std.Eq, std.Show)
 struct Shown { id: str, publisher: Option<Publisher> }
@@ -107,6 +104,14 @@ fn trust_call(folder: str, publisher: Publisher, name: str) -> Vec<str> {
 fn reason(answer: Answer) -> str {
     let text = problem_in(answer).text
     if !text.is_empty() { ": $text" } else if !answer.err.is_empty() { ": ${answer.err}" } else { "." }
+}
+
+/// Whether npm lacks the package `name` also with the login. Without one, a private package looks missing.
+// @mara implements REQ-NPM-INIT
+fn is_really_missing(folder: str, name: str) -> bool needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask(own_call(folder, ["view", "$name@latest", "version", "--json"]))?
+    let found = read_answer(answer) catch { NoAnswer { why, .. } => fail failure("Cannot read $name on npm$why") }
+    found is .NoPackage
 }
 
 /// Creates the package `name`. Returns `false` if an earlier run did, so it can have publishers already.
@@ -223,12 +228,12 @@ fn conflict(name: str, others: Vec<Shown>) -> str {
 }
 
 /// Creates what is missing, and names the publisher of each package. npm asks for a confirmation only
-/// from the first `npm trust` on, so nothing slow comes after it.
+/// from the first `npm trust` on, so nothing slow comes after it. Returns what to do about packages with other publishers.
 // @mara implements REQ-NPM-INIT
-fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Outcome needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
-    let created: Vec<str> = []
-    for package in packages { if package.is_missing && create(folder, publisher, package.name)? { created.push(package.name.clone()) } }
-    for package in packages { if package.is_missing { wait_until_there(package.name)? } }
+fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let missing = [package.name.clone() for package in packages if package.is_missing && is_really_missing(folder, package.name)?]
+    let created = [name.clone() for name in missing if create(folder, publisher, name)?]
+    for name in missing { wait_until_there(name)? }
     let conflicts: Vec<str> = []
     let changed: Vec<str> = []
     for package in packages {
@@ -258,7 +263,7 @@ fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Outcome n
         }
         if !has(there, publisher) { fail failure("npm accepted the publisher of $name, but does not show it. Run this again.") }
     }
-    Outcome { changed, conflicts }
+    conflicts
 }
 
 /// Lets npm revoke the login, and returns whether none is left. Without one, there is nothing to do.
@@ -314,15 +319,14 @@ pub fn init(settings: Settings, dry_run: bool) needs { std.sys.Clock, std.sys.En
 }
 
 /// Says what is set up and what follows.
-fn finish(publisher: Publisher, packages: Vec<Target>, outcome: Outcome) needs { std.sys.Stdio } fails { Failure } {
+fn finish(publisher: Publisher, packages: Vec<Target>, conflicts: Vec<str>) needs { std.sys.Stdio } fails { Failure } {
     let is_new = false
     for package in packages { if package.is_new { is_new = true } }
-    let count = packages.len() - outcome.conflicts.len()
+    let count = packages.len() - conflicts.len()
     print("\nDone: ${publisher.workflow} in ${publisher.repository} may publish ${if count == 1 { "1 package" } else { "$count packages" }}.")?
-    if is_new || !outcome.changed.is_empty() {
-        print("Publish the next release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
-    }
+    // npm does not show whether the workflow has published yet.
+    print("If this is new, publish a release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
     if is_new { print("npm keeps a staged placeholder $PLACEHOLDER of each new package. Nobody has to approve it.")? }
-    if !outcome.conflicts.is_empty() { fail failure(std.text.join(outcome.conflicts, "\n")) }
+    if !conflicts.is_empty() { fail failure(std.text.join(conflicts, "\n")) }
     print("Next, start the workflow ${publisher.workflow} on GitHub.")?
 }
