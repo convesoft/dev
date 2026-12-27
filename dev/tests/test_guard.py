@@ -22,7 +22,7 @@ run = "tool build --locked"
 args = ["--release"]
 
 [task.test]
-run = ["tool prepare", "timeout 60 tool test {args}"]
+run = "timeout 60 tool test {args}"
 
 [task.deploy]
 run = "tool run deploy"
@@ -32,6 +32,19 @@ run = ["tool make", "other thing"]
 
 [task.many.variant.fast]
 run = "tool make"
+
+[task.below]
+run = "tool make"
+cwd = "sub"
+
+[task.publish]
+run = ["tool prepare", "tool twice {args}", "tool twice again {args}"]
+
+[task.middle]
+run = "tool middle {args} last"
+
+[task.shell]
+run = "sh -c 'tool shell && tool publish'"
 
 [task.slow]
 run = "scripts/slow.sh"
@@ -70,39 +83,58 @@ class Hook(Guard):
     # @mara verifies REQ-GUARD-REFUSE
     def test_names_the_closest_call(self):
         for line, call in (
-            ("tool build", "Run `dev build` instead"),
+            ("tool build --locked", "Run `dev build` instead. If no task fits"),
+            ("tool build --locked --fast", "Run `dev build` instead. Put the arguments that it does not have itself after `--`"),
             ("tool build --locked --release", "Run `dev build --variant release` instead"),
-            ("tool test one", "Run `dev test` instead"),
-            ("tool fetch", "Run `dev setup` instead"),
+            ("tool test one", "after `--`. If no task fits (see `dev list`), put `dev exec` in front"),
             ("bash scripts/slow.sh", "Run `dev slow` instead"),
-            ("other one", "put `dev exec` in front of the command: `dev exec other ...`"),
+            ("./scripts/slow.sh", "Run `dev slow` instead"),
             ("tool fetch --all", "Run `dev setup` instead. If no task fits"),
-            ("tool fetch --locked", "Look in `dev list` for a task that does the same. If there is none, put `dev exec` in front"),
-            ("tool lint", "Look in `dev list`"),
-            ("tool --quiet lint", "Look in `dev list`"),
-            ("tool run", "Look in `dev list`"),
-            ("tool prepare", "Run `dev test` instead. If no task fits"),
-            ("tool prepare --safe", "Look in `dev list`"),
-            ("tool make -j2", "Run `dev many --variant fast` instead. Arguments"),
-            ("tool build", "If no task fits (see `dev list`), put `dev exec` in front"),
+            ("tool make -j2", "Run `dev many --variant fast` instead. Put the arguments"),
+            ("cd sub && tool make", "Run `dev below` instead"),
         ):
             with self.subTest(line):
                 self.assertIn(call, self.reason(line) or "")
 
     # @mara verifies REQ-GUARD-REFUSE
+    def test_names_no_task_that_does_something_else(self):
+        for line in (
+            "tool build",  # The task adds an option.
+            "tool fetch",
+            "tool fetch --all --locked",  # `dev setup` takes no arguments.
+            "tool --quiet build --locked",
+            "tool run",  # Only the start of a task.
+            "tool prepare",  # The task runs more.
+            "tool twice one",  # Both commands would get the argument.
+            "tool middle one",  # The argument would come before the last word.
+            "tool shell",
+            "cd sub && tool build --locked",
+            "sub/scripts/slow.sh",
+            "/opt/tool build --locked",
+        ):
+            with self.subTest(line):
+                said = self.reason(line) or ""
+                self.assertIn("Look in `dev list` for a task that does the same. If there is none, put `dev exec` in front", said)
+                self.assertNotIn("Run `", said)
+        self.assertIn("`dev exec other ...`", self.reason("other one") or "")
+
+    # @mara verifies REQ-GUARD-REFUSE
     def test_finds_the_repository_of_the_command(self):
         for line, cwd in (
-            ("cd repository && tool build", self.top),
-            (f"cd {self.root}/sub; A=1 timeout 9 /opt/tool build | tail", "/"),
-            ("sh -c 'cd sub && tool build'", None),
+            ("cd repository && tool build --locked", self.top),
+            (f"cd {self.root}/sub/..; A=1 timeout 9 tool build --locked | tail", "/"),
+            ("sh -c 'cd . && tool build --locked'", None),
         ):
             with self.subTest(line):
                 self.assertIn("dev build", self.reason(line, cwd) or "")
-        self.assertIsNone(self.reason(f"cd {self.top} && tool build"))
+        self.assertIn("runs `tool build` through dev", self.reason("cd sub && /opt/tool build") or "")
+        for line, cwd in ((f"cd {self.top} && tool build", None), ("[ -f gone ] && cd repository; tool build", self.top), ("if cd .. && false; then :; else tool build; fi", None)):
+            with self.subTest(line):
+                self.assertIsNone(self.reason(line, cwd))
 
     # @mara verifies REQ-GUARD-REFUSE
     def test_lets_other_commands_run(self):
-        for line in ("dev build", "dev test -- tool build", "dev exec tool build", "dev exec --exclusive tool build", "timeout 60 dev build", "toolbox build", "echo tool build", "cat <<E\ntool build\nE", "git commit -m 'x; tool build'"):
+        for line in ("dev build", "dev test -- tool build", "dev exec tool build", "dev exec --exclusive tool build", "timeout 60 dev build", "toolbox build", "echo tool build", "command -pv tool build", "cat <<E\ntool build\nE", "git commit -m 'x; tool build'"):
             with self.subTest(line):
                 self.assertIsNone(self.reason(line))
 
@@ -114,10 +146,10 @@ class Hook(Guard):
 
     # @mara verifies REQ-GUARD-REFUSE
     def test_speaks_the_format_of_each_agent(self):
-        self.assertIn("dev build", self.reason("tool build", agent="codex"))
+        self.assertIn("dev build", self.reason("tool build --locked", agent="codex"))
 
         def event(cwd, own, **more):
-            args = {"CommandLine": "tool build", **({"Cwd": own} if own else {})}
+            args = {"CommandLine": "tool build --locked", **({"Cwd": own} if own else {})}
             return {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": args}, **({"cwd": cwd} if cwd else {}), **more}
 
         for case in (event(self.root, None), event(self.top, "repository"), event(None, self.root), event(None, None, workspacePaths=[self.root])):

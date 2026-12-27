@@ -104,87 +104,74 @@ fn is_listed(words: Vec<str>, entry: Vec<str>) -> bool {
     words.len() >= entry.len() && is_program(words[0], entry[0]) && words.slice(1, entry.len()) == entry.slice(1, entry.len())
 }
 
-/// How well a command of a task stands for the command of an agent: how many of its words it has, and
-/// whether it gets the arguments of the call.
-@derive(Copy)
-struct Fit { score: u64, takes_args: bool }
-
 /// The place that the arguments of a call get in a command.
 const ARGS: str = "{args}"
 
-/// How `command` stands for `words`. `None` unless it surely does the same: all its words without a
-/// `-` have to follow in `words` too, and it has to get what `words` has more. Whether a word belongs
-/// to the option before it, only the program knows.
-fn fit(command: Vec<str>, words: Vec<str>) -> Option<Fit> {
-    let plain: Vec<str> = []
-    for word in words[1..words.len()] { if !word.starts_with("-") { plain.push(word.clone()) } }
-    let next: u64 = 0
-    for word in command[1..command.len()] {
-        if word == ARGS || word.starts_with("-") { continue }
-        if next >= plain.len() || plain[next] != word { return .None }
-        next += 1
-    }
-    let takes_args = command.contains(ARGS)
-    let score: u64 = 1
-    for word in words[1..words.len()] { if command.contains(word) { score += 1 } }
-    if score < words.len() && !takes_args { .None } else { .Some(Fit { score, takes_args }) }
+/// Whether `a` and `b` start the same program in `dir`. A bare name can be any file on `PATH`.
+fn same_program(a: str, b: str, dir: str) -> bool {
+    if !a.contains("/") || !b.contains("/") { return a == b }
+    std.path.normalize(std.path.join(dir, a)) == std.path.normalize(std.path.join(dir, b))
 }
 
-/// The best fit of `commands`, the first of two. `takes_args` says that their call accepts arguments.
-fn best_fit(commands: Vec<dev.config.Command>, takes_args: bool, entry: Vec<str>, words: Vec<str>) -> Option<Fit> {
-    let best: Option<Fit> = .None
-    for command in commands {
-        let own: Vec<str> = []
-        for word in command.words { if takes_args || word != ARGS { own.push(word.clone()) } }
-        // Without a place, a single command gets the arguments at its end.
-        if takes_args && commands.len() == 1 && !own.contains(ARGS) { own.push(ARGS.clone()) }
-        for found in dev.shell.commands(dev.call.to_shell(own), "/", .None) {
-            if !is_listed(found.words, entry) { continue }
-            let .Some(new) = fit(found.words, words) else { continue }
-            if best is .Some(old) && old.score >= new.score { continue }
-            best = .Some(new)
-        }
-    }
-    best
+/// The only command that `line` starts in `dir`. `None` if there are more.
+fn only_command(line: str, dir: str) -> Option<dev.shell.Direct> {
+    let found = dev.shell.commands(line, dir, .None)
+    if found.len() == 1 { return .Some(found[0].clone()) }
+    // `bash FILE` counts as `FILE` too.
+    if found.len() == 2 && found[0].words.slice(1, found[0].words.len()) == found[1].words { return .Some(found[1].clone()) }
+    .None
 }
 
-/// The calls that fit a command best. `takes_args` says that each of them passes arguments on to it.
-struct Best { score: u64 = 0, calls: Vec<str> = [], takes_args: bool = true }
+/// How many of the words of `direct` a call that runs `commands` in `dir` has itself. The others are
+/// arguments of the call, if it `accepts` any. `None` unless the call surely runs the same command and
+/// no other: a wrong name is worse than none, because the agent follows it.
+fn fit(commands: Vec<dev.config.Command>, dir: str, accepts: bool, direct: dev.shell.Direct) -> Option<u64> {
+    if commands.len() != 1 { return .None }
+    let given = commands[0].words
+    let own: Vec<str> = []
+    for word in given { if word != ARGS { own.push(word.clone()) } }
+    let .Some(command) = only_command(dev.call.to_shell(own), dir) else { return .None }
+    let count = command.words.len()
+    if command.dir != direct.dir || count > direct.words.len() { return .None }
+    if !same_program(command.words[0], direct.words[0], dir) || command.words.slice(1, count) != direct.words.slice(1, count) { return .None }
+    // Without a place, the arguments of a call follow the command.
+    let at_end = own.len() == given.len() || (own.len() + 1 == given.len() && given[given.len() - 1] == ARGS)
+    if count < direct.words.len() && !(accepts && at_end) { return .None }
+    .Some(count)
+}
 
-fn Best.offer(mut b: Best, new: Fit, call: str) {
-    if new.score < b.score { return }
-    if new.score > b.score {
-        b.calls.clear()
-        b.takes_args = true
-    }
-    b.score = new.score
+/// The calls that have most words of a command themselves.
+struct Best { score: u64 = 0, calls: Vec<str> = [] }
+
+fn Best.offer(mut b: Best, score: Option<u64>, call: str) {
+    let .Some(new) = score else { return }
+    if new < b.score { return }
+    if new > b.score { b.calls.clear() }
+    b.score = new
     b.calls.push(call.clone())
-    b.takes_args = b.takes_args && new.takes_args
 }
 
-/// The calls of `dev` that run what `words` runs.
-fn calls_for(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> Best {
+/// The calls of `dev` that run `direct`.
+fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best {
     let best = Best {}
     for task in config.tasks {
-        let takes_args = dev.help.refusal(config, task.name, [], ["ARGUMENT"]).is_none()
-        let own = best_fit(dev.plan.commands_of(task.settings.run ?? [], task.settings.args), takes_args, entry, words)
-        if own is .Some(new) { best.offer(new, dev.plan.shortest(task, .None)) }
-        for variant in task.variants {
-            let settings = dev.config.combine(task.settings, variant.settings)
-            let accepts = dev.help.refusal(config, task.name, [variant.name.clone()], ["ARGUMENT"]).is_none()
-            let .Some(new) = best_fit(dev.plan.commands_of(settings.run ?? [], settings.args), accepts, entry, words) else { continue }
-            // The task itself is the better answer, unless the variant comes closer.
-            if own is .Some(usual) && usual.score >= new.score { continue }
-            best.offer(new, dev.plan.shortest(task, .Some(variant.name.clone())))
+        let choices: Vec<Option<str>> = [.None]
+        for variant in task.variants { choices.push(.Some(variant.name.clone())) }
+        for choice in choices {
+            let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
+            let named: Vec<str> = if choice is .Some(name) { [name.clone()] } else { [] }
+            let accepts = dev.help.refusal(config, task.name, named, ["ARGUMENT"]).is_none()
+            let dir = std.path.normalize(std.path.join(config.root, settings.cwd ?? "."))
+            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
         }
     }
-    if config.setup is .Some(setup) && best_fit(setup.run, false, entry, words) is .Some(new) { best.offer(new, "dev setup") }
+    if config.setup is .Some(setup) { best.offer(fit(setup.run, std.path.normalize(config.root), false, direct), "dev setup") }
     best
 }
 
 /// What the agent reads instead of the output of its command.
-fn reason(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> str {
-    let best = calls_for(config, entry, words)
+fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str {
+    let best = calls_for(config, direct)
     let calls = best.calls
     let listed = dev.call.to_shell(entry)
     let start = "This repository runs `$listed` through dev."
@@ -193,7 +180,7 @@ fn reason(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> str {
     if calls.is_empty() { return "$start Look in `dev list` for a task that does the same. If there is none, $queued" }
     if calls.len() > CALLS { return "$start Run `dev list` and call the task that fits: `dev TASK -- ARGUMENT...`. If none fits, $queued" }
     let shown = std.text.join(["`${call}`" for call in calls], " or ")
-    let pass = if best.takes_args { " Arguments for the command go after `--`." } else { "" }
+    let pass = if best.score < direct.words.len() { " Put the arguments that it does not have itself after `--`." } else { "" }
     "$start Run $shown instead.$pass If no task fits (see `dev list`), $queued"
 }
 
@@ -209,7 +196,10 @@ fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         }
         let .Some(.Some(config)) = known.lookup(found.dir) else { continue }
         for entry in config.refused {
-            if is_listed(found.words, entry.words) { return .Some(reason(config, entry.words, found.words)) }
+            if !is_listed(found.words, entry.words) { continue }
+            // The root of a repository has no symbolic links in its path either.
+            let dir = std.sys.Fs.resolve(found.dir) catch { std.sys.IoError { .. } => found.dir.clone() }
+            return .Some(reason(config, entry.words, dev.shell.Direct { dir, words: found.words.clone() }))
         }
     }
     .None

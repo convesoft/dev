@@ -17,8 +17,9 @@ pub struct Direct { pub dir: str, pub words: Vec<str> }
 struct Unreadable {}
 
 /// `Enter` and `Leave` enclose the commands of a subshell, whose `cd` ends with it. `Enter` and `Merge`
-/// enclose a compound command, and `Branch` separates its branches. Nobody knows which of them runs.
-enum Event { Run { words: Vec<str> }, Enter, Leave, Branch, Merge }
+/// enclose a compound command, `Then` ends its condition, and `Branch` separates its branches. `And`,
+/// `Or` and `Next` stand for `&&`, `||` and the end of a list that they join.
+enum Event { Run { words: Vec<str> }, Enter, Leave, Then, Branch, Merge, And, Or, Next }
 
 /// Where the current list of commands and the current part of its pipeline start in the events.
 @derive(Copy)
@@ -74,18 +75,19 @@ fn Reader.compound(mut r: Reader, words: Vec<str>, mut outer: Vec<Open>, mut spa
             let kind: Kind = if word == "{" { .Brace } else if word == "case" { .Case } else { .Other }
             outer.push(Open { kind, before: span, body: if defines { .Some(start) } else { .None } })
             defines = false
-            if kind != .Brace { r.events.push(.Enter) }
+            r.events.push(.Enter)
             span = Span { chain: r.events.len(), part: r.events.len() }
             if word is "for" | "select" | "case" { return }
         } else if word is "fi" | "done" | "esac" | "}" {
             if outer.is_empty() || outer[outer.len() - 1].kind == .Paren { return }
             let .Ok(open) = (try outer.pop()) else { return }
-            if open.kind != .Brace { r.events.push(.Merge) }
+            r.events.push(.Merge)
             if open.body is .Some(from) { r.forget(from) }
             span = open.before
-        } else if word is "elif" | "else" {
-            r.events.push(.Branch)
-        } else if !(word is "!" | "then" | "do" | "time") {
+        } else if word is "elif" | "else" | "then" | "do" {
+            r.events.push(if word is "then" | "do" { .Then } else { .Branch })
+            span = Span { chain: r.events.len(), part: r.events.len() }
+        } else if !(word is "!" | "time") {
             return
         }
     }
@@ -207,6 +209,11 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
                 continue
             }
             while r.peek(0) == '<' || r.peek(0) == '>' || r.peek(0) == '&' || r.peek(0) == '|' { r.at += 1 }
+        } else if c == '\n' && names_case(words) {
+            // `in` can follow on the next line.
+            r.at += 1
+        } else if c == '(' && r.peek(1) == '(' && (only_keywords(words) || words[words.len() - 1] == "for") && r.calculation(depth)? {
+            words.push("((")
         } else if c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' {
             let named = words.len()
             while named > 0 && is_keyword(words[words.len() - named]) { named -= 1 }
@@ -252,6 +259,7 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
                     continue
                 }
             }
+            if !pipe { r.events.push(if !double { .Next } else if c == '&' { .And } else { .Or }) }
             if c == ';' && (next == ';' || next == '&') && !outer.is_empty() && outer[outer.len() - 1].kind == .Case {
                 r.events.push(.Branch)
                 r.pattern(depth)?
@@ -264,7 +272,7 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
             if word == "[[" && !target && heredoc.is_none() && only_keywords(words) {
                 r.test(depth)?
             }
-            if word == "in" && words.len() > 1 && words[words.len() - 2] == "case" {
+            if word == "in" && names_case(words) {
                 r.compound(words, mut outer, mut span, mut defines)
                 words.clear()
                 r.pattern(depth)?
@@ -282,6 +290,44 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
     r.compound(words, mut outer, mut span, mut defines)
     if nested || !outer.is_empty() { fail Unreadable {} }
     r.flush(mut words)
+}
+
+/// Whether `words` are `case WORD`, so that `in` follows.
+fn names_case(words: Vec<str>) -> bool {
+    words.len() > 1 && words[words.len() - 2] == "case" && only_keywords(words.slice(0, words.len() - 2))
+}
+
+/// Moves behind the calculation `((...))`. `false` if it is a subshell in a subshell.
+fn Reader.calculation(mut r: Reader, depth: u64) -> bool fails { Unreadable } {
+    let start = r.at
+    let before = r.events.len()
+    r.at += 1
+    r.arithmetic(depth)?
+    if r.peek(0) == ')' {
+        r.at += 1
+        return true
+    }
+    r.at = start
+    r.forget(before)
+    false
+}
+
+/// Moves from a `(` behind its `)`. Arithmetic has no commands but those of its substitutions.
+fn Reader.arithmetic(mut r: Reader, depth: u64) fails { Unreadable } {
+    if depth > DEPTH { fail Unreadable {} }
+    let open: u64 = 0
+    loop {
+        if r.ended() { fail Unreadable {} }
+        if r.peek(0) == '`' || (r.peek(0) == '$' && (r.peek(1) == '(' || r.peek(1) == '{')) {
+            let unused = std.bytes.Bytes.new()
+            r.expansion(mut unused, true, depth + 1)?
+            continue
+        }
+        if r.peek(0) == '(' { open += 1 }
+        if r.peek(0) == ')' { open -= 1 }
+        r.at += 1
+        if open == 0 { return }
+    }
 }
 
 /// Whether the text from `start` is the number before a redirect, as in `2>`.
@@ -349,21 +395,7 @@ fn Reader.expansion(mut r: Reader, mut word: std.bytes.Bytes, quoted: bool, dept
     if c == '`' {
         r.skip_to('`', true)?
     } else if c == '$' && next == '(' && r.peek(1) == '(' {
-        // Arithmetic has no commands but those of its substitutions.
-        if depth > DEPTH { fail Unreadable {} }
-        let open: u64 = 0
-        loop {
-            if r.ended() { fail Unreadable {} }
-            if r.peek(0) == '`' || (r.peek(0) == '$' && (r.peek(1) == '(' || r.peek(1) == '{')) {
-                let unused = std.bytes.Bytes.new()
-                r.expansion(mut unused, true, depth + 1)?
-                continue
-            }
-            if r.peek(0) == '(' { open += 1 }
-            if r.peek(0) == ')' { open -= 1 }
-            r.at += 1
-            if open == 0 { break }
-        }
+        r.arithmetic(depth)?
     } else if c == '$' && next == '(' {
         r.at += 1
         r.events.push(.Enter)
@@ -428,6 +460,26 @@ fn enter(dir: Option<str>, path: str, home: Option<str>) -> Option<str> {
     .Some(std.path.normalize(std.path.join(base, path)))
 }
 
+/// `words` without what can stand before a builtin such as `cd`. Empty if they only look a command up.
+fn builtin(words: Vec<str>) -> Vec<str> {
+    let i: u64 = 0
+    let prefixed = false
+    while i < words.len() {
+        let word = words[i]
+        if prefixed && is_lookup(word) { return [] }
+        if word is "command" | "builtin" | "time" {
+            prefixed = true
+        } else if !(is_keyword(word) || is_assignment(word) || (prefixed && word.starts_with("-"))) {
+            break
+        }
+        i += 1
+    }
+    words.slice(i, words.len())
+}
+
+/// Whether the option `flag` of `command` only looks a program up.
+fn is_lookup(flag: str) -> bool { flag.starts_with("-") && !flag.starts_with("--") && (flag.contains("v") || flag.contains("V")) }
+
 /// Where the shell is after `words`, a command that starts in `dir`.
 fn after(words: Vec<str>, dir: Option<str>, home: Option<str>) -> Option<str> {
     if words[0] is "pushd" | "popd" { return .None }
@@ -483,7 +535,7 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
             i += 1
             if flag == "--" { break }
             // It only looks the program up.
-            if program == "command" && (flag == "-v" || flag == "-V") { return }
+            if program == "command" && is_lookup(flag) { return }
             let value = ""
             if values.contains(flag) {
                 if i >= words.len() { return }
@@ -509,6 +561,7 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
     if dir is .Some(known) { out.push(Direct { dir: known.clone(), words: rest.clone() }) }
     if !(file_name(rest[0]) is "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash") { return }
     let runs_text = false
+    let reads_input = false
     let k: u64 = 1
     while k < rest.len() && (rest[k].starts_with("-") || rest[k].starts_with("+")) {
         let flag = rest[k]
@@ -518,47 +571,89 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
         // With `-n`, it only checks the syntax.
         if flag.starts_with("-") && flag.contains("n") { return }
         if flag.contains("c") { runs_text = true }
+        if flag.starts_with("-") && flag.contains("s") { reads_input = true }
         if flag.ends_with("o") || flag.ends_with("O") { k += 1 }
     }
     if k >= rest.len() { return }
     if runs_text {
         collect(mut out, rest[k], dir, home, depth + 1)
-    } else if dir is .Some(known) {
+    } else if !reads_input && dir is .Some(known) {
         out.push(Direct { dir: known.clone(), words: rest.slice(k, rest.len()) })
     }
 }
 
-/// The directory around a subshell or a compound command. `left` says that a branch ended elsewhere.
-struct Outside { dir: Option<str>, left: bool = false }
+/// Where a shell is, as far as the text tells. `None` stands for a directory that depends on what the
+/// commands do.
+struct Place {
+    dir: Option<str>,
+    /// Where the subshell or compound command started.
+    start: Option<str>,
+    /// A branch ended elsewhere, or the condition did.
+    left: bool = false,
+    tested: bool = false,
+    /// Where the shell is after a list with `&&` or `||`, which only its first command surely decides.
+    settled: Option<str> = .None,
+    joined: bool = false,
+    /// The list has an `||`, and it has a `cd`.
+    forked: bool = false,
+    moved: bool = false,
+}
+
+fn Place.go(mut p: Place, dir: Option<str>) {
+    p.dir = dir.clone()
+    p.moved = true
+    if p.joined { p.settled = .None }
+}
+
+fn Place.join(mut p: Place, or: bool) {
+    if !p.joined { p.settled = p.dir.clone() }
+    p.joined = true
+    p.forked = p.forked || or
+    if p.forked && p.moved { p.dir = .None }
+}
+
+fn Place.end_list(mut p: Place) {
+    if p.joined { p.dir = p.settled.clone() }
+    p.joined = false
+    p.forked = false
+    p.moved = false
+}
 
 fn collect(mut out: Vec<Direct>, line: str, start: Option<str>, home: Option<str>, depth: u64) {
     if depth > DEPTH { return }
     let reader = Reader { text: std.bytes.of_str(line) }
     reader.list(false, depth) catch { Unreadable {} => return }
-    let dir = start.clone()
-    let outer: Vec<Outside> = []
+    let place = Place { dir: start.clone(), start: start.clone() }
+    let outer: Vec<Place> = []
     for event in reader.events {
         match event {
-            .Enter => outer.push(Outside { dir: dir.clone() }),
+            .Enter => {
+                let inner = Place { dir: place.dir.clone(), start: place.dir.clone() }
+                outer.push(std.mem.replace(mut place, inner))
+            },
             .Leave => {
                 let .Ok(around) = (try outer.pop()) else { return }
-                dir = around.dir.clone()
-            },
-            .Branch => {
-                if outer.is_empty() { return }
-                let last = outer.len() - 1
-                outer[last].left = outer[last].left || dir != outer[last].dir
-                dir = outer[last].dir.clone()
+                place = around
             },
             .Merge => {
+                let elsewhere = place.left || place.tested || place.dir != place.start
                 let .Ok(around) = (try outer.pop()) else { return }
-                dir = if around.left || dir != around.dir { .None } else { around.dir.clone() }
+                place = around
+                if elsewhere { place.go(.None) }
             },
+            .Then => place.tested = place.tested || place.dir != place.start,
+            .Branch => {
+                place.end_list()
+                place.left = place.left || place.dir != place.start
+                place.dir = if place.tested { .None } else { place.start.clone() }
+            },
+            .And => place.join(false),
+            .Or => place.join(true),
+            .Next => place.end_list(),
             .Run { words } => {
-                unwrap(mut out, words, dir, home, depth)
-                let i: u64 = 0
-                while i < words.len() && (is_keyword(words[i]) || is_assignment(words[i]) || words[i] is "command" | "builtin" | "time" || (i > 0 && words[i].starts_with("-"))) { i += 1 }
-                if i < words.len() { dir = after(words.slice(i, words.len()), dir, home) }
+                unwrap(mut out, words, place.dir, home, depth)
+                let own = builtin(words)
+                if !own.is_empty() && own[0] is "cd" | "pushd" | "popd" { place.go(after(own, place.dir, home)) }
             }
         }
     }

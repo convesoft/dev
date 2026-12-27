@@ -44,8 +44,10 @@ A `dev.toml` with `[guard]` needs a `dev` later than 0.4.0. Older versions refus
 The list does nothing on its own. `dev hook install` adds a hook to Claude Code, Codex and Antigravity for all repositories of the user. Without it, or in a repository without `[guard]`, nothing is refused. Before each shell command, the hook looks for the `dev.toml` of the directory in which the command would run. It refuses a command that starts with the words of an entry in `refuse`. The agent then reads which task to call:
 
 ```text
-This repository runs `cargo build` through dev. Run `dev build` instead. Arguments for the command go after `--`. If no task fits (see `dev list`), put `dev exec` in front of the command: `dev exec cargo build ...`.
+This repository runs `cargo build` through dev. Run `dev build` instead. If no task fits (see `dev list`), put `dev exec` in front of the command: `dev exec cargo build ...`.
 ```
+
+It names a task only if the task runs that command, no other, in the same directory. If the command has more words at its end and the task accepts arguments, the agent reads that those go after `--`. What the task adds around the command, such as variables, `timeout` or the tasks in `needs`, does not count. Otherwise the agent reads that it should look in `dev list` or use `dev exec`.
 
 An entry without `/` matches the file name of the program, so `cargo build` also matches `~/.cargo/bin/cargo build`. An entry with `/` matches the end of its path.
 
@@ -56,7 +58,7 @@ It guides agents that cooperate and is no security boundary. These commands run:
 - A command in backquotes, in a here-document, or below `eval`, `xargs`, `find -exec` or another program.
 - A command with other words in between, such as `cargo --locked build` for the entry `cargo build`.
 - A command after a `cd` to a directory that only the shell knows, such as `cd "$DIR"`.
-- A command after a `cd` that runs only in some cases, such as in one branch of `if`.
+- A command after a `cd` that runs only in some cases, such as in one branch of `if`, or in `a && cd b; c`.
 - What a script or a function runs.
 - A line with an open quote or group.
 
