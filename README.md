@@ -88,7 +88,7 @@ Run the same command again to update. Install `dev` in only one of these ways, s
 
 ## Release
 
-1. On a new branch from `main`, look at the plan and write the version. Without `--version`, the commits decide it. This needs `dev` 0.3.0 or later. Before 0.3.0 is released, build it with `scripts/install.sh`.
+1. On a new branch from `main`, look at the plan and write the version. Without `--version`, the commits decide it. This needs `dev` 0.3.0 or later.
 
    ```sh
    dev release plan --version 0.3.0
@@ -104,7 +104,7 @@ Run the same command again to update. Install `dev` in only one of these ways, s
 
 4. Start it again with `-f dry_run=false`. After the same steps, it runs `dev release publish`, which creates the tag, publishes to npm and then creates the GitHub release.
 
-If the last job stops, use "Re-run failed jobs" on that run within 30 days. It continues with the same files, which GitHub deletes after that. A new run builds new ones, and the release stops if npm has other content for that version. Then raise the version. The first release on npm needs [some preparation](https://github.com/convesoft/dev/blob/main/AGENTS.md#the-first-release-on-npm).
+If the last job stops, use "Re-run failed jobs" on that run within 30 days. It continues with the same files, which GitHub deletes after that. A new run builds new ones, and the release stops if npm has other content for that version. Then raise the version.
 
 ## License
 
