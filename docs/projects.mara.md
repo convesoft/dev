@@ -147,6 +147,7 @@ A project adds to the settings of the root and never has to repeat them:
 - The variables in `[env]` of the root reach the commands of every project. If a project sets the same variable, its own value counts there.
 - `dev setup` runs the commands of the root first and then those of each project. In the folder of a project, it runs those of the root and of that project. `dev cleanup` runs the commands of the projects first and those of the root last.
 - `dev doctor` checks the programs of the root and of all projects, and names the project that needs a missing one.
+- `[release]` of the root holds the [usual release settings](releases.mara.md) of every project.
 
 ---
 
