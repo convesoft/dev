@@ -1,10 +1,11 @@
 ---
 title: Build a release that runs without Blood
-status: in-progress
+status: done
 type: feature
 priority: high
 parent: dev-1e4ee0
 created_at: 2026-12-27T08:09:36Z
+closed_at: 2026-12-27T08:44:09Z
 ---
 
 Goal: a machine or a CI job installs `dev` by downloading one file.
@@ -23,7 +24,7 @@ The operator agreed on 2026-12-27: a GitHub release now, npm with version 0.3, L
 - [x] Build the same static binary in `scripts/install.sh`, or say why not
 - [x] Describe the download in `README.md`
 - [x] Add the licence notice of musl to the release
-- [ ] Ask the operator before the release of 0.2.0
+- [x] Ask the operator before the release of 0.2.0
 
 ## Decided
 
@@ -32,3 +33,9 @@ The operator agreed on 2026-12-27: a GitHub release now, npm with version 0.3, L
 - The build asks for plain x86-64, because Blood uses newer instructions by default.
 
 Proof: `scripts/build.sh dist` and `DEV=dist/dev scripts/test.sh`, 143 tests in the source, 0 without a pass.
+
+## Summary of Changes
+
+The operator approved the release of 0.2.0. The workflow published https://github.com/convesoft/dev/releases/tag/v0.2.0 from 323c87e, the commit that it tested.
+
+Proof: the command in `README.md` installed it on the development machine, the checksum matched, and `dev checks` passed all 182 tests with it.

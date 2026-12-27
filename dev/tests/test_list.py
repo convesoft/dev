@@ -253,7 +253,7 @@ run = "other"
             (["list"], "Example: dev list --json"),
             (["short"], "Example: dev short\n"),
             (["build"], "Example: dev build --variant release\n"),
-            (["only"], "Example: dev only --variant 'a$b'\n"),
+            (["only"], "Example: dev only 'a$b'\n"),
         ):
             with self.subTest(words):
                 text = self.shown(*words, "--help")
@@ -271,12 +271,12 @@ run = "other"
             "[task.x]\n" + several: ["x"],
             '[task.x]\nrun = "{args}"\n' + light: ["x ARGUMENT..."],
             '[task.x]\nneeds = ["y"]\n[task.y]\n' + several: ["x"],
-            '[task.x.variant.a]\nrun = "echo a"\n' + light: ["x --variant a [ARGUMENT...]"],
+            '[task.x.variant.a]\nrun = "echo a"\n' + light: ["x a [ARGUMENT...]"],
             "[task.x]\n" + several + '[task.x.variant.a]\nrun = "echo a"\n': ["x", "x --variant a [ARGUMENT...]"],
             '[task.x]\nrun = "echo x"\n' + light + '[task.x.variant.a]\nargs = ["1"]\n[task.x.variant.b]\nargs = ["2"]\n': [
                 "x [ARGUMENT...]", "x --variant a [ARGUMENT...]", "x --variant b [ARGUMENT...]", "x --variant a,b",
             ],
-            "".join(f'[task.x.variant.{name}]\nrun = "{{args}}"\n{light}' for name in "ab"): ["x --variant a ARGUMENT...", "x --variant b ARGUMENT..."],
+            "".join(f'[task.x.variant.{name}]\nrun = "{{args}}"\n{light}' for name in "ab"): ["x a ARGUMENT...", "x b ARGUMENT..."],
             # A needed task gets no arguments, so this variant can never run.
             '[task.y]\nrun = "{args}"\n[task.x]\nrun = "echo x"\n' + light + '[task.x.variant.a]\nneeds = ["y"]\n': ["x [ARGUMENT...]"],
         }

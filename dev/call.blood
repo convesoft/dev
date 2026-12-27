@@ -5,9 +5,10 @@ namespace dev.call
 @derive(std.Eq, std.Show)
 pub enum Base { DefaultBranch, Revision { name: str } }
 
-/// One call of a task. `affected` is set if it runs only what a change since the base affects.
+/// One call of a task. `bare` says that the first of `args` is a word before `--`, which can name a
+/// variant of a task that runs only as one. `affected` is set if it runs only what a change since the base affects.
 @derive(std.Eq, std.Show)
-pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub affected: Option<Base> }
+pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub bare: bool, pub affected: Option<Base> }
 
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
@@ -103,6 +104,9 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
     let unknown: Option<str> = .None
+    // How many of `args` come before that flag.
+    let before: u64 = 0
+    let bare = false
     for i in 1..words.len() {
         let word = words[i]
         if names_next {
@@ -130,9 +134,13 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         } else if own && word.starts_with("--variant=") {
             add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task)?
         } else if own && word.starts_with("-") && word != "-" {
-            if unknown.is_none() { unknown = .Some(word.clone()) }
+            if unknown.is_none() {
+                unknown = .Some(word.clone())
+                before = args.len()
+            }
             args.push(word.clone())
         } else {
+            if args.is_empty() { bare = own }
             args.push(word.clone())
         }
     }
@@ -151,11 +159,13 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         if revision is .Some(name) { call.push("--base=$name") }
         if plan { call.push("--plan") }
         if json { call.push("--json") }
-        call.push("--")
-        for arg in args { call.push(arg.clone()) }
+        for i in 0..args.len() {
+            if i == before { call.push("--") }
+            call.push(args[i].clone())
+        }
         fail Usage { message: "unknown flag $flag. To pass it to the task: ${to_shell(call)}" }
     }
     let base: Base = if revision is .Some(name) { .Revision { name: name.clone() } } else { .DefaultBranch }
-    let call = Call { task, variants, args, affected: if affected { .Some(base) } else { .None } }
+    let call = Call { task, variants, args, bare, affected: if affected { .Some(base) } else { .None } }
     if plan { .Plan { call, json } } else { .Run { call } }
 }

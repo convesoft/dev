@@ -97,6 +97,29 @@ class Variants(DevTest):
     def test_task_with_only_variants_needs_one(self):
         self.assertIn("one, bad, two", self.refused("only"))
 
+    # @mara verifies REQ-VARIANT-WORD
+    def test_first_word_names_a_variant(self):
+        def steps(task, *words):
+            ran = self.call(task, "--plan", "--json", *words)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            return [(step["variant"], step["run"]) for step in json.loads(ran.stdout)["steps"]]
+
+        self.assertEqual(self.call("only", "bad").returncode, 5)
+        self.assertEqual(steps("only", "one", "x", "--", "--opt"), [("one", [["touch", "one", "x", "--opt"]])])
+        self.assertEqual(steps("only", "one,two"), steps("only", "--variant", "one,two"))
+        # The flag wins, and a word after -- is always an argument.
+        self.assertEqual(steps("only", "--variant", "one", "two"), [("one", [["touch", "one", "two"]])])
+        self.assertIn("For example: dev only one", self.refused("only", "--", "one"))
+        self.assertIn("no variant tow. Variants: one, bad, two", self.refused("only", "tow"))
+        for word in ("one,", ",", ""):
+            error = self.refused("only", word)
+            self.assertIn("needs a name. Variants: one, bad, two, wait. For example: dev only one", error)
+        self.assertIn("this call selects 2", self.refused("only", "one,two", "x"))
+        self.assertIn("dev only one -- --fast x", self.refused("only", "one", "--fast", "x"))
+        # A task that runs on its own keeps its arguments.
+        self.assertEqual(steps("build", "release")[0][0], None)
+        self.assertEqual(steps("build", "release")[0][1][0][-1], "release")
+
     # @mara verifies REQ-TASK-ARGUMENTS
     def test_suggested_call_keeps_the_variant(self):
         error = self.refused("build", "--fast", "--variant", "release", "x")

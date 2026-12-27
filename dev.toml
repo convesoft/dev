@@ -8,15 +8,14 @@ run = "scripts/test.sh"
 
 # Every check that CI runs, the fast ones first.
 [task.checks]
-needs = ["check", "check:assumptions", "test"]
+needs = ["check", { task = "check", variant = "assumptions" }, "test"]
 
 [task.check]
 run = "scripts/check.sh"
 weight = "light"
 
-[task."check:assumptions"]
+[task.check.variant.assumptions]
 run = "scripts/check-assumptions.sh"
-weight = "light"
 
 # The static program of a release, in dist/.
 [task.build]

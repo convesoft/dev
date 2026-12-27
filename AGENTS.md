@@ -14,7 +14,7 @@ Use `$increment` for each issue. This file takes precedence.
 | --- | --- | --- | --- |
 | `dev test [TEST...]` | `scripts/test.sh [TEST...]` | 20 s | Runs the Blood tests, then commands, signals and terminals for real. With names, only those of the second kind. Without names, it also fails when a test in the source did not run or was skipped |
 | `dev check` | `scripts/check.sh` | 1 s | Types and lint of the Blood code. Runs no tests |
-| `dev check:assumptions` | `scripts/check-assumptions.sh` | 1 s | Issues, requirements and their links to code. Runs no tests |
+| `dev check --variant assumptions` | `scripts/check-assumptions.sh` | 1 s | Issues, requirements and their links to code. Runs no tests |
 
 `dev checks` runs all three. `dev doctor` names the programs that are missing, except Blood, because the scripts also find it in `~/.blood/bin`.
 

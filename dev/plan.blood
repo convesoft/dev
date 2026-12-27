@@ -87,6 +87,20 @@ fn variant_list(task: dev.config.Task) -> str {
     "Variants: ${std.text.join(names, ", ")}"
 }
 
+/// Whether `task` runs nothing without a variant.
+fn is_variant_only(task: dev.config.Task) -> bool {
+    task.settings.run.is_none() && (task.settings.needs ?? []).is_empty()
+}
+
+/// The shortest call of `variant` of `task` that a person can copy.
+// @mara implements REQ-VARIANT-WORD
+pub fn shortest(task: dev.config.Task, variant: Option<str>) -> str {
+    if variant is .Some(name) {
+        if is_variant_only(task) && !name.starts_with("-") { return dev.call.to_shell(["dev", task.name.clone(), name.clone()]) }
+    }
+    call_of(task.name, variant)
+}
+
 /// A call of `task` that a person can copy.
 pub fn call_of(task: str, variant: Option<str>) -> str {
     let words: Vec<str> = ["dev", task.clone()]
@@ -118,7 +132,7 @@ fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, v
         commands = place(commands, all, task.name)?
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
-        fail Refused { message: "${task.name} runs only as a variant. ${variant_list(task)}. For example: ${call_of(task.name, .Some(task.variants[0].name.clone()))}" }
+        fail Refused { message: "${task.name} runs only as a variant. ${variant_list(task)}. For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }
     } else if !args.is_empty() {
         // @mara implements REQ-GROUP-ARGUMENTS
         let names: Vec<str> = []
@@ -139,13 +153,22 @@ fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, v
 // @mara enforces ADR-ONE-PLANNER
 pub fn plan(config: dev.config.Config, call: dev.call.Call, base: Option<str>) -> Vec<Step> fails { Refused } {
     let task = find(config, call.task)?
+    let variants = call.variants.clone()
+    let args = call.args.clone()
+    // @mara implements REQ-VARIANT-WORD
+    if variants.is_empty() && call.bare && is_variant_only(task) {
+        dev.call.add_variants(mut variants, args[0], task.name) catch { dev.call.Usage { message: _ } =>
+            fail Refused { message: "a variant of ${task.name} needs a name. ${variant_list(task)}. For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }
+        }
+        args = args.slice(1, args.len())
+    }
     // @mara implements REQ-ARGUMENTS-ONE-STEP
-    if call.variants.len() > 1 && !call.args.is_empty() {
-        fail Refused { message: "arguments need one variant, and this call selects ${call.variants.len()}: ${std.text.join(call.variants, ", ")}. Call dev once for each" }
+    if variants.len() > 1 && !args.is_empty() {
+        fail Refused { message: "arguments need one variant, and this call selects ${variants.len()}: ${std.text.join(variants, ", ")}. Call dev once for each" }
     }
     let steps: Vec<Step> = []
-    if call.variants.is_empty() { let _ = add(config, mut steps, task, .None, call.args, base)? }
-    for variant in call.variants { let _ = add(config, mut steps, task, .Some(variant.clone()), call.args, base)? }
+    if variants.is_empty() { let _ = add(config, mut steps, task, .None, args, base)? }
+    for variant in variants { let _ = add(config, mut steps, task, .Some(variant.clone()), args, base)? }
     steps
 }
 

@@ -2,7 +2,7 @@
 namespace dev.help
 
 /// Raise it with each release.
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 
 // @mara implements REQ-HELP
 pub fn general() -> str {
@@ -18,6 +18,8 @@ pub fn general() -> str {
       dev cleanup
       dev doctor
       dev --version
+
+    A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
 
     Everything after -- goes to the task unchanged. Every command accepts --help.
 
@@ -93,7 +95,7 @@ pub fn doctor() -> str {
 /// Why the planner refuses a call of `task`, or `None` if the call works.
 fn refusal(config: dev.config.Config, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
     try {
-        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), affected: .None }, .None)?
+        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), bare: false, affected: .None }, .None)?
         .None
     } catch { dev.plan.Refused { message } => .Some(message) }
 }
@@ -106,6 +108,7 @@ pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refuse
     for variant in found.variants { choices.push(.Some(variant.name.clone())) }
     let usage: Vec<str> = []
     let example = ""
+    let shown = false
     // The variants that one call can select together, because they need no arguments.
     let together: Vec<str> = []
     for choice in choices {
@@ -113,13 +116,16 @@ pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refuse
         let alone = refusal(config, name, variants, []).is_none()
         let with = refusal(config, name, variants, ["ARGUMENT"]).is_none()
         if !alone && !with { continue }
-        let call = dev.plan.call_of(name, choice)
+        let call = dev.plan.shortest(found, choice)
         usage.push(if !with { call.clone() } else if alone { "$call [ARGUMENT...]" } else { "$call ARGUMENT..." })
         if alone && choice is .Some(variant) { together.push(variant.clone()) }
         // The first variant is the best example, because it shows the flag.
-        if usage.len() == 1 || (choice.is_some() && !example.contains(" --variant ")) { example = if alone { call } else { "$call ARGUMENT" } }
+        if usage.len() == 1 || (choice.is_some() && !shown) {
+            shown = choice.is_some()
+            example = if alone { call } else { "$call ARGUMENT" }
+        }
     }
-    if together.len() > 1 { usage.push(dev.plan.call_of(name, .Some(std.text.join(together, ",")))) }
+    if together.len() > 1 { usage.push(dev.plan.shortest(found, .Some(std.text.join(together, ",")))) }
     let about = dev.list.text_of(found)
     if usage.is_empty() {
         // Arguments of the caller do not reach a needed task, so usually one of those fails.

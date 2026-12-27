@@ -20,8 +20,8 @@ These calls replace the command names that repositories register in `t3.json` to
 | `test:affected` | `dev test --affected` |
 | `test:regression` | `dev test --variant regression` |
 | `check:assumptions` | `dev check --variant assumptions` |
-| `verify:<name>` | `dev verify --variant <name>` |
-| `benchmark:<name>` | `dev benchmark --variant <name>` |
+| `verify:<name>` | `dev verify <name>` |
+| `benchmark:<name>` | `dev benchmark <name>` |
 
 ## Requirements
 
@@ -68,7 +68,24 @@ A variant's `run` replaces the task's command together with the task's `args`. T
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task that has only variants must be run with one. Without `--variant`, `dev` starts nothing and reports an error.
+A task that has only variants must be run with one. Otherwise `dev` starts nothing and reports an error.
+
+---
+
+<a id="01MAVBG53BCXQXNRZBJ3QZJW73"></a>
+
+### Name the variant without a flag when there is no plain task
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-VARIANT-WORD |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+For a task that has only variants, the first word before `--` names the variants, as `--variant` does. `dev verify cli` means `dev verify --variant cli`. The other words are arguments. An unknown name is an error.
+
+For every other task, that word stays an argument, because a misspelled variant would otherwise reach the command without an error.
 
 ---
 
