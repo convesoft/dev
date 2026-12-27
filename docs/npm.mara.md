@@ -328,6 +328,21 @@ If npm does not show the version yet, or that of a dependency on exactly the sam
 
 Only the checked package in this version can run install scripts. No setting of the user changes the registry, the cache, the folder or the scripts, and the program needs no login. The temporary folder is gone at the end, also after a failure or a signal. Only SIGKILL leaves it behind.
 
+---
+
+<a id="01MAWK1FJTZ55RNEHB8VJ5PJ3E"></a>
+
+### Read and write the version in package.json
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-VERSION |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev-npm version` prints the version in `package.json` of the current folder. `dev-npm version VERSION` writes it there and, if npm keeps a lockfile in the same folder, also there. It changes nothing else in these files, creates no commit and no tag, and runs no script of the package. With it, `version = { extension = "npm" }` works in [`[release]`](releases.mara.md).
+
 ## Decisions
 
 ---

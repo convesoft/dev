@@ -73,6 +73,15 @@ If no extension knows the place of the version, name the line that holds it:
 version = { file = "src/version.txt", line = 'VERSION = "{version}"' }
 ```
 
+If several files hold it, list them:
+
+```toml
+version = [
+  { file = "src/package.blood", line = 'version: "{version}"' },
+  { file = "src/command.blood", line = 'VERSION: str = "{version}"' },
+]
+```
+
 The root says what is usual for all [projects](projects.mara.md), and a project writes only what differs. This project has a version of its own:
 
 ```toml
@@ -474,6 +483,8 @@ All projects with the same `tag` are one release, and a project without a `tag` 
 
 - `{ extension = "NAME" }` runs `dev-NAME version` to read the version, and `dev-NAME version <version>` to write it.
 - `{ file = "<path>", line = "<text>" }` finds the text in the file, with a version in place of `{version}`. If the file does not have it exactly once, it is an error. `dev` replaces only the version.
+
+A list can hold several of these. All must have the same version, and `dev release apply` writes each of them.
 
 ---
 
