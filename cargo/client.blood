@@ -18,6 +18,8 @@ pub struct Answer { pub status: u8, pub out: Vec<u8>, pub err: str }
 pub service Machine {
     /// Runs `words` and captures stdout and stderr.
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// Fails with `Stopped` if a termination signal is pending.
+    fn check_stopped() fails { Stopped };
 }
 
 fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
@@ -72,4 +74,7 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
 /// The machine itself. `signals` come from `dev.process.watch`.
 pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
+    fn check_stopped() fails { Stopped } {
+        if dev.process.pause(signals, 0) is .Some(signal) { fail stopped(signal) }
+    }
 }

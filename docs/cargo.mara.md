@@ -13,10 +13,15 @@ Three npm packages share the version of `dev`:
 ```sh
 dev cargo version                     # prints the version of the package or workspace here
 dev cargo version 0.5.0               # writes it to Cargo.toml, workspace deps and Cargo.lock
-dev cargo publish --dry-run           # checks what would go up to crates.io
-dev cargo publish                     # publishes the crates that crates.io does not have yet
-dev cargo init --dry-run              # shows the crates to create and the workflow to connect
-dev cargo init                        # creates missing crates and connects Trusted Publishing
+```
+
+This version of `dev-cargo` implements `version` and `[extension.cargo]` settings. `publish` and `init` are planned next and their requirements below are drafts:
+
+```sh
+dev cargo publish --dry-run           # planned: checks what would go up to crates.io
+dev cargo publish                     # planned: publishes the crates that crates.io does not have yet
+dev cargo init --dry-run              # planned: shows the crates to create and the workflow to connect
+dev cargo init                        # planned: creates missing crates and connects Trusted Publishing
 ```
 
 A repository declares the workflow that publishes to crates.io in `dev.toml`:

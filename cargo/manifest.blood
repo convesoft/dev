@@ -6,8 +6,10 @@ namespace cargo
 pub struct Crate { pub name: str, pub version: str, pub manifest_path: str, pub dir: str, pub publish_to_crates_io: bool }
 
 /// The package or workspace declared by `Cargo.toml` in the current directory.
+/// `crates` holds the target crates in scope for `cwd`; `all_members` holds every member of the
+/// enclosing Cargo workspace so dependent siblings stay consistent when a single member is bumped.
 @derive(std.Eq, std.Show)
-pub struct Workspace { pub root: str, pub cwd_manifest: str, pub is_workspace: bool, pub crates: Vec<Crate> }
+pub struct Workspace { pub root: str, pub cwd_manifest: str, pub is_workspace: bool, pub crates: Vec<Crate>, pub all_members: Vec<Crate> }
 
 /// Reads `file` as UTF-8 text after verifying it is a regular file.
 pub fn read_regular_file(file: str) -> str needs { std.sys.Fs } fails { Failure } {
@@ -60,7 +62,7 @@ pub fn allows_crates_io(publish: std.json.Value) -> bool {
 }
 
 /// Parses the JSON output of `cargo metadata --no-deps --format-version 1`.
-pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> Workspace fails { Failure } {
+pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> Workspace needs { std.sys.Fs } fails { Failure } {
     let doc: std.json.Value = std.json.decode(json_text) catch { std.json.Bad { .. } => fail failure("Cannot read the output of cargo metadata: it is not valid JSON.") }
     let root = json_str(doc, "workspace_root")
     if root.is_empty() { fail failure("Cannot read workspace_root from cargo metadata.") }
@@ -73,6 +75,8 @@ pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> 
         fail failure("Cannot read workspace_members from cargo metadata.")
     }
     let crates: Vec<Crate> = []
+    let all_members: Vec<Crate> = []
+    let target_canon = canonical_path(cwd_manifest)
     let target_norm = std.path.normalize(cwd_manifest)
     if (doc.get("packages") ?? .Null) is .List { items } {
         for i in 0..items.len() {
@@ -82,20 +86,21 @@ pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> 
             let version = json_str(pkg, "version")
             let manifest_path = json_str(pkg, "manifest_path")
             if name.is_empty() || manifest_path.is_empty() { continue }
+            let dir = std.path.parent(manifest_path) ?? "."
+            let publish = pkg.get("publish") ?? .Null
+            let item = Crate { name, version, manifest_path: manifest_path.clone(), dir, publish_to_crates_io: allows_crates_io(publish) }
+            if member_ids.contains(id) { all_members.push(item.clone()) }
             let included = if is_workspace {
                 member_ids.contains(id)
             } else {
-                std.path.normalize(manifest_path) == target_norm
+                canonical_path(manifest_path) == target_canon || std.path.normalize(manifest_path) == target_norm
             }
-            if !included { continue }
-            let dir = std.path.parent(manifest_path) ?? "."
-            let publish = pkg.get("publish") ?? .Null
-            crates.push(Crate { name, version, manifest_path, dir, publish_to_crates_io: allows_crates_io(publish) })
+            if included { crates.push(item) }
         }
     } else {
         fail failure("Cannot read packages from cargo metadata.")
     }
-    Workspace { root, cwd_manifest: cwd_manifest.clone(), is_workspace, crates }
+    Workspace { root, cwd_manifest: cwd_manifest.clone(), is_workspace, crates, all_members }
 }
 
 /// Discovers the Cargo package or workspace in `cwd` using `cargo metadata --no-deps --format-version 1`.
@@ -104,14 +109,15 @@ pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> 
 pub fn discover(cwd: str) -> Workspace needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
     let manifest = std.path.join(cwd, "Cargo.toml")
     if !(std.sys.Fs.exists(manifest) ?? false) { fail failure("No Cargo.toml in $cwd.") }
-    let cwd_manifest = canonical_path(manifest)
-    let text = read_regular_file(cwd_manifest)?
-    let parsed = parse_toml(cwd_manifest, text)?
+    // Keep the `Cargo.toml` filename when calling Cargo so symlinks like `Cargo.toml -> crate.toml` work.
+    let manifest_path = std.path.normalize(manifest)
+    let text = read_regular_file(manifest_path)?
+    let parsed = parse_toml(manifest_path, text)?
     let is_workspace = toml_field(parsed, "workspace").is_some()
-    let answer = Machine.ask(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", cwd_manifest.clone()])?
+    let answer = Machine.ask(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest_path.clone()])?
     if answer.status != 0 {
         let why = if answer.err.is_empty() { std.text.from_utf8_lossy(answer.out).trim() } else { answer.err.clone() }
         fail failure("cargo metadata failed: $why")
     }
-    parse_metadata(std.text.from_utf8_lossy(answer.out), cwd_manifest, is_workspace)?
+    parse_metadata(std.text.from_utf8_lossy(answer.out), manifest_path, is_workspace)?
 }

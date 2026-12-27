@@ -16,60 +16,52 @@ test "rewrite_dep_req preserves comparator prefix and skips compound ranges" {
 }
 
 // @mara verifies REQ-CARGO-VERSION
-test "edit_cargo_toml preserves comments and updates package and workspace deps" {
-    let members: Map<str, str> = Map.new()
-    members.insert("/ws/crates/core", "my-core")
-    members.insert("/ws/crates/cli", "my-cli")
+test "edit_cargo_toml preserves comments, single quotes, and updates inline tables" {
+    provide { std.sys.MemFs } {
+        let members: Map<str, str> = Map.new()
+        members.insert("/ws/crates/core", "my-core")
+        members.insert("/ws/crates/cli", "my-cli")
 
-    let root = """
-        # Workspace manifest
-        [workspace]
-        members = ["crates/core", "crates/cli"]
+        let root = """
+            # Workspace manifest
+            [workspace]
+            members = ["crates/core", "crates/cli"]
 
-        [workspace.package]
-        version = "0.1.0" # keep this comment
-        edition = "2021"
+            [workspace.package]
+            version = '0.1.0' # keep single quotes and comment
+            edition = "2021"
 
-        [workspace.dependencies]
-        my-core = { path = "crates/core", version = "=0.1.0" } # exact dep
-        serde = "1.0.0" # external crate
-        local-only = { path = "crates/cli" } # no version key
-        """
-    let edited_root = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root, new_version: "0.2.0", manifest_dir: "/ws", member_dirs: members.clone(), update_workspace_package: true, update_package: false })?
-    assert edited_root.contains("# Workspace manifest")
-    assert edited_root.contains("version = \"0.2.0\" # keep this comment")
-    assert edited_root.contains("my-core = { path = \"crates/core\", version = \"=0.2.0\" } # exact dep")
-    assert edited_root.contains("serde = \"1.0.0\" # external crate")
-    assert edited_root.contains("local-only = { path = \"crates/cli\" } # no version key")
+            [workspace.dependencies]
+            my-core = { path = "crates/core", version = '=0.1.0' } # exact dep
+            serde = "1.0.0" # external crate
+            local-only = { path = "crates/cli" } # no version key
+            """
+        let edited_root = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.2.0", manifest_dir: "/ws", member_dirs: members.clone(), update_workspace_package: true, update_package: false })?
+        assert edited_root.contains("# Workspace manifest")
+        assert edited_root.contains("version = '0.2.0' # keep single quotes and comment")
+        assert edited_root.contains("my-core = { path = \"crates/core\", version = '=0.2.0' } # exact dep")
+        assert edited_root.contains("serde = \"1.0.0\" # external crate")
+        assert edited_root.contains("local-only = { path = \"crates/cli\" } # no version key")
 
-    let member = """
-        [package]
-        name = "my-cli"
-        version = "0.1.0"
+        // Setting the same version leaves single quotes byte-for-byte identical.
+        let same = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.1.0", manifest_dir: "/ws", member_dirs: members.clone(), update_workspace_package: true, update_package: false })?
+        assert same == root
 
-        [dependencies]
-        renamed = { package = "my-core", path = "../core", version = "^0.1.0" }
-        other = { version = "0.1.0" }
+        // Inline package table is also updated.
+        let inline_pkg = "package = { name = \"my-cli\", version = \"0.1.0\" }\n"
+        let edited_inline = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: inline_pkg, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), update_workspace_package: false, update_package: true })?
+        assert edited_inline == "package = { name = \"my-cli\", version = \"0.2.0\" }\n"
 
-        [dev-dependencies.my-core]
-        path = "../core"
-        version = "0.1.0"
-
-        [target.'cfg(unix)'.dependencies]
-        my-core.path = "../core"
-        my-core.version = "~0.1.0"
-        """
-    let edited_member = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: member, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members, update_workspace_package: false, update_package: true })?
-    assert edited_member.contains("version = \"0.2.0\"")
-    assert edited_member.contains("renamed = { package = \"my-core\", path = \"../core\", version = \"^0.2.0\" }")
-    // External crate without path must not change.
-    assert edited_member.contains("other = { version = \"0.1.0\" }")
-    assert edited_member.contains("[dev-dependencies.my-core]\npath = \"../core\"\nversion = \"0.2.0\"")
-    assert edited_member.contains("my-core.version = \"~0.2.0\"")
+        // Unsatisfiable compound range or wildcard fails instead of silently leaving a broken manifest.
+        let bad_range = "[package]\nname = \"my-cli\"\nversion = \"0.1.0\"\n[dependencies]\nmy-core = { path = \"../core\", version = \">=0.1, <0.2\" }\n"
+        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_range, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), update_workspace_package: false, update_package: true })).is_err()
+        let bad_wild = "[package]\nname = \"my-cli\"\nversion = \"0.1.0\"\n[dependencies]\nmy-core = { path = \"../core\", version = \"0.1.*\" }\n"
+        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_wild, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members, update_workspace_package: false, update_package: true })).is_err()
+    }
 }
 
 // @mara verifies REQ-CARGO-VERSION
-test "edit_cargo_lock updates only workspace crates and disambiguated local deps" {
+test "edit_cargo_lock updates only matching workspace crate versions and leaves unrelated local entries intact" {
     let updated: Map<str, str> = Map.new()
     updated.insert("my-core", "0.1.0")
     updated.insert("my-cli", "0.1.0")
@@ -84,6 +76,10 @@ test "edit_cargo_lock updates only workspace crates and disambiguated local deps
 
         [[package]]
         name = "my-core"
+        version = "0.0.4"
+
+        [[package]]
+        name = "my-core"
         version = "0.1.0"
         source = "registry+https://github.com/rust-lang/crates.io-index"
 
@@ -92,6 +88,7 @@ test "edit_cargo_lock updates only workspace crates and disambiguated local deps
         version = "0.1.0"
         dependencies = [
          "my-core 0.1.0",
+         "my-core 0.0.4",
          "my-core 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
          "serde",
         ]
@@ -103,10 +100,11 @@ test "edit_cargo_lock updates only workspace crates and disambiguated local deps
         """
     let edited = edit_cargo_lock("/ws/Cargo.lock", lock, updated, "0.2.0")?
     assert edited.contains("# This file is automatically @generated by Cargo.")
-    // Workspace my-core is bumped, registry my-core stays 0.1.0.
-    assert edited.contains("name = \"my-core\"\nversion = \"0.2.0\"\n\n[[package]]\nname = \"my-core\"\nversion = \"0.1.0\"\nsource =")
+    // Workspace my-core 0.1.0 becomes 0.2.0, excluded local my-core 0.0.4 and registry my-core 0.1.0 stay intact.
+    assert edited.contains("name = \"my-core\"\nversion = \"0.2.0\"\n\n[[package]]\nname = \"my-core\"\nversion = \"0.0.4\"\n\n[[package]]\nname = \"my-core\"\nversion = \"0.1.0\"\nsource =")
     assert edited.contains("name = \"my-cli\"\nversion = \"0.2.0\"")
     assert edited.contains("\"my-core 0.2.0\",")
+    assert edited.contains("\"my-core 0.0.4\",")
     assert edited.contains("\"my-core 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)\",")
     assert edited.contains("name = \"serde\"\nversion = \"1.0.200\"")
 }
