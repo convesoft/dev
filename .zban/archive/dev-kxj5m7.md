@@ -1,10 +1,11 @@
 ---
 title: "Version 0.3: release one version per repository, also on ARM and npm"
-status: in-progress
+status: done
 type: epic
 blocked_by:
   - dev-1e4ee0
 created_at: 2026-12-26T21:57:15Z
+closed_at: 2026-12-27T16:39:46Z
 ---
 
 Goal: zban ships a release with `dev` and no longer has Nx. `dev` itself is public, runs on ARM64 and installs from GitHub or npm.
@@ -29,3 +30,7 @@ Changes to code that tags or publishes need `thermo-nuclear-review`.
 ## Order
 
 The Blood upgrade comes first. ARM64 and the licences follow side by side, then `plan`, `apply` and `publish`, one pull request each. zban moves to `dev release` after 0.3.0, with a plan that the operator agrees to and a thread in that project. nx-rust and mara follow after the queue (dev-922h16). berth does not move, because the queue replaces it.
+
+## Summary of Changes
+
+All 15 children are closed. zban released 2.0.0-rc.4 with `dev release publish` and has no Nx. `dev` is public, runs on ARM64 and installs from GitHub and npm.

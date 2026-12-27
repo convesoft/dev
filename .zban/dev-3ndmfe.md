@@ -1,6 +1,6 @@
 ---
 title: Ship the docs in the npm package and say where they are
-status: draft
+status: in-progress
 type: feature
 created_at: 2026-12-27T16:10:25Z
 ---
@@ -14,4 +14,4 @@ Goal: a skill can send an agent to the documentation of the installed version, n
 - [ ] The launcher passes no new variable to the commands that `dev` runs, or `dev` finds the folder without one
 - [ ] `docs/npm.mara.md` no longer says that this repository publishes with the program from its checkout. Since #15 it uses the installed one
 
-The operator discusses more before anything is built, so wait for their word.
+The operator gave the word to start on 2026-12-27.
