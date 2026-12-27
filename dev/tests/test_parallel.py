@@ -37,6 +37,20 @@ while not seen and time.monotonic() < end: time.sleep(.005)
 time.sleep(.3)
 print(sys.argv[1], sorted(seen.items()), flush=True)"""
 
+# Handles SIGINT and SIGTERM and succeeds. What it leaves behind takes its time to stop.
+LINGER = """import os, signal, time
+def stop(*_): open("asked", "w").write("x"); time.sleep(1); os._exit(0)
+ready, tell = os.pipe()
+if os.fork() == 0:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, stop)
+    os.write(tell, b"x")
+else:
+    for number in (signal.SIGINT, signal.SIGTERM): signal.signal(number, lambda *_: os._exit(0))
+    os.read(ready, 1)
+    open("started", "w").write(str(os.getppid()))
+while os.path.exists("dev.toml"): time.sleep(.02)"""
+
 
 def group(weights, **more):
     """The tasks of `weights`, each of which holds under its name, and the group `all`."""
@@ -74,6 +88,21 @@ class Parallel(DevTest):
         while not found():
             self.assertLess(time.monotonic(), end, what)
             time.sleep(0.01)
+
+    def keeps_output(self, call):
+        """Whether `call` still has output of its steps in files without a name."""
+        for file in pathlib.Path(f"/proc/{call.pid}/fd").iterdir():
+            try:
+                if "dev-output" in os.readlink(file):
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def until_given_up(self, call):
+        """Waits until `call` kept output, and then dropped it."""
+        self.until(lambda: self.keeps_output(call), "dev keeps the output")
+        self.until(lambda: not self.keeps_output(call), "dev gives up")
 
     def script(self, text):
         """Starts `text` with Bash in a new terminal, and returns its process ID and the terminal."""
@@ -553,7 +582,8 @@ needs = ["a"]
                 call = self.begin("all")
                 self.until_started("a", "b", "c")
                 call.send_signal(number)
-                said = self.said(call, 128 + number)
+                # Ctrl-C ends `dev` itself, so that a calling script stops too.
+                said = self.said(call, -number if number == signal.SIGINT else 128 + number)
                 for name in ("a", "b", "c"):
                     self.assertIn(f"{name} [({int(number)}, 1)]", said)
                 # Every step that ran handled the signal, but one never started.
@@ -605,7 +635,9 @@ needs = ["a", "b", "stubborn"]
         self.prepare("format = 1\n" + "".join(f'[task.{name}]\nrun = "{shlex.quote(sys.executable)} count {name}"\nweight = "light"\n' for name in "ab") + '[task.all]\nneeds = ["a", "b"]\n')
         ready = lambda: len(self.names("started")) == 2
         # The delay keeps a forwarded copy apart from the signal of the terminal.
-        shown = self.terminal([self.dev, "all"], b"\x03", ready=ready, delay=0.1)[1]
+        status, shown = self.terminal([self.dev, "all"], b"\x03", ready=ready, delay=0.1)
+        # Both handle it and succeed, but the user cancelled the call.
+        self.assertEqual(status, -signal.SIGINT)
         for name in (b"a", b"b"):
             self.assertIn(name + b" [(2, 1)]", shown)
         # Bash can miss Ctrl-C at the end of a short command, also without `dev`. So each step is one long command.
@@ -869,30 +901,17 @@ needs = ["b", "a"]
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-LONG-RUNNING
     def test_ctrl_c_during_the_cleanup_cancels_the_call(self):
-        # The command handles the first signal and succeeds. What it leaves behind takes its time to stop.
-        handle = """import os, signal, time
-def stop(*_): open("asked", "w").write("x"); time.sleep(1); os._exit(0)
-ready, tell = os.pipe()
-if os.fork() == 0:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, stop)
-    os.write(tell, b"x")
-else:
-    for number in (signal.SIGINT, signal.SIGTERM): signal.signal(number, lambda *_: os._exit(0))
-    os.read(ready, 1)
-    open("started", "w").write(str(os.getppid()))
-while os.path.exists("dev.toml"): time.sleep(.02)"""
-        steps = '[task.a]\nrun = "true"\n[task.b]\nrun = "python3 handle"\nneeds = ["a"]\n'
+        steps = '[task.a]\nrun = "true"\n[task.b]\nrun = "python3 linger"\nneeds = ["a"]\n'
         cases = {
             "steps": (f"format = 1\n{steps}", "b", signal.SIGINT),
             "server": (f'format = 1\n{steps}weight = "long_running"\n', "b", signal.SIGTERM),
             # A single command that `dev` runs for itself.
-            "version": ('format = 1\n[release]\ntag = "v{version}"\nread_version = "python3 handle"\nset_version = "true {version}"\npublish = "true"\n', "release plan", signal.SIGINT),
+            "version": ('format = 1\n[release]\ntag = "v{version}"\nread_version = "python3 linger"\nset_version = "true {version}"\npublish = "true"\n', "release plan", signal.SIGINT),
         }
         for name, (tasks, words, first) in cases.items():
             with self.subTest(name):
                 self.prepare(tasks)
-                pathlib.Path("handle").write_text(handle)
+                pathlib.Path("linger").write_text(LINGER)
                 if name == "version":
                     os.rmdir(".git")
                     git("init", "-q")
@@ -906,6 +925,55 @@ while os.path.exists("dev.toml"): time.sleep(.02)"""
                 self.until(lambda: self.names("asked"), "the cleanup runs")
                 os.write(terminal, b"\x03")
                 self.assert_interrupted(pid, terminal)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_second_ctrl_c_counts_whatever_dev_learns_first(self):
+        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "python3 linger"\nneeds = ["a"]\n')
+        pathlib.Path("linger").write_text(LINGER)
+        pid, terminal = self.script('"$DEV" b && echo CONTINUED; echo AFTER')
+        self.until(lambda: self.names("started"), "the command runs")
+        worker = int(self.names("started")[0])
+        call = int(pathlib.Path(f"/proc/{worker}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        os.write(terminal, b"\x03")
+        self.until(lambda: self.names("asked"), "the cleanup runs")
+        # This stands for a `dev` that gets no CPU time until the step has ended.
+        os.kill(call, signal.SIGSTOP)
+        self.until(lambda: not alive(worker), "the step ends")
+        os.write(terminal, b"\x03")
+        time.sleep(0.2)
+        os.kill(call, signal.SIGCONT)
+        self.assert_interrupted(pid, terminal)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-WAIT-SIGNALS
+    def test_blocked_signal_changes_no_result(self):
+        steps = '[task.a]\nrun = "true"\n[task.b]\nrun = "python3 linger"\nneeds = ["a"]\n'
+        # The second signal of each case is blocked, and comes during the cleanup.
+        for weight, first, status in (("shared", signal.SIGTERM, 143), ("long_running", signal.SIGTERM, 0)):
+            with self.subTest(weight):
+                self.prepare(f'format = 1\n{steps}weight = "{weight}"\n')
+                pathlib.Path("linger").write_text(LINGER)
+                call = self.begin("b", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP]))
+                self.until(lambda: self.names("started"), "the command runs")
+                call.send_signal(first)
+                self.until(lambda: self.names("asked"), "the cleanup runs")
+                call.send_signal(signal.SIGHUP)
+                self.assertIn("dev: b: passed", self.said(call, status))
+        # If `dev` only prints, a blocked signal does not even keep the next step from starting.
+        self.prepare("""format = 1
+[task.a]
+run = "sh -c 'head -c 1000000 /dev/zero; echo a >>ended'"
+[task.b]
+run = "true"
+needs = ["a"]
+""")
+        call = self.begin("b", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]))
+        self.until(lambda: self.names("ended") == ["a"], "a ends")
+        self.until_full(call.stdout)
+        call.send_signal(signal.SIGTERM)
+        time.sleep(0.2)
+        self.assertEqual(self.said(call)[-2:], ["dev: a: passed", "dev: b: passed"])
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-WAIT-SIGNALS
@@ -993,7 +1061,7 @@ open("ended", "w").write("x")""")
         hard = resource.prlimit(call.pid, resource.RLIMIT_NPROC)[1]
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, hard))
         call.send_signal(signal.SIGTERM)
-        time.sleep(10.5)
+        self.until_given_up(call)
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (hard, hard))
         self.assertIn("dev: a: some of its output is missing, because no process could start to print it", self.said(call, 1))
 
@@ -1007,7 +1075,7 @@ open("ended", "w").write("x")""")
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, hard))
         self.end("a")
         # `dev` tries to print for 10 seconds, and then the user learns why something is missing.
-        time.sleep(11)
+        self.until_given_up(call)
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (hard, hard))
         said = self.said(call, 1)
         self.assertIn("dev: a: some of its output is missing, because no process could start to print it", said)

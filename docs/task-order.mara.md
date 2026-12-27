@@ -123,7 +123,7 @@ If a call has one step, the step writes directly to the terminal. If it has seve
 
 The standard input of these steps is empty, because they cannot share a terminal. A `long_running` step is the exception: it reads the input of `dev` and writes directly to its output, because nobody could see the messages of a server otherwise.
 
-A signal reaches every running step, and no other step starts after it. `dev` lists the results when all of them have ended. If a step that ran at that time failed, `dev` exits with its status. The call lasts until everything is printed, so a signal that comes after the last step still [cancels it](processes.mara.md#01MAT5N01P33MPA9ZKNKH2B76N).
+A signal reaches every running step, and no other step starts after it. `dev` lists the results when all of them have ended. If a step that ran at that time failed, `dev` exits with its status. Otherwise the signal [cancels the call](processes.mara.md#01MAT5N01P33MPA9ZKNKH2B76N), also if every command handled it and succeeded, or if `dev` only printed the last output. So a script never goes on as if all steps had passed. A `long_running` step is the exception, because a signal is the usual way to end a server: if it handles the signal and succeeds, so does the call.
 
 ## Decisions
 

@@ -73,13 +73,12 @@ pub fn wait(fds: Vec<i32>, events: i16, ms: i32) -> Vec<bool> needs { dev.proces
 }
 
 /// What a message in `news` is about: the step, the whole call, so that the user reads it only once, or
-/// a signal, which reached a command or missed it.
+/// a signal, and whether it reached a command.
 const OF_STEP: u8 = 's'
 const NO_SCOPE: u8 = 'o'
 const NO_LIMITS: u8 = 'l'
 const SIGNAL: u8 = 'k'
 const REACHED: u8 = 'r'
-const MISSED: u8 = 'm'
 
 /// Where one of several steps runs: the process `call` started it, and `news` leads there.
 @derive(Copy)
@@ -108,9 +107,6 @@ pub fn Place.note_signal(p: Place, signal: i32) needs { dev.process.Libc } { p.s
 
 /// Notes that a signal reached a command of the step.
 pub fn Place.note_reached(p: Place) needs { dev.process.Libc } { p.send(REACHED, "") }
-
-/// Notes that a signal came when the command had ended.
-pub fn Place.note_missed(p: Place) needs { dev.process.Libc } { p.send(MISSED, "") }
 
 /// What the process of a step told.
 pub enum News { OfStep { text: str }, NoScope { text: str }, NoLimits { text: str } }
@@ -253,10 +249,10 @@ fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Lib
 }
 
 /// What `dev` keeps of one step. With `together`, both outputs are in `out`.
-pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool, pub missed: bool }
+pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool }
 
 /// The lane of a step that did not start.
-pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false, missed: false } }
+pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false } }
 
 /// Opens the pipes of a step.
 pub fn Lane.new(together: bool) -> (Lane, Ends) needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
@@ -323,7 +319,6 @@ fn Lane.understand(mut l: Lane) -> Vec<News> {
         from = i + 1
         if kind == SIGNAL { l.signal = (std.num.parse_i64(text) ?? 0).to_u8() }
         l.reached = l.reached || kind == REACHED
-        l.missed = l.missed || kind == MISSED
         if kind == OF_STEP { found.push(.OfStep { text }) } else if kind == NO_SCOPE { found.push(.NoScope { text }) } else if kind == NO_LIMITS { found.push(.NoLimits { text }) }
     }
     l.heard = l.heard.slice(from, l.heard.len())

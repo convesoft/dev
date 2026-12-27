@@ -129,7 +129,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
     // @mara implements REQ-QUEUE-FAILURE
     if exclusive {
         dev.queue.note(place, "$why. An exclusive task does not run unless it is alone, so try again later")
-        fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, reached: false, missed: false, interrupted: false } }
+        fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, reached: false, missed: .None, interrupted: false } }
     }
     dev.queue.note(place, "$why. This runs without a slot")
     Share { ticket: .None, env, is_queued: true, scope }
@@ -193,14 +193,14 @@ pub fn take_place(words: Vec<std.bytes.Bytes>) -> Option<u8> needs { std.sys.Env
 
 @derive(Copy)
 /// How a step ended. After a signal to `dev`, nothing more may start. One `reached` the step if a command ran
-/// or was to start then, and one `missed` it if the command had ended. If `interrupted`, Ctrl-C ended the command, and `dev` has to end with
+/// or was to start then, and `missed` is one that came when the command had ended. If `interrupted`, Ctrl-C ended the command, and `dev` has to end with
 /// `dev.process.interrupt`.
-pub struct Ended { pub status: u8, pub stopped_by: Option<i32>, pub reached: bool, pub missed: bool, pub interrupted: bool }
+pub struct Ended { pub status: u8, pub stopped_by: Option<i32>, pub reached: bool, pub missed: Option<i32>, pub interrupted: bool }
 
 /// The end of a step whose command ended with `outcome`, if `more` commands would follow.
 fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
     let status = dev.process.status_of(outcome)
-    let .Some(signal) = outcome.stopped_by else { return Ended { status, stopped_by: .None, reached: false, missed: false, interrupted: false } }
+    let .Some(signal) = outcome.stopped_by else { return Ended { status, stopped_by: .None, reached: false, missed: .None, interrupted: false } }
     // The command can handle a signal and succeed. The rest never runs, so the step did not.
     Ended { status: if status == 0 && more { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal), reached: outcome.reached, missed: outcome.missed, interrupted: dev.process.is_interrupted(outcome) }
 }
@@ -235,14 +235,14 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
-            let .Err(why) = ran else { return (Ended { status: 126, stopped_by: .None, reached: false, missed: false, interrupted: false }, .None) }
+            let .Err(why) = ran else { return (Ended { status: 126, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .None) }
             let (status, problem) = refused(start, why)
-            return (Ended { status, stopped_by: .None, reached: false, missed: false, interrupted: false }, .Some(problem))
+            return (Ended { status, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .Some(problem))
         }
         let ended = ended_by(outcome, left > 0)
         if ended.stopped_by.is_some() || ended.status != 0 { return (ended, .None) }
     }
-    (Ended { status: 0, stopped_by: .None, reached: false, missed: false, interrupted: false }, .None)
+    (Ended { status: 0, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .None)
 }
 
 /// Runs `step` for a caller that reports the result itself, also after Ctrl-C. What Git sets for one
@@ -264,7 +264,7 @@ pub struct Said { pub ended: Ended, pub out: Vec<u8>, pub err: str }
 
 /// `dev` could not catch the output of `step`, so nothing is known about it.
 fn lost(step: dev.plan.Step, why: str) -> Said {
-    Said { ended: Ended { status: 1, stopped_by: .None, reached: false, missed: false, interrupted: false }, out: [], err: "dev cannot read the output of ${step.commands[0].words[0]}: $why" }
+    Said { ended: Ended { status: 1, stopped_by: .None, reached: false, missed: .None, interrupted: false }, out: [], err: "dev cannot read the output of ${step.commands[0].words[0]}: $why" }
 }
 
 /// Runs `step`, a call of `git` or `gh` that `dev` makes for itself, and shows none of its output.

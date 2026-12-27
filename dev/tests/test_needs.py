@@ -129,7 +129,7 @@ class Needs(DevTest):
     # @mara verifies REQ-GROUP-FAILURE
     # @mara verifies REQ-SIGNALS
     def test_handled_signal_does_not_hide_a_failure(self):
-        ran, results = self.order("signalled", status=1)
+        ran, results = self.order("signalled", status=143)
         self.assertEqual(results, ["dev: bad: failed with status 4", "dev: handles: passed"])
 
     # @mara verifies REQ-GROUP-ARGUMENTS
