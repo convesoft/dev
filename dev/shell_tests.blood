@@ -44,7 +44,7 @@ test "text that is no command is left alone" {
 
 // @mara verifies REQ-GUARD-OPEN
 test "a line that cannot be read has no commands" {
-    for line in ["a 'b", "a \"b", "a $$(b", "a $${b", "a `b", "a $$((1", "a $$'b", "a \"\\"] { std.test.assert_eq(line, read(line), "") }
+    for line in ["a 'b", "a \"b", "a $$(b", "a $${b", "a `b", "a $$((1", "a $$'b", "a \"\\", "(a b", "((a) b", "a && (b"] { std.test.assert_eq(line, read(line), "") }
     let deep = ""
     for _ in 0..200 { deep.push("$$(") }
     assert read(deep) == ""
@@ -88,5 +88,23 @@ test "cd names the directory of the next commands" {
         ("env -C x a", "/r/x: a"),
         ("cd \"$$X\" && a; cd /b && c", "cd_$$X | /b: c"),
         ("cd - && a", "cd_-"),
+        ("command cd x && a", "cd_x | /r/x: a"),
+        ("A=1 cd x; a", "cd_x | /r/x: a"),
+        ("cd x && a | b; c", "cd_x | /r/x: a | /r/x: b | /r/x: c"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "cd in a pipeline or in the background ends with it" {
+    reads([
+        ("cd x | a; b", "cd_x | a | b"),
+        ("a | cd x; b", "a | cd_x | b"),
+        ("a |\n cd x\nb", "a | cd_x | b"),
+        ("a |& cd x; b", "a | cd_x | b"),
+        ("cd x & a", "cd_x | a"),
+        ("cd x && a & b", "cd_x | /r/x: a | b"),
+        ("cd x && (a) & b", "cd_x | /r/x: a | b"),
+        ("(cd x; a) | b; c", "cd_x | /r/x: a | b | c"),
+        ("cd x || a; b", "cd_x | /r/x: a | /r/x: b"),
     ])
 }

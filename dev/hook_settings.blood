@@ -14,34 +14,10 @@ struct Place { value: u64, end: u64, path: Vec<Step> }
 @derive(Copy)
 struct Step { at: u64, index: u64 }
 
-fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
-
-fn skip_space(text: Vec<u8>, from: u64) -> u64 {
-    let at = from
-    while at < text.len() && is_space(text[at]) { at += 1 }
-    at
-}
-
 /// The end of the value that starts at `from`. The text is valid JSON.
 fn end_of(text: Vec<u8>, from: u64) -> u64 {
     let at = from
-    let depth: u64 = 0
-    while at < text.len() {
-        let c = text[at]
-        if c == '"' {
-            at += 1
-            while at < text.len() && text[at] != '"' { at += if text[at] == '\\' { 2 } else { 1 } }
-        } else if c == '{' || c == '[' {
-            depth += 1
-        } else if c == '}' || c == ']' {
-            if depth == 0 { return at }
-            depth -= 1
-        } else if depth == 0 && (c == ',' || is_space(c)) {
-            return at
-        }
-        at += 1
-        if depth == 0 && (c == '"' || c == '}' || c == ']') { return at }
-    }
+    std.json.skip_value(text, mut at) catch { std.json.Bad { .. } => return text.len() }
     at
 }
 
@@ -50,19 +26,19 @@ fn children(text: Vec<u8>, at: u64) -> Vec<Child> {
     let out: Vec<Child> = []
     let keyed = text[at] == '{'
     if !keyed && text[at] != '[' { return out }
-    let i = skip_space(text, at + 1)
+    let i = std.json.skip_ws(text, at + 1)
     while i < text.len() && text[i] != '}' && text[i] != ']' {
         let start = i
         let key = ""
         if keyed {
             i = end_of(text, i)
             key = string_at(text, start) ?? ""
-            i = skip_space(text, skip_space(text, i) + 1)
+            i = std.json.skip_ws(text, std.json.skip_ws(text, i) + 1)
         }
         let end = end_of(text, i)
         out.push(Child { key, start, value: i, end })
-        i = skip_space(text, end)
-        if i < text.len() && text[i] == ',' { i = skip_space(text, i + 1) }
+        i = std.json.skip_ws(text, end)
+        if i < text.len() && text[i] == ',' { i = std.json.skip_ws(text, i + 1) }
     }
     out
 }
@@ -115,7 +91,7 @@ fn below(text: Vec<u8>, at: u64, key: str) -> Option<(u64, Step)> {
 
 /// The first hook of `dev` in `text`.
 fn find(text: Vec<u8>, agent: Agent) -> Option<Place> {
-    let .Some((section, first)) = below(text, skip_space(text, 0), section_of(agent)) else { return .None }
+    let .Some((section, first)) = below(text, std.json.skip_ws(text, 0), section_of(agent)) else { return .None }
     let .Some((groups, second)) = below(text, section, "PreToolUse") else { return .None }
     if text[groups] != '[' { return .None }
     let all = children(text, groups)
@@ -194,7 +170,7 @@ fn append(text: Vec<u8>, at: u64, key: Option<str>, json: str) -> Vec<u8> {
         let open = if text[at] == '{' { "{" } else { "[" }
         let close = if text[at] == '{' { "}" } else { "]" }
         // A file in one line stays in one line, unless it is empty.
-        if at > skip_space(text, 0) && !text.slice(0, at).contains('\n') { return replaced(text, at, end, "$open$name$json$close") }
+        if at > std.json.skip_ws(text, 0) && !text.slice(0, at).contains('\n') { return replaced(text, at, end, "$open$name$json$close") }
         let inner = "$outer$unit"
         return replaced(text, at, end, "$open\n$inner$name${pretty(json, inner, unit)}\n$outer$close")
     }
@@ -219,13 +195,13 @@ fn without(text: Vec<u8>, step: Step) -> Vec<u8> {
 // @mara implements REQ-GUARD-INSTALL
 fn with_hook(old: Option<Vec<u8>>, agent: Agent, command: str) -> Vec<u8> fails { Unfit } {
     let text = old ?? []
-    if skip_space(text, 0) == text.len() { text = std.bytes.of_str("{}\n") }
+    if std.json.skip_ws(text, 0) == text.len() { text = std.bytes.of_str("{}\n") }
     check(text)?
     let quoted = std.json.encode(command)
     if find(text, agent) is .Some(place) { return replaced(text, place.value, place.end, quoted) }
     let matcher = if agent is .Antigravity { "run_command" } else { "Bash" }
     let group = "{\"matcher\":\"$matcher\",\"hooks\":[{\"type\":\"command\",\"command\":$quoted,\"timeout\":10}]}"
-    let root = skip_space(text, 0)
+    let root = std.json.skip_ws(text, 0)
     let section = section_of(agent)
     let .Some((hooks, _)) = below(text, root, section) else { return append(text, root, .Some(section), "{\"PreToolUse\":[$group]}") }
     if text[hooks] != '{' { fail Unfit { problem: "has a $section that is not an object" } }
@@ -241,7 +217,7 @@ struct Removed { text: Vec<u8>, found: bool = false, moved: bool = false }
 // @mara implements REQ-GUARD-INSTALL
 fn without_hook(old: Vec<u8>, agent: Agent) -> Removed fails { Unfit } {
     let out = Removed { text: old.clone() }
-    if skip_space(old, 0) == old.len() { return out }
+    if std.json.skip_ws(old, 0) == old.len() { return out }
     check(old)?
     while find(out.text, agent) is .Some(place) {
         out.found = true
@@ -254,7 +230,7 @@ fn without_hook(old: Vec<u8>, agent: Agent) -> Removed fails { Unfit } {
     }
     if agent is .Antigravity && out.found {
         // `enabled` alone would turn off the next hook of `dev`.
-        let root = skip_space(out.text, 0)
+        let root = std.json.skip_ws(out.text, 0)
         if below(out.text, root, "dev") is .Some((section, step)) {
             let left = children(out.text, section)
             if left.len() == 1 && left[0].key == "enabled" { out.text = without(out.text, step) }

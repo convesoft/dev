@@ -112,12 +112,19 @@ fn is_listed(words: Vec<str>, entry: Vec<str>) -> bool {
     words.len() >= entry.len() && is_program(words[0], entry[0]) && words.slice(1, entry.len()) == entry.slice(1, entry.len())
 }
 
+/// Whether `command` does something else than `words`, which has the same first `n` words: both go on,
+/// and not with an option. `tool build` says nothing about `tool lint`.
+fn differs(command: Vec<str>, words: Vec<str>, n: u64) -> bool {
+    n < command.len() && n < words.len() && command[n] != "{args}" && !command[n].starts_with("-") && !words[n].starts_with("-")
+}
+
 /// How many words of `words` one of `commands` starts with, if it starts with `entry` too.
 fn likeness(commands: Vec<dev.config.Command>, entry: Vec<str>, words: Vec<str>) -> u64 {
     let best: u64 = 0
     for command in commands {
         for found in dev.shell.commands(dev.call.to_shell(command.words), "/", .None) {
-            if is_listed(found.words, entry) { best = std.num.max(best, shared(found.words, words)) }
+            let score = shared(found.words, words)
+            if is_listed(found.words, entry) && !differs(found.words, words, score) { best = std.num.max(best, score) }
         }
     }
     best

@@ -270,7 +270,7 @@ A command uses the settings from the time of its call. After a change of the fil
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names the task that runs it, and `dev exec` for a command that no task fits. It never rewrites a command, and it lets calls of `dev` run.
+The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names the closest task, and `dev exec` for a command that no task fits. It never rewrites a command, and it lets calls of `dev` run.
 
 ---
 
@@ -300,7 +300,7 @@ If the agent hook fails, the agent's command runs unchanged. The hook then exits
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 
-`dev hook install` adds the hook to the user settings of Claude Code, Codex and Antigravity, for each of them that has a settings directory on the machine. `dev hook uninstall` removes it. Nothing else in `dev` installs it. Both change only the entry of `dev`, and every other byte of a file stays. A repeated call changes nothing. Each file is replaced as a whole, and a link to it stays a link. With `--dry-run`, both only say what they would change.
+`dev hook install` adds the hook to the user settings of Claude Code, Codex and Antigravity, for each of them that has a settings directory on the machine. `dev hook uninstall` removes it. Nothing else in `dev` installs it. Both change only the entry of `dev`, and every other byte of a file stays. Removing it also removes the lists and objects that hold nothing else. A repeated call changes nothing. Each file is replaced as a whole, and a link to it stays a link. With `--dry-run`, both only say what they would change.
 
 A file that `dev` cannot read as JSON settings stays as it is. `dev` names it, continues with the others and exits with status 1.
 

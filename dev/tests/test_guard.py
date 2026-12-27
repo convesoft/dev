@@ -67,7 +67,8 @@ class Hook(Guard):
             ("tool fetch", "Run `dev setup` instead"),
             ("bash scripts/slow.sh", "Run `dev slow` instead"),
             ("other one", "put `dev exec` in front of the command: `dev exec other ...`"),
-            ("tool lint", "If no task fits (see `dev list`), put `dev exec` in front"),
+            ("tool lint", "No task runs it, so put `dev exec` in front"),
+            ("tool build", "If no task fits (see `dev list`), put `dev exec` in front"),
         ):
             with self.subTest(line):
                 self.assertIn(call, self.reason(line) or "")
@@ -175,7 +176,8 @@ class Install(Guard):
         names = {".claude/settings.json": "claude", ".codex/hooks.json": "codex", ".gemini/config/hooks.json": "antigravity", ".t3/userdata/providers/antigravity/one/config/hooks.json": "antigravity"}
         self.assertEqual(set(after), set(names))
         self.assertEqual(self.settings.stat().st_mode & 0o777, 0o640)
-        event = {"tool_name": "Bash", "tool_input": {"command": "tool build"}, "hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "tool build"}}, "cwd": self.root}
+        shell = {"tool_name": "Bash", "tool_input": {"command": "tool build"}, "cwd": self.root}
+        other = {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "tool build"}}, "cwd": self.root}
         for name, agent in names.items():
             with self.subTest(name):
                 [group] = json.loads(after[name])["dev" if agent == "antigravity" else "hooks"]["PreToolUse"]
@@ -183,8 +185,9 @@ class Install(Guard):
                 [handler] = group["hooks"]
                 self.assertEqual(handler["type"], "command")
                 # The agents run it with a shell.
-                ran = subprocess.run(["/bin/sh", "-c", handler["command"]], input=json.dumps(event), capture_output=True, text=True, timeout=30)
-                self.assertIn("deny", ran.stdout)
+                ran = subprocess.run(["/bin/sh", "-c", handler["command"]], input=json.dumps(other if agent == "antigravity" else shell), capture_output=True, text=True, timeout=30)
+                self.assertEqual(ran.returncode, 0)
+                self.assertEqual(list(json.loads(ran.stdout)), ["decision", "reason"] if agent == "antigravity" else ["hookSpecificOutput"])
         self.assertIn("already", self.set_up("install"))
         self.assertEqual(self.files(), after)
         self.set_up("uninstall", "--dry-run")
@@ -274,6 +277,10 @@ class Install(Guard):
             command.write_text(f"#!/bin/sh\n{text}\n")
             command.chmod(0o755)
         npx, other, versioned, stable = folders.values()
+        renamed = os.path.join(self.top, "dev-local")
+        shutil.copy2(self.dev, renamed)
+        ran = subprocess.run([renamed, "hook", "install"], env={"HOME": self.home}, capture_output=True, text=True, timeout=30)
+        self.assertEqual((ran.returncode, ran.stdout), (2, ""))
 
         def install(*path):
             env = {"HOME": self.home, "PATH": ":".join(path)}
