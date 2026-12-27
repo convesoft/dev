@@ -30,5 +30,5 @@ run = "scripts/install.sh"
 tag = "v{version}"
 read_version = "scripts/version.sh"
 set_version = "scripts/version.sh {version}"
-publish = "scripts/publish-npm.sh {version} dist/npm"
+publish = "node npm/dev-npm.mjs publish {version} dist/npm"
 assets = ["dist/release/dev-*-linux-x86_64.tar.gz", "dist/release/dev-*-linux-arm64.tar.gz", "dist/release/SHA256SUMS"]
