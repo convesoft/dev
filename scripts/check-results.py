@@ -21,7 +21,7 @@ def mara(*words, output):
 
 
 def main():
-    sources = [word for path in sorted(glob.glob("dev/**/*_tests.blood", recursive=True)) for word in ("--source", path)]
+    sources = [word for path in sorted(glob.glob("*/**/*_tests.blood", recursive=True)) for word in ("--source", path)]
     cases = []
     for reporter, report, options in (("blood", "reports/blood.json", sources), ("pytest", "reports/program.xml", [])):
         read = ["results", "read", report, "--reporter", reporter, *options, "--candidate", RUN]

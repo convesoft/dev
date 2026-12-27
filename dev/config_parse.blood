@@ -311,16 +311,36 @@ fn check_format(document: toml.Value) fails { Invalid } {
     if format < 1 { fail invalid("format", "is $format, which does not exist. Write format = 1.") }
 }
 
-/// The configuration that `text` declares for the repository in `root`. A message names the place in
-/// the file, but not the file.
-// @mara implements REQ-CONFIG-VALID
-// @mara implements REQ-SHARED-ENV
-fn parse(root: str, text: str) -> Config fails { Invalid } {
+/// Reads the text as TOML, and refuses another format.
+// @mara implements REQ-CONFIG-FORMAT
+fn document_of(text: str) -> toml.Value fails { Invalid } {
     let document = toml.parse(text) catch {
         toml.Error { line, msg, .. } => fail invalid("line $line:", "$msg.")
     }
     // A newer format can have other keys, so its number comes first.
     check_format(document)?
+    document
+}
+
+/// The settings of one extension. `label` names the file and the table in a message.
+pub struct Extension { pub label: str, pub entries: Vec<toml.Entry> }
+
+/// The keys and values of `[extension.NAME]` in `text`.
+fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
+    let document = document_of(text)?
+    let .Some(all) = document.get("extension") else { return [] }
+    check_extensions(all)?
+    let .Some(own) = all.get(name) else { return [] }
+    let .Table(entries) = own else { return [] }
+    entries.clone()
+}
+
+/// The configuration that `text` declares for the repository in `root`. A message names the place in
+/// the file, but not the file.
+// @mara implements REQ-CONFIG-VALID
+// @mara implements REQ-SHARED-ENV
+fn parse(root: str, text: str) -> Config fails { Invalid } {
+    let document = document_of(text)?
     let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }

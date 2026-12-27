@@ -1,0 +1,143 @@
+/// Publishes tarballs in an order that can be repeated.
+namespace npm
+
+/// The registry can take this long to show a new version.
+const LONGEST_WAIT: u64 = 1_800 * SECOND
+
+/// The time between two looks.
+const BETWEEN: u64 = 5 * SECOND
+
+/// What the registry has. `current` is the version with the dist-tag that a new version would get.
+@derive(std.Eq, std.Show)
+struct State { found: bool, current: Option<str> }
+
+/// A package on its way: its dist-tag, whether the registry shows it, and when it was uploaded.
+struct Upload { tarball: Tarball, tag: str, shown: bool, at: u64 }
+
+/// The versions in an answer. npm 9 names a single one without a list.
+fn versions_in(value: std.json.Value) -> Option<Vec<str>> {
+    let found = value.get("versions") catch { NotFound { .. } => return .None }
+    match found {
+        .Str { value: one } => .Some([one.clone()]),
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { if items.get(i) is .Str(one) { out.push(one.clone()) } }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+/// Whether the registry shows this version of `tarball`. Other content under this version is an
+/// error, and so is content that cannot be compared.
+// @mara implements REQ-NPM-PUBLISH
+fn is_shown(client: Client, tarball: Tarball) -> bool needs { Machine } fails { Failure, Stopped } {
+    let there = match ask(client, tarball.name, .Some(tarball.version.clone()), ["dist.integrity"])? {
+        .NoPackage | .NoVersion => return false,
+        .Value { value: .Str { value: sum } } => sum.trim(),
+        _ => "",
+    }
+    if there.is_empty() { fail failure("npm already has ${tarball.name}@${tarball.version}, but shows no checksum to compare.") }
+    if there != tarball.integrity { fail failure("npm already has ${tarball.name}@${tarball.version} with other content. Publish the tarballs of that release, or raise the version.") }
+    true
+}
+
+/// What the registry has of the package in `tarball`, before anything is uploaded.
+fn look(client: Client, tarball: Tarball, channel: str) -> State needs { Machine } fails { Failure, Stopped } {
+    let about = match ask(client, tarball.name, .None, ["versions", "dist-tags"])? {
+        .NoPackage => return State { found: false, current: .None },
+        .Value { value } => value.clone(),
+        _ => std.json.Value.Null,
+    }
+    let versions = versions_in(about)
+    let tags = about.get("dist-tags") ?? .Null
+    if versions.is_none() || !(tags is .Object { .. }) { fail failure("Cannot read ${tarball.name} on npm: its answer has no versions.") }
+    if (versions ?? []).contains(tarball.version) {
+        if !is_shown(client, tarball)? { fail failure("Cannot read ${tarball.name} on npm: it has the version ${tarball.version}, but does not show it. Run this again later.") }
+        return State { found: true, current: .None }
+    }
+    let current = text_in(tags, channel)
+    State { found: false, current: if current.is_empty() { .None } else { .Some(current) } }
+}
+
+/// Whether version `one` is lower than version `other`.
+fn is_lower(one: str, other: str) -> bool fails { Failure } {
+    version_of(one)?.cmp_precedence(version_of(other)?) is .Less
+}
+
+fn version_of(text: str) -> semver.Version fails { Failure } {
+    let found = dev.version.read(text) catch { dev.version.TooHigh {} => fail failure("The version $text ${dev.version.TOO_HIGH}.") }
+    found ?? fail failure("Not a version: $text")
+}
+
+fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
+}
+
+/// Waits until the registry shows `upload`. After an upload, it can take a while.
+// @mara implements REQ-NPM-PUBLISH
+fn wait_for(client: Client, mut upload: Upload) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let name = "${upload.tarball.name}@${upload.tarball.version}"
+    while !upload.shown {
+        upload.shown = is_shown(client, upload.tarball)?
+        if upload.shown {
+            print("published $name as ${upload.tag}")?
+        } else if std.sys.Clock.now() - upload.at >= LONGEST_WAIT {
+            fail failure("npm does not show $name yet. Run this again later.")
+        } else {
+            Machine.pause(BETWEEN)?
+        }
+    }
+}
+
+/// Checks every package, and says how each would go up.
+// @mara implements REQ-NPM-PUBLISH
+fn plan(client: Client, tarballs: Vec<Tarball>, channel: str) -> Vec<Upload> needs { Machine } fails { Failure, Stopped } {
+    let all: Vec<Upload> = []
+    for tarball in tarballs {
+        let state = look(client, tarball, channel)?
+        // A tag never moves to a lower version.
+        let is_old = if state.current is .Some(current) { is_lower(tarball.version, current)? } else { false }
+        let tag = if is_old { "old" } else { channel.clone() }
+        if !state.found {
+            for other in tarball.tags {
+                if other != "\"$tag\"" { fail failure("${tarball.name} names the dist-tag $other in its package.json, which could replace \"$tag\". Remove it.") }
+            }
+        }
+        all.push(Upload { tarball: tarball.clone(), tag, shown: state.found, at: 0 })
+    }
+    all
+}
+
+/// Publishes the tarballs in `directory`, which is absolute. Every package is checked before the first
+/// one goes up, and one goes up after the registry shows those that it depends on.
+// @mara implements REQ-NPM-PUBLISH
+// @mara implements ADR-NPM-EXTENSION
+pub fn publish(client: Client, version: str, directory: str, dry_run: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let tarballs = read_tarballs(directory, version)?
+    check_client(client)?
+    let uploads = plan(client, tarballs, if version.contains("-") { "next" } else { "latest" })?
+    for i in 0..uploads.len() {
+        let tarball = uploads[i].tarball.clone()
+        if uploads[i].shown {
+            print("npm already has ${tarball.name}@$version")?
+            continue
+        }
+        if !dry_run {
+            // What it depends on comes earlier in the list.
+            for k in 0..i { if tarball.needs.contains(uploads[k].tarball.name) { wait_for(client, mut uploads[k])? } }
+        }
+        let status = Machine.show(publish_call(client, tarball.file, tarball.name, uploads[i].tag, dry_run))?
+        if status != 0 { fail failure("${client.name()} did not publish ${tarball.name}@$version.") }
+        uploads[i].at = std.sys.Clock.now()
+    }
+    if !dry_run { for i in 0..uploads.len() { wait_for(client, mut uploads[i])? } }
+}
+
+/// Fails if the registry lacks one of `names`.
+pub fn check(client: Client, names: Vec<str>) needs { Machine } fails { Failure, Stopped } {
+    check_client(client)?
+    let missing: Vec<str> = []
+    for name in names { if ask(client, name, .None, ["versions", "dist-tags"])? is .NoPackage { missing.push(name.clone()) } }
+    if !missing.is_empty() { fail failure("npm does not have ${std.text.join(missing, " ")} yet. It accepts a Trusted Publisher only for a package that exists, so publish a first version with a login.") }
+}

@@ -1,7 +1,8 @@
-"""Builds `dev` and runs the tests in `test_*.py` against it.
+"""Builds `dev` and `dev-npm`, and runs the tests in `test_*.py` against it.
 
 Usage: python3 dev/tests/run.py [TEST...]
-Set DEV to the path of a built `dev` to test that one, such as the program of a release.
+Set DEV to the path of a built `dev` to test that one, such as the program of a release, and the
+`dev-npm` beside it.
 Every test runs in a process of its own, several at a time. The results go to `reports/program.xml`,
 in the form `xunit1` of pytest, which Mara reads.
 """
@@ -44,7 +45,7 @@ def place(case):
     }
 
 
-def environment(binary, build):
+def environment(binary, publisher, build):
     """The tests must not wait in the queue of this machine, read the settings of its user or reach other programs.
 
     Without the address of the bus, `dev` cannot reach the user manager of systemd either. The tests in
@@ -62,6 +63,7 @@ def environment(binary, build):
         **folders,
         "PATH": os.pathsep.join(folder for folder in os.environ["PATH"].split(os.pathsep) if os.path.isabs(folder)),
         "DEV": binary,
+        "DEV_NPM": publisher,
         "PYTHONDONTWRITEBYTECODE": "1",
         # `main` reads the result of unittest, which is colored if FORCE_COLOR is set.
         "PYTHON_COLORS": "0",
@@ -87,7 +89,8 @@ def main():
         if not binary:
             binary = os.path.join(build, "dev")
             subprocess.run(["blood", "build", "dev.main", "-o", binary], cwd=ROOT, check=True)
-        tests_environment = environment(binary, build)
+            subprocess.run(["blood", "build", "npm.main", "-o", f"{binary}-npm"], cwd=ROOT, check=True)
+        tests_environment = environment(binary, f"{binary}-npm", build)
 
         def run(test):
             return subprocess.run(

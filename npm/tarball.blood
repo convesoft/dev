@@ -1,0 +1,186 @@
+/// Reads finished npm tarballs and puts them in order.
+namespace npm
+
+/// A tarball in the way that npm reads it. `tags` holds the dist-tags that its `package.json` names,
+/// as JSON, and `needs` the names of the packages that it depends on.
+@derive(std.Eq, std.Show)
+pub struct Tarball { pub file: str, pub name: str, pub version: str, pub integrity: str, pub tags: Vec<str>, pub needs: Vec<str> }
+
+/// Whether npm accepts `word` as the name of a package. Such a word is never an option.
+pub fn is_name(word: str) -> bool {
+    let lower = std.text.ascii_lower_str(word)
+    if lower is "node_modules" | "favicon.ico" { return false }
+    if !lower.starts_with("@") { return is_part(lower, false) }
+    let parts = lower[1..lower.len()].clone().split("/")
+    parts.len() == 2 && is_part(parts[0], true) && is_part(parts[1], true)
+}
+
+/// Whether `text`, in lower case, can be a name, or one of the two parts of a name with a scope.
+fn is_part(text: str, scoped: bool) -> bool {
+    for c in text.chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !letter && c != '-' && c != '~' && c != '_' && c != '.' { return false }
+    }
+    !text.is_empty() && !text.starts_with(".") && (scoped || !text.starts_with("_")) && !text.starts_with("-")
+}
+
+/// Whether npm would take the entry `path` of a tarball for the `package.json` of the package. It
+/// ignores the name of the first folder, and empty parts of a path. tar shows a line break as `\n`.
+fn is_manifest(path: str) -> bool {
+    let parts = [part.clone() for part in path.split("/") if !part.is_empty() && part != "."]
+    if parts.is_empty() || parts[parts.len() - 1] != "package.json" { return false }
+    parts.len() == 2 || (parts.len() == 1 && path != "package.json")
+}
+
+/// The text of `package/package.json` in the tarball `file`.
+// @mara implements REQ-NPM-PUBLISH
+fn manifest_in(file: str) -> str needs { Machine } fails { Failure, Stopped } {
+    let found = [line.clone() for line in std.text.from_utf8_lossy(tar(file, ["-tzf", file.clone()])?).lines() if is_manifest(line)]
+    if found.len() != 1 || found[0] != "package/package.json" { fail failure("Cannot read $file: it does not have exactly one package/package.json.") }
+    std.text.from_utf8_lossy(tar(file, ["-xzOf", file.clone(), "package/package.json"])?)
+}
+
+/// What tar prints. The path is absolute, so it is no option and no name of another machine.
+fn tar(file: str, options: Vec<str>) -> Vec<u8> needs { Machine } fails { Failure, Stopped } {
+    let words: Vec<str> = ["tar"]
+    for option in options { words.push(option.clone()) }
+    let answer = Machine.ask(words)?
+    if answer.status != 0 { fail failure("Cannot read $file: ${if answer.err.is_empty() { "tar failed with status ${answer.status}." } else { answer.err.clone() }}") }
+    answer.out.clone()
+}
+
+@derive(std.Eq, std.Show)
+struct Member { key: str, value: std.json.Value }
+
+/// `all` with `member` added, or in the place of the one with its key.
+fn put(mut all: Vec<Member>, member: Member) {
+    for i in 0..all.len() {
+        if all[i].key != member.key { continue }
+        all[i] = member.clone()
+        return
+    }
+    all.push(member.clone())
+}
+
+/// The members of the object `key` in `manifest`. npm takes the last one of a name.
+fn members(file: str, manifest: std.json.Value, key: str) -> Vec<Member> fails { Failure } {
+    let out: Vec<Member> = []
+    match manifest.get(key) ?? .Null {
+        .Null => {}
+        .Object { keys, values } => for i in 0..keys.len() { put(mut out, Member { key: keys.get(i).clone(), value: values.get(i).clone() }) }
+        _ => fail failure("Cannot read $file: \"$key\" in its package.json is not an object."),
+    }
+    out
+}
+
+/// Whether JavaScript, and so npm, takes `value` for true.
+fn is_truthy(value: std.json.Value) -> bool {
+    match value {
+        .Null => false,
+        .Bool { value: is_true } => is_true,
+        .Str { value: text } => !text.is_empty(),
+        .Number { .. } => (std.num.parse_f64("$value") ?? 1.0f64) != 0.0f64,
+        _ => true,
+    }
+}
+
+/// Refuses settings in `publishConfig` that could replace what the program sets. Some versions of npm,
+/// such as 10.2, prefer them to the options of the command.
+// @mara implements REQ-NPM-PUBLISH
+fn check_config(name: str, config: Vec<Member>) fails { Failure } {
+    for Member { key, value } in config {
+        let text = if value is .Str(own) { own.clone() } else { "" }
+        while text.ends_with("/") { text = text[0..text.len() - 1].clone() }
+        let same = if key == "access" { text == "public" } else if key.ends_with("registry") { "$text/" == REGISTRY } else { true }
+        if !same { fail failure("$name has \"$key\": $value in the publishConfig of its package.json, which could replace what dev-npm sets. Remove it.") }
+    }
+}
+
+/// The package that a dependency on `key` means. An alias, such as `npm:other@1.2.3`, names it in its value.
+fn needed(key: str, wanted: std.json.Value) -> str {
+    let .Str(text) = wanted else { return key.clone() }
+    if !std.text.ascii_lower_str(text).starts_with("npm:") || text.len() < 5 { return key.clone() }
+    let name = text[4..text.len()].clone()
+    // The first `@` can belong to a scope.
+    let end = name.find_from("@", 1) ?? name.len()
+    name[0..end].clone()
+}
+
+/// Reads the tarball `file`.
+// @mara implements REQ-NPM-PUBLISH
+pub fn read_tarball(file: str) -> Tarball needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let bytes = try {
+        // Reading a pipe would wait forever.
+        if std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?.kind != .File { fail failure("Cannot read $file: it is not a regular file.") }
+        std.sys.Fs.read(file)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $file: $kind."),
+        Failure { message } => fail failure(message),
+    }
+    let text = manifest_in(file)?
+    // npm accepts a byte order mark.
+    if text.starts_with("\u{feff}") { text = text["\u{feff}".len()..text.len()].clone() }
+    let manifest: std.json.Value = std.json.decode(text) catch { std.json.Bad { .. } => fail failure("Cannot read $file: its package.json is not valid JSON.") }
+    let name = text_in(manifest, "name")
+    if !is_name(name) { fail failure("$file has no valid package name.") }
+    if is_truthy(manifest.get("private") ?? .Null) { fail failure("$name is private, so npm would refuse it.") }
+    let config = members(file, manifest, "publishConfig")?
+    check_config(name, config)?
+    // npm prefers the field `tag` to the option --tag, and some versions also prefer publishConfig.
+    let tags: Vec<str> = []
+    let own = try manifest.get("tag")
+    if own is .Ok(tag) { tags.push("$tag") }
+    for member in config { if member.key == "tag" { tags.push("${member.value}") } }
+    let wanted = members(file, manifest, "dependencies")?
+    for member in members(file, manifest, "optionalDependencies")? { put(mut wanted, member) }
+    let needs = [needed(member.key, member.value) for member in wanted]
+    let hash = std.crypto.Sha512.new()
+    hash.update(bytes)
+    let sum = hash.finish()
+    Tarball { file: file.clone(), name, version: text_in(manifest, "version"), integrity: "sha512-${std.enc.base64_str(sum, .Standard)}", tags, needs }
+}
+
+/// The tarballs in `directory`, which is absolute, each after those that it depends on. `needs` holds
+/// only these.
+// @mara implements REQ-NPM-PUBLISH
+pub fn read_tarballs(directory: str, version: str) -> Vec<Tarball> needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let entries = std.sys.Fs.list(directory) catch { std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind.") }
+    let files = [entry.name.clone() for entry in entries if entry.name.ends_with(".tgz")]
+    if files.is_empty() { fail failure("$directory has no *.tgz.") }
+    files.sort()
+    let all: Vec<Tarball> = []
+    for file in files {
+        let tarball = read_tarball(std.path.join(directory, file))?
+        if tarball.version != version { fail failure("${tarball.file} has the version ${tarball.version}, not $version.") }
+        for same in all { if same.name == tarball.name { fail failure("${same.file} and ${tarball.file} are both ${tarball.name}.") } }
+        all.push(tarball)
+    }
+    in_order(all)?
+}
+
+/// `all` with each tarball after those that it depends on.
+// @mara implements REQ-NPM-PUBLISH
+fn in_order(all: Vec<Tarball>) -> Vec<Tarball> fails { Failure } {
+    let out: Vec<Tarball> = []
+    for tarball in all { visit(all, tarball, [], mut out)? }
+    out
+}
+
+fn visit(all: Vec<Tarball>, tarball: Tarball, path: Vec<str>, mut out: Vec<Tarball>) fails { Failure } {
+    for done in out { if done.name == tarball.name { return } }
+    let names = path.clone()
+    names.push(tarball.name.clone())
+    for i in 0..path.len() {
+        if path[i] == tarball.name { fail failure("These packages depend on each other: ${std.text.join(names.slice(i, names.len()), " -> ")}") }
+    }
+    let own = tarball.clone()
+    own.needs = []
+    for name in tarball.needs {
+        for needed in all {
+            if needed.name != name { continue }
+            own.needs.push(name.clone())
+            visit(all, needed, names, mut out)?
+        }
+    }
+    out.push(own)
+}

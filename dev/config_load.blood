@@ -22,15 +22,45 @@ pub fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
         std.sys.IoError { path, kind } => fail Invalid { message: "cannot look for dev.toml: $path: $kind." }
         Invalid { message } => fail Invalid { message }
     }
-    let file = std.path.join(root, "dev.toml")
+    let text = read_file(root)?
+    parse(root, text) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+}
+
+fn file_in(root: str) -> str { std.path.join(root, "dev.toml") }
+
+/// The text of `dev.toml` in the directory `root`.
+fn read_file(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let file = file_in(root)
     // Reading a pipe would wait forever.
     let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch {
         std.sys.IoError { kind, .. } => fail Invalid { message: "$file: cannot read the file: $kind." }
     }
     if stat.kind != .File { fail Invalid { message: "$file: cannot read the file: it is not a regular file." } }
-    let text = std.sys.Fs.read_text(file) catch {
+    std.sys.Fs.read_text(file) catch {
         std.sys.IoError { kind, .. } => fail Invalid { message: "$file: cannot read the file: $kind." }
         std.Malformed { .. } => fail Invalid { message: "$file: the file is not valid UTF-8. Save it as UTF-8." }
     }
-    parse(root, text) catch { Invalid { message } => fail Invalid { message: "$file: $message" } }
+}
+
+/// The directory of the nearest `dev.toml` from `start` upward, or `None` if there is none.
+pub fn root_of(start: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let root = find_root(start) catch {
+        Invalid { .. } => return .None
+        std.sys.IoError { path, kind } => fail Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    .Some(root)
+}
+
+/// The keys and values of `[extension.NAME]` in the nearest `dev.toml`, for the program `dev-NAME`.
+/// They are empty without that table or without a file.
+///
+/// The program can be older than the `dev` for which the file was written, so only the format and this
+/// table count. The caller names the file in its own messages, with `label`.
+// @mara implements REQ-EXTENSION-SETTINGS
+pub fn extension_settings(start: str, name: str) -> Extension needs { std.sys.Fs } fails { Invalid } {
+    let .Some(root) = root_of(start)? else { return Extension { label: "", entries: [] } }
+    let text = read_file(root)?
+    let label = "${file_in(root)}: extension.$name"
+    let entries = table_of(text, name) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+    Extension { label, entries }
 }

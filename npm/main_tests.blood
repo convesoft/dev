@@ -1,0 +1,10 @@
+namespace npm
+
+test "options stand anywhere before --" {
+    let wanted = Request.Publish { version: "1.2.3", directory: "-out", dry_run: true }
+    assert parse(["--dry-run", "publish", "1.2.3", "--", "-out"])? == wanted
+    assert parse(["publish", "--help", "wrong"])? == .Help
+    assert parse(["--version"])? == .Version
+    assert (try parse(["publish", "1.2.3", "a", "-n"])) == .Err(usage("Not an option: -n"))
+    for version in ["1.2", "v1.2.3", "1.2.3+build", "01.2.3", "1.2.3-", "99999999999999999999.0.0"] { assert (try parse(["publish", version.clone(), "a"])) == .Err(usage("Not a version: $version")) }
+}

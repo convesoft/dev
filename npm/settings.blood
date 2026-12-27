@@ -1,0 +1,19 @@
+/// Reads `[extension.npm]` in `dev.toml`.
+namespace npm
+
+/// The client that the repository around the directory `start` names.
+// @mara implements REQ-NPM-CLIENT
+pub fn client_of(start: str) -> Client needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let settings = dev.config.extension_settings(start, "npm")?
+    let client: Client = .Npm
+    for entry in settings.entries {
+        if entry.key != "client" { fail dev.config.Invalid { message: "${settings.label} has the unknown key \"${entry.key}\". This version of dev-npm knows: client." } }
+        client = match entry.value {
+            .Str { v: "npm" } => .Npm,
+            .Str { v: "pnpm" } => .Pnpm,
+            .Str { v } => fail dev.config.Invalid { message: "${settings.label}.client is \"$v\", but must be \"npm\" or \"pnpm\"." },
+            _ => fail dev.config.Invalid { message: "${settings.label}.client must be \"npm\" or \"pnpm\"." },
+        }
+    }
+    client
+}

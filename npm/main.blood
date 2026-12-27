@@ -1,0 +1,128 @@
+/// The command line of `dev-npm`, which publishes finished npm tarballs.
+namespace npm
+
+const HELP: str = """
+    Usage:
+      dev-npm publish VERSION DIRECTORY [--dry-run]
+      dev-npm check NAME...
+
+    publish  Publishes every *.tgz in DIRECTORY to registry.npmjs.org. Each must have VERSION. A package
+             goes up after npm shows those of the others that it depends on. It is safe to repeat: it
+             skips a package that npm already has, and stops if npm has it with other content.
+             With --dry-run, it only shows what it would publish.
+    check    Fails and names the packages that npm does not have.
+
+    Options:
+      --help     Shows this text
+      --version  Shows the version
+
+    dev.toml can name the client that asks and uploads. The default is npm:
+      [extension.npm]
+      client = "pnpm"
+    """
+
+/// What the caller asks for.
+@derive(std.Eq, std.Show)
+pub enum Request { Help, Version, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> } }
+
+/// The call is wrong. `message` says why.
+@derive(std.Eq, std.Show)
+pub struct Usage { pub message: str }
+
+fn usage(message: str) -> Usage { Usage { message: message.clone() } }
+
+/// Reads the words after `dev-npm`. Options can stand anywhere before `--`.
+pub fn parse(words: Vec<str>) -> Request fails { Usage } {
+    let help = false
+    let version = false
+    let dry_run = false
+    let rest: Vec<str> = []
+    let options = true
+    for word in words {
+        if !options || !word.starts_with("-") || word == "-" {
+            rest.push(word.clone())
+            continue
+        }
+        match word {
+            "--" => options = false,
+            "--help" => help = true,
+            "--version" => version = true,
+            "--dry-run" => dry_run = true,
+            _ => fail usage("Not an option: $word"),
+        }
+    }
+    if help { return .Help }
+    if version { return .Version }
+    if rest.is_empty() { fail usage("A command is missing.") }
+    let given = rest.slice(1, rest.len())
+    match rest[0] {
+        "publish" => {
+            if given.len() != 2 { fail usage("publish needs VERSION and DIRECTORY.") }
+            if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+            .Publish { version: given[0].clone(), directory: given[1].clone(), dry_run }
+        }
+        "check" => {
+            if dry_run { fail usage("check has no --dry-run.") }
+            if given.is_empty() { fail usage("check needs the name of a package.") }
+            for name in given { if !is_name(name) { fail usage("Not the name of a package: $name") } }
+            .Check { names: given }
+        }
+        _ => fail usage("Not a command: ${rest[0]}"),
+    }
+}
+
+fn is_version(text: str) -> bool {
+    let found = dev.version.read(text) catch { dev.version.TooHigh {} => return false }
+    if found is .Some(version) { !version.has_build() } else { false }
+}
+
+/// Does what `request` asks for with the client that `dev.toml` names.
+fn answer(request: Request) needs { std.sys.Clock, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+    let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
+    match request {
+        .Help => print(HELP.trim())?,
+        .Version => print("dev-npm ${dev.help.VERSION}")?,
+        .Publish { version, directory, dry_run } => publish(client_of(cwd)?, version, std.path.normalize(std.path.join(cwd, directory)), dry_run)?,
+        .Check { names } => check(client_of(cwd)?, names)?,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys, dev.process.Libc } {
+        let request = try {
+            let words: Vec<str> = []
+            for word in std.os.args_bytes() { words.push(word.to_str() catch { std.Malformed { .. } => fail usage("Argument ${words.len() + 1} is not valid UTF-8.") }) }
+            parse(words)?
+        } catch {
+            Usage { message } => {
+                std.sys.Stdio.eprintln("dev-npm: $message\nRun `dev-npm --help` to see how to use it.")
+                return 2
+            }
+        }
+        let signals = dev.process.watch() catch {
+            dev.process.NoProcfs {} => {
+                std.sys.Stdio.eprintln("dev-npm: Cannot read /proc, which dev-npm needs to stop what a program leaves running.")
+                return 1
+            }
+        }
+        provide { Machine.Live(signals) } {
+            try {
+                answer(request)?
+                0
+            } catch {
+                Failure { message } => {
+                    std.sys.Stdio.eprintln("dev-npm: $message")
+                    1
+                }
+                dev.config.Invalid { message } => {
+                    std.sys.Stdio.eprintln("dev-npm: $message")
+                    2
+                }
+                Stopped { ended } => {
+                    if ended.interrupted { dev.process.interrupt(signals) }
+                    ended.status
+                }
+            }
+        }
+    }
+}

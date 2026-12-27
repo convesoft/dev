@@ -1,27 +1,33 @@
 # npm
 
-`npm install -g @convesoft/dev` installs `dev`. Four packages share each version:
+`npm install -g @convesoft/dev` installs `dev`. Six packages share each version:
 
 | Package | Content |
 | --- | --- |
 | `@convesoft/dev-linux-x64` | The static program for x86-64 |
 | `@convesoft/dev-linux-arm64` | The static program for ARM64 |
 | `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it |
-| `@convesoft/dev-npm` | `npm/dev-npm.mjs`, which publishes the tarballs of any repository |
+| `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
+| `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
+| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which publishes the tarballs of any repository |
 
-With `@convesoft/dev`, npm installs only the platform package that fits the machine.
+With `@convesoft/dev` or `@convesoft/dev-npm`, npm installs only the platform package that fits the machine.
 
 ```sh
 scripts/build.sh dist/x86_64                             # on x86-64, and dist/arm64 on ARM64
-scripts/pack-npm.sh dist                                 # packs all four as dist/npm/*.tgz
+scripts/pack-npm.sh dist                                 # packs all six as dist/npm/*.tgz
 scripts/pack-release.sh dist                             # the same, and dist/release for GitHub
-node npm/dev-npm.mjs publish 0.3.0 dist/npm --dry-run    # shows what it would publish
-node npm/dev-npm.mjs publish 0.3.0 dist/npm              # publishes it
+dist/x86_64/dev-npm publish 0.3.0 dist/npm --dry-run     # shows what it would publish
+dist/x86_64/dev-npm publish 0.3.0 dist/npm               # publishes it
 ```
 
-As the `publish` command of `[release]`, this is `node npm/dev-npm.mjs publish {version} dist/npm`. It runs from the checkout, because this repository cannot install its own unpublished version. Another repository runs the package `@convesoft/dev-npm` in a fixed version, as [npm/dev-npm.md](../npm/dev-npm.md) shows.
+As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. The workflows run it with the version of `@convesoft/dev-npm` that `.github/tools` pins, because this repository cannot install its own unpublished version. [npm/dev-npm.md](../npm/dev-npm.md) shows the same for another repository.
 
-The program drops the settings of npm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. The program asks the registry with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
+The source of `dev-npm` is the Blood package in `npm/`. It uses the package `dev` to run programs and to find `dev.toml`. Nothing in `dev` uses it.
+
+The program drops the settings of npm and pnpm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. Settings in files stay, because they can hold the login. So each call names the registry, also that of the scope, and every other setting that could change the answer. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
+
+Tried on 2026-12-27 against a registry on the same machine: pnpm 12.30 publishes a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
 npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
@@ -36,11 +42,11 @@ npm accepts a Trusted Publisher only for a package that exists. So the first ver
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NPM-PACKAGES |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, the main package, which depends optionally on exactly this version of both, and `@convesoft/dev-npm`, which depends on nothing. Each package has both licences, and each program has its third-party notices. The version is the one that the program for this machine prints. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of the program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
+For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, and a main package, which depends optionally on exactly this version of both. Each package has both licences, and each program has its third-party notices. The version is the one that both programs for this machine print. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of each program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
 
 ---
 
@@ -81,7 +87,7 @@ Without the package for its platform in exactly its own version, or on a platfor
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NPM-PUBLISH |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
@@ -89,7 +95,41 @@ Without the package for its platform in exactly its own version, or on a platfor
 
 It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another access, registry or dist-tag than the program uses, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
 
+A tarball must have exactly one `package.json` that npm could read, as `package/package.json`. After a signal, the program starts nothing more, and ends when the client that it runs has ended.
+
 A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
+
+---
+
+<a id="01MAW6EWG8TE6BW1KAFWQE71J3"></a>
+
+### Ask the registry without being misled
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-ASK |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+`dev-npm` asks `registry.npmjs.org` through `npm view` or `pnpm view`. No file with settings and no variable changes the registry that it asks, and no cached answer hides a new version. Only the answer that the registry does not have a package counts as a missing one. A package that was unpublished, a refusal, an answer that is not readable and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
+
+---
+
+<a id="01MAW6EWG88VDQYRBEVFAAMTP1"></a>
+
+### Choose the client in dev.toml
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-CLIENT |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+`dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its only key is `client`, which is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other key or value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
+
+With `"pnpm"`, every question and every upload goes through pnpm, with the same promises. An older pnpm than version 12 is an error, because it passes the registry of a scope on in a form that npm ignores.
 
 ## Decisions
 
@@ -125,14 +165,23 @@ Rejected:
 | ID | ADR-NPM-EXTENSION |
 | Status | Accepted |
 | Justifies | [REQ-NPM-PUBLISH](#01MAVHNQMXXF03PGXEXX2WJVQM) |
+| Justifies | [REQ-NPM-ASK](#01MAW6EWG8TE6BW1KAFWQE71J3) |
+| Justifies | [REQ-NPM-CLIENT](#01MAW6EWG88VDQYRBEVFAAMTP1) |
 
-The npm package `@convesoft/dev-npm` holds a program that publishes finished tarballs. A repository names it in `publish` of `[release]`, so `dev` itself knows nothing about npm. It needs no protocol, because `publish` is a plain command. The order of the packages comes from the dependencies between the tarballs, so there is nothing to configure.
+The npm package `@convesoft/dev-npm` installs a program that publishes finished tarballs. A repository names it in `publish` of `[release]`, so `dev` itself knows nothing about npm. It needs no protocol, because `publish` is a plain command. The order of the packages comes from the dependencies between the tarballs, so there is nothing to configure.
 
-The program shares the version of `dev`, because a repository has one version until release groups exist. It has no dependencies of its own, because it runs where the right to publish is.
+The program shares the version of `dev`, because a repository has one version until release groups exist. It is a static program in Blood, like `dev`, and shares its code to run programs and find `dev.toml`. So it needs no Node of its own, and nothing but its own two platform packages is installed where the right to publish is.
+
+It leaves to other programs what they do already: npm or pnpm asks the registry and uploads, and `tar` reads the tarballs.
 
 Building and packing stay with each repository. `publish` does not build either: a release that is run again must send the same bytes, and the files come from several machines.
 
-Rejected: the same script copied into each repository, and npm support inside `dev`.
+Rejected:
+
+- The same script copied into each repository.
+- npm support inside `dev`.
+- A script for Node, as up to version 0.4.0: it needed Node also with pnpm, which no longer does.
+- curl for the questions: it knows no proxy and certificate from the settings of npm. Options of `npm view` outrank the files with settings, so curl is not needed to get the right answer.
 
 ## Risks
 

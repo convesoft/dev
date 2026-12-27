@@ -1,0 +1,165 @@
+namespace npm
+
+/// A package in the registry of a test. It shows up only after `hidden` more questions.
+struct Package { name: str, version: str, integrity: str, tag: str, hidden: u64 }
+
+/// The registry behind the fake client, and what the program did.
+struct World { packages: Vec<Package>, hidden: u64, broken: str, failures: u64, pauses: Vec<u64>, uploads: Vec<str> }
+
+/// What a test can see and change.
+service Registry {
+    fn put(name: str, version: str, integrity: str, tag: str);
+    /// Each package that is uploaded from now on stays hidden for `questions`.
+    fn hide(questions: u64);
+    /// The next `times` questions about `name` get the answer 503.
+    fn break_for(name: str, times: u64);
+    fn pauses() -> Vec<u64>;
+    fn uploads() -> Vec<str>;
+}
+
+fn said(text: str) -> Answer { Answer { status: 0, out: std.bytes.of_str(text), err: "" } }
+
+/// Answers a call of `npm view`.
+fn view(mut world: World, spec: str) -> Answer {
+    let at = spec.find_from("@", 1) ?? spec.len()
+    let name = spec[0..at].clone()
+    if world.broken == name && world.failures > 0 {
+        world.failures -= 1
+        return error_of("E503", "503 Service Unavailable")
+    }
+    let versions: Vec<str> = []
+    let tags: Vec<str> = []
+    for i in 0..world.packages.len() {
+        let package = world.packages[i].clone()
+        if package.name != name { continue }
+        if package.hidden > 0 {
+            world.packages[i].hidden -= 1
+            continue
+        }
+        if spec == "$name@${package.version}" { return said("\"${package.integrity}\"") }
+        versions.push("\"${package.version}\"")
+        tags.push("\"${package.tag}\": \"${package.version}\"")
+    }
+    if versions.is_empty() { return error_of("E404", "Not Found") }
+    if at < spec.len() { return error_of("E404", "No match found for version") }
+    said("{\"versions\": [${std.text.join(versions, ", ")}], \"dist-tags\": {${std.text.join(tags, ", ")}}}")
+}
+
+fn upload_in(mut world: World, words: Vec<str>, integrity: str, name: str, version: str) {
+    world.uploads.push(name.clone())
+    world.packages.push(Package { name: name.clone(), version: version.clone(), integrity: integrity.clone(), tag: words[4][6..words[4].len()].clone(), hidden: world.hidden })
+}
+
+/// A machine whose clock moves only in a pause. In it, a tarball is the text of its `package.json`.
+layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestControl } {
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World { packages: [], hidden: 0, broken: "", failures: 0, pauses: [], uploads: [] })
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } {
+        if words[0] == "tar" {
+            if words[1] == "-tzf" { return said("package/package.json\n") }
+            return Answer { status: 0, out: std.sys.Fs.read(words[2]) ?? [], err: "" }
+        }
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> Answer => view(mut world, words[2]) }
+    }
+    fn show(words: Vec<str>) -> u8 fails { Failure, Stopped } {
+        let tarball = provide { Machine.Tar } { read_tarball(words[2])? }
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> () => upload_in(mut world, words, tarball.integrity, tarball.name, tarball.version) }
+        0
+    }
+    fn pause(ns: u64) fails { Stopped } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: ns.to_i64() })
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.pauses.push(ns / SECOND) }
+    }
+    fn put(name: str, version: str, integrity: str, tag: str) {
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.packages.push(Package { name: name.clone(), version: version.clone(), integrity: integrity.clone(), tag: tag.clone(), hidden: 0 }) }
+    }
+    fn hide(questions: u64) { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.hidden = questions } }
+    fn break_for(name: str, times: u64) {
+        std.sync.Shared.with_mutex(state) { (mut world: World) -> () =>
+            world.broken = name.clone()
+            world.failures = times
+        }
+    }
+    fn pauses() -> Vec<u64> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<u64> => world.pauses.clone() } }
+    fn uploads() -> Vec<str> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<str> => world.uploads.clone() } }
+}
+
+/// Only reads tarballs.
+layer Machine.Tar: Machine needs { std.sys.Fs } {
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } {
+        if words[1] == "-tzf" { said("package/package.json\n") } else { Answer { status: 0, out: std.sys.Fs.read(words[2]) ?? [], err: "" } }
+    }
+    fn show(_words: Vec<str>) -> u8 fails { Failure, Stopped } { 1 }
+    fn pause(_ns: u64) fails { Stopped } {}
+}
+
+/// Two packages, of which `main` needs `part`.
+fn write_set() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/set")?
+    std.sys.write_text("/set/a.tgz", "{\"name\": \"main\", \"version\": \"1.2.3\", \"optionalDependencies\": {\"part\": \"1.2.3\"}}")?
+    std.sys.write_text("/set/b.tgz", "{\"name\": \"part\", \"version\": \"1.2.3\"}")?
+}
+
+fn outcome() -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } {
+    try {
+        publish(.Npm, "1.2.3", "/set", false)?
+        "done"
+    } catch {
+        Failure { message } => message,
+        Stopped { .. } => "stopped",
+    }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+test "the next package goes up after the registry shows what it needs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        Registry.hide(3)
+        assert outcome() == "done"
+        assert Registry.uploads() == ["part", "main"]
+        assert Registry.pauses() == [5, 5, 5, 5, 5, 5]
+        assert std.sys.Stdio.Capture.stdout_text()? == "published part@1.2.3 as latest\npublished main@1.2.3 as latest\n"
+        // Again, with nothing left to do.
+        assert outcome() == "done"
+        assert Registry.uploads() == ["part", "main"]
+    }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+test "the wait for a package ends after 30 minutes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        Registry.hide(1000)
+        assert outcome() == "npm does not show part@1.2.3 yet. Run this again later."
+        assert Registry.uploads() == ["part"]
+        let total: u64 = 0
+        for pause in Registry.pauses() { total += pause }
+        assert total == 1800
+    }
+}
+
+// @mara verifies REQ-NPM-ASK
+test "an error that passes is asked again, and one that stays ends it before an upload" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        for name in ["part", "main"] {
+            Registry.break_for(name, 4)
+            assert outcome() == "Cannot read $name on npm: it answered with 503."
+            assert Registry.uploads().is_empty()
+        }
+        assert Registry.pauses() == [1, 2, 4, 1, 2, 4]
+        Registry.break_for("main", 3)
+        assert outcome() == "done"
+        assert Registry.pauses() == [1, 2, 4, 1, 2, 4, 1, 2, 4]
+    }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+test "other content that appears during the wait is an error" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        write_set()?
+        Registry.put("part", "1.2.2", "sha512-old", "latest")
+        Registry.put("main", "1.2.3", "sha512-other", "latest")
+        assert outcome().starts_with("npm already has main@1.2.3 with other content.")
+        assert Registry.uploads().is_empty()
+    }
+}

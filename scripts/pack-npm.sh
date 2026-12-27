@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Packs the four npm packages into DIRECTORY/npm. DIRECTORY/x86_64 and DIRECTORY/arm64 each hold
-# what scripts/build.sh writes, with its file VERSION. The version is what the program for this
-# machine prints. A VERSION that differs from it is an error.
+# Packs the six npm packages into DIRECTORY/npm. DIRECTORY/x86_64 and DIRECTORY/arm64 each hold
+# what scripts/build.sh writes, with its file VERSION. The version is what the programs for this
+# machine print. A VERSION that differs from it is an error.
 # Usage: scripts/pack-npm.sh DIRECTORY [VERSION]
 set -euo pipefail
 directory="$(realpath -- "$1")"
@@ -10,21 +10,25 @@ CDPATH='' cd -- "$(dirname -- "$0")/.."
 
 new="$(mktemp -d "$directory/.npm.XXXXXXXX")"
 trap 'rm -rf "$new"' EXIT
-mkdir "$new/main" "$new/x64" "$new/arm64" "$new/tool" "$new/npm"
+mkdir "$new/dev" "$new/dev-npm" "$new/npm"
 
 # An artifact of a workflow does not keep modes, so each file gets its mode here.
-install -m 644 README.md "$new/main"
-install -m 644 npm/dev-npm.md "$new/tool/README.md"
-install -m 755 "$directory/x86_64/dev" "$new/x64.dev"
-install -m 755 "$directory/arm64/dev" "$new/arm64.dev"
-install -m 644 "$directory/x86_64/THIRD-PARTY-NOTICES.txt" "$new/x64"
-install -m 644 "$directory/arm64/THIRD-PARTY-NOTICES.txt" "$new/arm64"
+install -m 644 README.md "$new/dev"
+install -m 644 npm/dev-npm.md "$new/dev-npm/README.md"
+for command in dev dev-npm; do
+	mkdir "$new/$command-linux-x64" "$new/$command-linux-arm64"
+	install -m 755 "$directory/x86_64/$command" "$new/$command-linux-x64.program"
+	install -m 755 "$directory/arm64/$command" "$new/$command-linux-arm64.program"
+	install -m 644 "$directory/x86_64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-x64"
+	install -m 644 "$directory/arm64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-arm64"
+done
 
 case "$(uname -m)" in
-	x86_64) printed="$("$new/x64.dev" --version)" ;;
-	aarch64) printed="$("$new/arm64.dev" --version)" ;;
-	*) echo "This machine runs neither program, so their version is unknown." >&2; exit 1 ;;
+	x86_64) own=x64 ;;
+	aarch64) own=arm64 ;;
+	*) echo "This machine runs none of the programs, so their version is unknown." >&2; exit 1 ;;
 esac
+printed="$("$new/dev-linux-$own.program" --version)"
 version="${printed#dev }"
 if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
 	echo "Not a version: $printed" >&2
@@ -34,30 +38,46 @@ if [ "${wanted:-$version}" != "$version" ]; then
 	echo "The program has the version $version, not $wanted." >&2
 	exit 1
 fi
+printed="$("$new/dev-npm-linux-$own.program" --version)"
+if [ "$printed" != "dev-npm $version" ]; then
+	echo "The program dev-npm has the version ${printed#dev-npm }, but dev has $version." >&2
+	exit 1
+fi
 
-# program CPU FOLDER MACHINE puts the program into its package. MACHINE is the processor in the header
-# of a 64-bit ELF file, as two bytes. This machine cannot run both programs. So VERSION holds what
-# each printed where it was built, and the checksum of the program that printed it.
-program() {
-	local header
-	header="$(od -An -v -tx1 -N20 "$new/$1.dev" | tr -d ' \n')"
-	if [ "${header:0:12} ${header:36}" != "7f454c460201 $3" ]; then
-		echo "$directory/$2/dev is not a program for $1." >&2
+# programs CPU FOLDER MACHINE puts both programs into their packages. MACHINE is the processor in the
+# header of a 64-bit ELF file, as two bytes. This machine cannot run those for another one. So VERSION
+# holds what each printed where it was built, and the checksum of the program that printed it.
+programs() {
+	local command header package expected=""
+	for command in dev dev-npm; do
+		header="$(od -An -v -tx1 -N20 "$new/$command-linux-$1.program" | tr -d ' \n')"
+		if [ "${header:0:12} ${header:36}" != "7f454c460201 $3" ]; then
+			echo "$directory/$2/$command is not a program for $1." >&2
+			exit 1
+		fi
+		expected+="$command $version"$'\n'"$(sha256sum <"$new/$command-linux-$1.program")"$'\n'
+	done
+	if [ "$(<"$directory/$2/VERSION")"$'\n' != "$expected" ]; then
+		echo "$directory/$2/VERSION does not say that the programs beside it have the version $version. Build them again with scripts/build.sh." >&2
 		exit 1
 	fi
-	if [ "$(<"$directory/$2/VERSION")" != "$printed"$'\n'"$(sha256sum <"$new/$1.dev")" ]; then
-		echo "$directory/$2/VERSION does not say that the program beside it has the version $version. Build it again with scripts/build.sh." >&2
-		exit 1
-	fi
-	# The launcher finds a program only below its own version.
-	mkdir "$new/$1/$version"
-	mv "$new/$1.dev" "$new/$1/$version/dev"
+	for command in dev dev-npm; do
+		package="$new/$command-linux-$1"
+		# The launcher finds a program only below its own version.
+		mkdir "$package/$version"
+		mv "$package.program" "$package/$version/$command"
+	done
 }
-program x64 x86_64 3e00
-program arm64 arm64 b700
-sed "s/@VERSION@/$version/g" npm/dev.sh >"$new/main/dev.sh"
-sed "s/@VERSION@/$version/g" npm/dev-npm.mjs >"$new/tool/dev-npm.mjs"
-chmod 755 "$new/main/dev.sh" "$new/tool/dev-npm.mjs"
+programs x64 x86_64 3e00
+programs arm64 arm64 b700
+
+# launcher COMMAND OTHERWISE writes the launcher of COMMAND. OTHERWISE ends its advice for a missing program.
+launcher() {
+	sed "s/@VERSION@/$version/g; s/@COMMAND@/$1/g; s|@OTHERWISE@|$2|" npm/dev.sh >"$new/$1/$1.sh"
+	chmod 755 "$new/$1/$1.sh"
+}
+launcher dev ", or download dev from https://github.com/convesoft/dev/releases"
+launcher dev-npm ""
 
 # manifest FOLDER NAME DESCRIPTION FIELDS
 manifest() {
@@ -74,20 +94,25 @@ manifest() {
 	END
 	chmod 644 "$new/$1/package.json"
 }
-for cpu in x64 arm64; do
-	manifest "$cpu" "@convesoft/dev-linux-$cpu" "The program of @convesoft/dev for Linux on $cpu. Install @convesoft/dev instead." \
-		"\"os\": [\"linux\"], \"cpu\": [\"$cpu\"]"
-done
-# Windows has no /bin/sh for the launcher, so npm refuses there. Elsewhere the launcher explains.
-manifest main @convesoft/dev "One command to set up, build, test, check and release any repository" \
-	"\"bin\": { \"dev\": \"dev.sh\" }, \"os\": [\"!win32\"],
-  \"optionalDependencies\": { \"@convesoft/dev-linux-x64\": \"$version\", \"@convesoft/dev-linux-arm64\": \"$version\" }"
-# On Windows, Node cannot start npm like the program does.
-manifest tool @convesoft/dev-npm "Publishes finished npm tarballs in the order of their dependencies" \
-	"\"bin\": { \"dev-npm\": \"dev-npm.mjs\" }, \"os\": [\"!win32\"], \"engines\": { \"node\": \">=20\" }"
+# packages COMMAND DESCRIPTION writes the manifests of the three packages of COMMAND.
+packages() {
+	local cpu
+	for cpu in x64 arm64; do
+		manifest "$1-linux-$cpu" "@convesoft/$1-linux-$cpu" "The program of @convesoft/$1 for Linux on $cpu. Install @convesoft/$1 instead." \
+			"\"os\": [\"linux\"], \"cpu\": [\"$cpu\"]"
+	done
+	# Windows has no /bin/sh for the launcher, so npm refuses there. Elsewhere the launcher explains.
+	manifest "$1" "@convesoft/$1" "$2" \
+		"\"bin\": { \"$1\": \"$1.sh\" }, \"os\": [\"!win32\"],
+  \"optionalDependencies\": { \"@convesoft/$1-linux-x64\": \"$version\", \"@convesoft/$1-linux-arm64\": \"$version\" }"
+}
+packages dev "One command to set up, build, test, check and release any repository"
+packages dev-npm "Publishes finished npm tarballs in the order of their dependencies"
 
-scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "$new/x64" "$new/arm64" "$new/main" "$new/tool"
-for name in dev-linux-x64 dev-linux-arm64 dev dev-npm; do
+names=(dev-linux-x64 dev-linux-arm64 dev dev-npm-linux-x64 dev-npm-linux-arm64 dev-npm)
+
+scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "${names[@]/#/$new/}"
+for name in "${names[@]}"; do
 	if ! [ -s "$new/npm/convesoft-$name-$version.tgz" ]; then
 		echo "npm did not write convesoft-$name-$version.tgz." >&2
 		exit 1

@@ -20,7 +20,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins.
 
-`dev build` builds the static program of a release in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests it, as CI does.
+`dev build` builds the static programs of a release, `dev` and `dev-npm`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests both, as CI does.
 
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
 
@@ -49,7 +49,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 ## The first release on npm
 
-npm accepts a Trusted Publisher only for a package that exists. The four packages of this repository have theirs. Any further package needs a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
+npm accepts a Trusted Publisher only for a package that exists. `@convesoft/dev`, its two platform packages and `@convesoft/dev-npm` have theirs. `@convesoft/dev-npm-linux-x64` and `@convesoft/dev-npm-linux-arm64` do not exist yet, so no release can be published before they do. Such a package needs a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
 
 ## Delegation
 
@@ -65,6 +65,6 @@ Defaults for the children that this project's threads start, under the names `or
 
 ## Repo invariants & sharp edges
 
-- Keep knowledge of specific languages, build tools and package managers out of `dev`. A repository's `dev.toml` holds it.
+- Keep knowledge of specific languages, build tools and package managers out of `dev`. A repository's `dev.toml` holds it. What is about npm belongs to the package `npm/`, which is the program `dev-npm`. It uses the code of `dev`, never the other way round.
 - Blood is pre-alpha and breaks compatibility between releases. Pin the compiler version and upgrade it as a change of its own.
 - `dev/tests/run.py` runs unittest and writes the report in the form of pytest, because Mara has no reader for unittest. A Blood file with tests must end in `_tests.blood`, or `scripts/check-results.py` does not pass it to Mara.

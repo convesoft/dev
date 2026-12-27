@@ -1,0 +1,77 @@
+namespace npm
+
+fn entry(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+// @mara verifies REQ-NPM-PUBLISH
+test "only settings to reach the registry stay in the environment" {
+    for kept in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_HTTPS_PROXY=a", "npm_config_noproxy=a", "npm_config_userconfig=a", "pnpm_config_npmrc_auth_file=a", "PNPM_CONFIG_CAFILE=a", "PATH=a", "HTTPS_PROXY=a", "npm_configuration=a", "EMPTY="] { assert stays(entry(kept)) }
+    for dropped in ["npm_config_dry_run=true", "NPM_CONFIG_TAG=a", "npm_config_prefer-offline=true", "npm_config_registry=a", "npm_config_@me:registry=a", "PNPM_CONFIG_DRY_RUN=true", "pnpm_config_registry=a", "TAR_OPTIONS=-v", "GZIP=-9"] { assert !stays(entry(dropped)) }
+    // The rest of a name that is not UTF-8 is no setting that stays.
+    let odd = entry("npm_config_a")
+    odd.push_byte(0xff)
+    odd.push_str("=b")
+    assert !stays(odd)
+}
+
+// @mara verifies REQ-NPM-ASK
+// @mara verifies REQ-NPM-CLIENT
+test "each question names the registry, that of the scope, and what a file with settings could change" {
+    let general = "https://registry.npmjs.org/"
+    let npm = view_call(.Npm, "@me/tool", .Some("1.2.3"), ["dist.integrity"])
+    assert npm.slice(0, 5) == ["npm", "view", "@me/tool@1.2.3", "dist.integrity", "--json"]
+    for option in ["--registry=$general", "--@me:registry=$general", "--scope=", "--prefer-online=true", "--prefer-offline=false", "--offline=false", "--tag=latest", "--workspaces=false"] { assert npm.contains(option) }
+    let pnpm = view_call(.Pnpm, "@me/tool", .None, ["versions", "dist-tags"])
+    assert pnpm.slice(0, 6) == ["pnpm", "view", "@me/tool", "versions", "dist-tags", "--json"]
+    for option in ["--registry=$general", "--config.@me:registry=$general", "--config.offline=false", "--config.prefer-offline=false"] { assert pnpm.contains(option) }
+    assert !std.text.join(view_call(.Npm, "tool", .None, []), " ").contains(":registry=")
+}
+
+// @mara verifies REQ-NPM-CLIENT
+test "pnpm publishes with the same options" {
+    let general = "https://registry.npmjs.org/"
+    let same: Vec<str> = ["pnpm", "publish", "/a.tgz", "--access=public", "--tag=old", "--ignore-scripts", "--no-git-checks", "--registry=$general", "--config.@me:registry=$general"]
+    assert publish_call(.Pnpm, "/a.tgz", "@me/tool", "old", false) == same
+    let dry = publish_call(.Pnpm, "/a.tgz", "@me/tool", "old", true)
+    assert dry.contains("--dry-run") && dry.len() == same.len() + 1
+}
+
+fn failed(out: str) -> Answer { Answer { status: 1, out: std.bytes.of_str(out), err: "said" } }
+
+fn error_of(code: str, text: str) -> Answer { failed("{\"error\": {\"code\": \"$code\", \"summary\": \"$text\"}}") }
+
+fn pnpm_error(code: str, text: str) -> Answer { failed("{\"error\": {\"code\": \"$code\", \"message\": \"$text\"}}") }
+
+fn why(answer: Answer) -> NoAnswer {
+    let found = try read_answer(answer)
+    match found {
+        .Ok(value) => NoAnswer { why: "found $value", can_pass: false },
+        .Err(problem) => problem.clone(),
+    }
+}
+
+// The texts are those of npm 9.9, 10.9 and 11.21, and of pnpm 12.30.
+// @mara verifies REQ-NPM-ASK
+test "only a missing package is missing" {
+    assert read_answer(error_of("E404", "Not Found - GET https://registry.npmjs.org/tool - Not found"))? == .NoPackage
+    assert read_answer(pnpm_error("ERR_PNPM_FETCH_404", "GET https://registry.npmjs.org/tool: Not Found - 404"))? == .NoPackage
+    assert read_answer(error_of("E404", "No match found for version 1.2.3"))? == .NoVersion
+    assert read_answer(pnpm_error("ERR_PNPM_PACKAGE_NOT_FOUND", "No matching version found for tool@1.2.3"))? == .NoVersion
+    assert why(error_of("E404", "Unpublished on 2020")) == NoAnswer { why: ": Unpublished on 2020.", can_pass: false }
+    assert !why(pnpm_error("ERR_PNPM_PACKAGE_NOT_FOUND", "No versions available for tool because it was unpublished")).can_pass
+    assert why(error_of("E403", "no")) == NoAnswer { why: ": it answered with 403.", can_pass: false }
+    for code in ["E408", "E429", "E500", "E503", "ERR_PNPM_FETCH_503"] { assert why(error_of(code, "no")).can_pass }
+    assert why(error_of("ECONNREFUSED", "connect")) == NoAnswer { why: ": connect", can_pass: true }
+    // A client that breaks says so on its other output.
+    assert why(failed("")) == NoAnswer { why: ": said", can_pass: true }
+    assert why(failed("[1]")) == NoAnswer { why: ": said", can_pass: true }
+}
+
+// @mara verifies REQ-NPM-ASK
+test "an answer has to be JSON" {
+    let read = Answer { status: 0, out: std.bytes.of_str("\"sha512-a\"\n"), err: "npm warn" }
+    assert read_answer(read)? == .Value { value: .Str { value: "sha512-a" } }
+    read.out = []
+    assert read_answer(read)? == .Nothing
+    read.out = std.bytes.of_str("<html>")
+    assert why(read) == NoAnswer { why: ": its answer is not JSON.", can_pass: false }
+}
