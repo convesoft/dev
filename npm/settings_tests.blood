@@ -107,6 +107,17 @@ test "dev.toml says how a package is made" {
     }
 }
 
+// @mara verifies REQ-NPM-SETTINGS
+test "a package can come from the folder of dev.toml itself" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        for path in [".", "./"] {
+            assert package_in("from = \"$path\"")? == "a"
+            assert settings_of("/repo/a")?.declared[0].from == .Some(".")
+        }
+    }
+}
+
 fn package_in(keys: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { packages_in("package = [{ name = \"a\", $keys }]")? }
 
 // @mara verifies REQ-NPM-SETTINGS
@@ -115,7 +126,8 @@ test "a wrong setting for pack is an error that names it" {
         std.sys.Fs.make_dir_all("/repo/a")?
         let at = "/repo/dev.toml: extension.npm.package"
         for path in ["", ".", "/etc", "..", "docs/../..", "a\\nb"] {
-            for key in ["files = [\"$path\"]", "from = \"$path\"", "program = \"$path\"", "platform_files = [\"$path\"]"] { assert package_in(key)?.contains("must name something inside the folder of dev.toml") }
+            for key in ["files = [\"$path\"]", "program = \"$path\"", "platform_files = [\"$path\"]"] { assert package_in(key)?.contains("must name something inside the folder of dev.toml") }
+            if path != "." { assert package_in("from = \"$path\"")?.contains("must name something inside the folder of dev.toml") }
         }
         for key in [r#"files = ["a/{platform}"]"#, r#"from = "{x}""#] { assert package_in(key)?.contains("no braces can stand here") }
         assert package_in(r#"program = "{arch}/a""#)?.ends_with(r"knows only {platform} in braces.")

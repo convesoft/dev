@@ -1,6 +1,6 @@
 ---
 title: Pack dev itself with dev npm pack and the direct launcher
-status: todo
+status: in-progress
 type: task
 parent: dev-a5z5we
 blocked_by:
@@ -23,3 +23,5 @@ It can start only after the next release: `[extension.npm]` in `dev.toml` needs 
 - [ ] REQ-HELP-DOCS and ADR-DOCS-LOOKUP hold with the program in `bin/` of the main package
 
 `test_declared_packages_match_those_of_the_script` in `dev/tests/test_npm.py` has the settings for both packages with `launcher = "shell"`.
+
+0.4.1-rc.1 is on npm since 2026-12-27 (run 52153524781), and `verify` passed on both processors. So this can start, and it raises `.github/tools` to that version first.
