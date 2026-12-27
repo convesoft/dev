@@ -107,6 +107,26 @@ Rejected:
 - A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
 - An install script that replaces the launcher with the program: many people turn install scripts off.
 
+---
+
+<a id="01MAVSCXQ8SKEQSSGPGJMKF2V7"></a>
+
+### Publish to npm with a program of its own
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-EXTENSION |
+| Status | Accepted |
+| Justifies | [REQ-NPM-PUBLISH](#01MAVHNQMXXF03PGXEXX2WJVQM) |
+
+The npm package `@convesoft/dev-npm` holds a program that publishes finished tarballs. A repository names it in `publish` of `[release]`, so `dev` itself knows nothing about npm. It needs no protocol, because `publish` is a plain command. The order of the packages comes from the dependencies between the tarballs, so there is nothing to configure.
+
+The program shares the version of `dev`, because a repository has one version until release groups exist. It has no dependencies of its own, because it runs where the right to publish is.
+
+Building and packing stay with each repository. `publish` does not build either: a release that is run again must send the same bytes, and the files come from several machines.
+
+Rejected: the same script copied into each repository, and npm support inside `dev`.
+
 ## Risks
 
 ---

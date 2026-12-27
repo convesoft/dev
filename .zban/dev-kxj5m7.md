@@ -7,7 +7,7 @@ blocked_by:
 created_at: 2026-12-26T21:57:15Z
 ---
 
-Goal: zban ships a release with `dev` and no longer has Nx. Then berth, nx-rust and mara release with it. `dev` itself is public, runs on ARM64 and installs from GitHub or npm.
+Goal: zban ships a release with `dev` and no longer has Nx. `dev` itself is public, runs on ARM64 and installs from GitHub or npm.
 
 Items: REQ-RELEASE-PLAN, REQ-RELEASE-APPLY, REQ-RELEASE-OVERRIDE, REQ-RELEASE-PUBLISH, REQ-RELEASE-RESUME, REQ-RELEASE-TAG-COMMIT, REQ-RELEASE-ARGUMENTS, REQ-RELEASE-DRY-RUN, REQ-RELEASE-PUBLISH-DRY-RUN, ADR-RELEASE-FACTS, ADR-TAG-FIRST, ADR-RELEASE-REVIEW, ADR-RELEASE-OVERRIDE.
 
@@ -28,4 +28,4 @@ Changes to code that tags or publishes need `thermo-nuclear-review`.
 
 ## Order
 
-The Blood upgrade comes first. ARM64 and the licences follow side by side, then `plan`, `apply` and `publish`, one pull request each. zban moves to `dev release` after 0.3.0, then berth, nx-rust and mara. Each of those needs a plan that the operator agrees to and a thread in that project.
+The Blood upgrade comes first. ARM64 and the licences follow side by side, then `plan`, `apply` and `publish`, one pull request each. zban moves to `dev release` after 0.3.0, with a plan that the operator agrees to and a thread in that project. nx-rust and mara follow after the queue (dev-922h16). berth does not move, because the queue replaces it.

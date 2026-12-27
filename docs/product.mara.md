@@ -135,6 +135,26 @@ A described feature is built only when a named repository needs it. Each version
 
 ---
 
+<a id="01MAVSCXQ8WBB21ZPDW9488HE8"></a>
+
+### Call it 1.0 when the repositories run on it
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-VERSION-ONE |
+| Status | Accepted |
+| Justifies | [GOAL-ONE-COMMAND](#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+Version 1.0.0 means three things:
+
+- zban, nx-rust and mara release with `dev`.
+- The built-in queue has replaced Berth.
+- `dev.toml` and the JSON output change only with a new major version.
+
+Running monorepos without Nx is not part of it, nor is any feature that no named repository needs. Berth does not move its releases to `dev`, because the queue replaces it.
+
+---
+
 <a id="01MAT5N01P0AGVQE8BXRSTDJHV"></a>
 
 ### Keep Nx where it compiles the project

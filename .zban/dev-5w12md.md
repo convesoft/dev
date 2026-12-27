@@ -3,6 +3,8 @@ title: Release zban with dev instead of Nx
 status: draft
 type: task
 parent: dev-kxj5m7
+blocked_by:
+  - dev-z4dwjt
 created_at: 2026-12-27T12:52:03Z
 ---
 
@@ -12,8 +14,8 @@ The operator agreed to this plan on 2026-12-27, also that stable versions go to 
 
 ## What changes in zban
 
-- [ ] `dev.toml` gets `[release]`: the tag `v{version}`, `scripts/version.mjs` to read and write the version, a publish script, and the four archives with `SHA256SUMS` as assets. `scripts/version.mjs` can write a version already, but not from the command line.
-- [ ] `scripts/publish-npm.sh` takes over the npm part of `release.yml`: platform packages first, then a wait until npm shows them, then `@convesoft/zban`. A version that npm has with the same content is skipped, so it is safe to repeat.
+- [ ] `dev.toml` gets `[release]`: the tag `v{version}`, `scripts/version.mjs` to read and write the version, a call of `@convesoft/dev-npm` in `publish`, and the four archives with `SHA256SUMS` as assets. `scripts/version.mjs` can write a version already, but not from the command line.
+- [ ] `@convesoft/dev-npm` takes over the npm part of `release.yml`, so zban needs no script for it.
 - [ ] `release.yml` keeps the builds, tests and smoke tests. The job `publish` runs `dev release publish` instead of npm, Nx and `gh release upload`. The job `dry-run` runs it with `--dry-run` on `main`, and leaves it out on `release/*`, because `dev` refuses commits that are not merged.
 - [ ] `scripts/prepare-release.sh` no longer refuses a version that has a tag or is on npm. `dev` checks that, and a stopped release must be able to go on.
 - [ ] The version decides the dist-tag: a prerelease goes to `next`, and a stable version to `latest`. The input `dist_tag` goes away.
