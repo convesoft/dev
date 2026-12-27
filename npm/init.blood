@@ -8,8 +8,8 @@ const PLACEHOLDER: str = "0.0.0-bootstrap.0"
 @derive(std.Eq, std.Show)
 struct Publisher { repository: str, workflow: str, environment: Option<str> }
 
-/// A package to set up. If it `is_new`, its first release is still to come.
-struct Target { name: str, is_missing: bool, is_new: bool }
+/// A package to set up.
+struct Target { name: str, is_missing: bool }
 
 /// A publisher that npm shows. `publisher` is `None` for another service than GitHub, or without the right to publish.
 @derive(std.Eq, std.Show)
@@ -57,13 +57,7 @@ fn check_npm() needs { Machine } fails { Failure, Stopped } {
 fn look_up(names: Vec<str>) -> Vec<Target> needs { Machine } fails { Failure, Stopped } {
     let all: Vec<Target> = []
     for name in names {
-        let (is_missing, is_new) = match ask(.Npm, name, "latest", "version")? {
-            .NoPackage => (true, true),
-            .Value { value: .Str { value: version } } => (false, version.starts_with("0.0.0-")),
-            // It has only versions with other tags, such as prereleases.
-            _ => (false, true),
-        }
-        all.push(Target { name: name.clone(), is_missing, is_new })
+        all.push(Target { name: name.clone(), is_missing: ask(.Npm, name, "latest", "version")? is .NoPackage })
     }
     all
 }
@@ -233,6 +227,7 @@ fn conflict(name: str, others: Vec<Shown>) -> str {
 fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
     let missing = [package.name.clone() for package in packages if package.is_missing && is_really_missing(folder, package.name)?]
     let created = [name.clone() for name in missing if create(folder, publisher, name)?]
+    if !missing.is_empty() { print("npm keeps the placeholder $PLACEHOLDER of each new package. Nobody has to approve it.\n")? }
     for name in missing { wait_until_there(name)? }
     let conflicts: Vec<str> = []
     let changed: Vec<str> = []
@@ -320,13 +315,10 @@ pub fn init(settings: Settings, dry_run: bool) needs { std.sys.Clock, std.sys.En
 
 /// Says what is set up and what follows.
 fn finish(publisher: Publisher, packages: Vec<Target>, conflicts: Vec<str>) needs { std.sys.Stdio } fails { Failure } {
-    let is_new = false
-    for package in packages { if package.is_new { is_new = true } }
     let count = packages.len() - conflicts.len()
     print("\nDone: ${publisher.workflow} in ${publisher.repository} may publish ${if count == 1 { "1 package" } else { "$count packages" }}.")?
     // npm does not show whether the workflow has published yet.
     print("If this is new, publish a release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
-    if is_new { print("npm keeps a staged placeholder $PLACEHOLDER of each new package. Nobody has to approve it.")? }
     if !conflicts.is_empty() { fail failure(std.text.join(conflicts, "\n")) }
     print("Next, start the workflow ${publisher.workflow} on GitHub.")?
 }

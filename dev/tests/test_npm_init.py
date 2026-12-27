@@ -469,6 +469,12 @@ class Init(DevTest):
         repository.change(packages=packages)
         status, shown = repository.init()
         self.assertEqual((status, repository.publishers(), repository.state["staged"]), (1, {NEW[0]: [other], NEW[1]: [OWN]}, [NEW[1]]), shown)
+        # With nothing to create, no text names a placeholder.
+        packages[NEW[1]] = {**packages[NEW[0]], "publishers": [OWN]}
+        packages[NEW[0]]["publishers"] = [OWN]
+        repository.change(packages=packages, staged=[])
+        status, again = repository.init()
+        self.assertEqual((status, repository.state["staged"], "npm keeps the placeholder" in again), (0, [], False), again)
         self.assertIn(f"{NEW[0]} has another publisher, so nothing changed there.", shown)
         self.is_clean(repository)
 
