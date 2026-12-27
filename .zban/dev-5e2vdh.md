@@ -3,8 +3,8 @@ title: Run mara without Nx
 status: draft
 type: task
 blocked_by:
-  - dev-az0j4k
   - dev-922h16
+  - dev-bx7y99
 created_at: 2026-12-27T17:04:09Z
 ---
 
@@ -20,11 +20,93 @@ Checked against `main` of mara on 2026-12-27:
 | --- | --- |
 | Order: Soufflé, the WebAssembly module, the browser files and the Node addon before the tests | `needs` |
 | Checks side by side | dev-az0j4k. Each takes a slot, or none if it is `light` |
-| Tests, lint, format and types | Direct commands. mara is one Cargo workspace, so it needs no `[project.*]` |
+| Tests, lint, format and types | Direct commands, in three `dev.toml` files |
 | Cache | Not replaced. CI runs its tests without it and does not keep it between runs. A local repeat without a change gets slower |
 | Tests that a change affects | cargo-affected, called directly |
 | Choice of the CI jobs, with `nx affected` | A script in mara |
 | Release | `dev release`, in dev-922h16 |
+
+## The files
+
+The operator agreed to this layout on 2026-12-27. The commands come from the Nx targets of mara and were not run there, so options will change. `dev` 0.4.0 accepted an earlier form of it in one file.
+
+| File | Language | Tasks |
+| --- | --- | --- |
+| Root | Rust, and checks for the whole repository | `checks`, `test`, `lint`, `format` and more |
+| `packages/mara-npm` | JavaScript | `checks`, `types`, `test` |
+| `souffle` | C++ | `native`, `wasm` |
+
+```toml
+# dev.toml
+format = 1
+
+[task.checks]
+needs = ["format", "lint", "lint-js", "assumptions", "test"]
+
+[task.format]
+run = ["cargo fmt --check", "oxfmt --check ."]
+weight = "light"
+
+[task.lint-js]
+run = "oxlint"
+weight = "light"
+
+[task.assumptions]
+run = ["mara project validate", "zban check"]
+weight = "light"
+
+[task.lint]
+run = "cargo clippy --workspace --all-targets"
+
+[task.test]
+needs = [{ project = "souffle", task = "native" }, "addon", "browser"]
+run = ["cargo nextest run --workspace", "cargo test --doc"]
+
+[task.test.variant.affected]
+run = "cargo affected run"
+
+[task.addon]
+run = "cargo build -p mara-node"
+
+[task.wasm]
+run = "cargo build -p mara-wasm --target wasm32-unknown-unknown"
+
+[task.browser]
+needs = ["wasm", { project = "souffle", task = "wasm" }]
+run = "node packages/mara-browser/copy-module.mjs"
+```
+
+```toml
+# packages/mara-npm/dev.toml
+format = 1
+
+[task.checks]
+needs = ["types", "test"]
+
+[task.types]
+run = "tsc --noEmit --project tests/tsconfig.json"
+weight = "light"
+
+[task.test]
+run = "vitest run"
+```
+
+```toml
+# souffle/dev.toml
+format = 1
+
+[task.native]
+run = "./cached.sh native"
+
+[task.wasm]
+run = "./cached.sh wasm"
+```
+
+- `setup`, `doctor`, `build` and the variants `performance` and `evidence` are left out here, and mara keeps them.
+- The crates stay in one piece, because they share one `Cargo.toml` and one build folder. `lint-js` and `format` cover the whole repository, so they stay at the root.
+- The tasks of `souffle` are not called `build`, or `dev build` at the root would run them too.
+- [ ] The three scripts, two patches and the test of Soufflé move from `scripts/` to `souffle/`. About 25 files name them, such as workflows, tests and `packages/mara-browser/project.json`. Its cache depends on the text of the scripts, so expect one new build
+- [ ] Compare the time of `dev checks` before and after. Cargo lets one build at a time write to its folder, so `lint`, `addon` and the build of the tests partly wait for each other and hold their slots meanwhile
 
 ## Selecting tests
 
