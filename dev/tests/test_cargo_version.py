@@ -1,0 +1,207 @@
+"""Checks `dev-cargo version` against real Cargo manifests, workspaces and lockfiles."""
+import os
+import pathlib
+import subprocess
+
+from support import DevTest
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class CargoVersionTest(DevTest):
+    def cargo_ext(self, *words, cwd, env=None):
+        run_env = os.environ.copy() if env is None else env
+        return subprocess.run(
+            [os.environ["DEV_CARGO"], *words],
+            cwd=cwd,
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def make_workspace(self, root):
+        write(
+            root / "Cargo.toml",
+            """# root comment
+[workspace]
+resolver = "2"
+members = ["crates/a", "crates/b", "crates/c"]
+
+[workspace.package]
+version = "0.1.0" # workspace version
+edition = "2021"
+
+[workspace.dependencies]
+demo-a = { path = "crates/a", version = "=0.1.0" }
+""",
+        )
+        write(
+            root / "crates/a/Cargo.toml",
+            """[package]
+name = "demo-a"
+version.workspace = true
+edition.workspace = true
+""",
+        )
+        write(root / "crates/a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(
+            root / "crates/b/Cargo.toml",
+            """[package]
+name = "demo-b"
+version = "0.1.0" # explicit member version
+edition.workspace = true
+
+[dependencies]
+demo-a = { workspace = true }
+""",
+        )
+        write(root / "crates/b/src/lib.rs", "pub fn b() -> u32 { demo_a::a() }\n")
+        write(
+            root / "crates/c/Cargo.toml",
+            """[package]
+name = "demo-c"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+demo-a-renamed = { package = "demo-a", path = "../a", version = "^0.1.0" }
+""",
+        )
+        write(root / "crates/c/src/lib.rs", "pub fn c() -> u32 { demo_a_renamed::a() }\n")
+
+    # @mara verifies REQ-CARGO-VERSION
+    def test_workspace_version_read_write_and_locked_check(self):
+        root = pathlib.Path(self.dir.name, "ws")
+        self.make_workspace(root)
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+
+        read = self.cargo_ext("version", cwd=root)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(read.stdout, "0.1.0\n")
+
+        set_ver = self.cargo_ext("version", "0.2.0-rc.1", cwd=root)
+        self.assertEqual(set_ver.returncode, 0, set_ver.stderr)
+
+        read2 = self.cargo_ext("version", cwd=root)
+        self.assertEqual(read2.returncode, 0, read2.stderr)
+        self.assertEqual(read2.stdout, "0.2.0-rc.1\n")
+
+        root_toml = (root / "Cargo.toml").read_text()
+        self.assertIn("# root comment", root_toml)
+        self.assertIn('version = "0.2.0-rc.1" # workspace version', root_toml)
+        self.assertIn('demo-a = { path = "crates/a", version = "=0.2.0-rc.1" }', root_toml)
+
+        b_toml = (root / "crates/b/Cargo.toml").read_text()
+        self.assertIn('version = "0.2.0-rc.1" # explicit member version', b_toml)
+
+        c_toml = (root / "crates/c/Cargo.toml").read_text()
+        self.assertIn('demo-a-renamed = { package = "demo-a", path = "../a", version = "^0.2.0-rc.1" }', c_toml)
+
+        # Cargo accepts the updated Cargo.lock strictly offline with --locked.
+        check = subprocess.run(["cargo", "check", "--locked", "--offline"], cwd=root, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+        # Repeating the same version is idempotent.
+        again = self.cargo_ext("version", "0.2.0-rc.1", cwd=root)
+        self.assertEqual(again.returncode, 0, again.stderr)
+
+    # @mara verifies REQ-CARGO-VERSION
+    def test_single_crate_offline_with_external_lock_entry_and_no_lockfile(self):
+        # 1. Without Cargo.lock, setting version must not create one.
+        no_lock = pathlib.Path(self.dir.name, "single-nolock")
+        write(
+            no_lock / "Cargo.toml",
+            '[package]\nname = "solo"\nversion = "0.3.0"\nedition = "2021"\n',
+        )
+        write(no_lock / "src/lib.rs", "pub fn f() {}\n")
+        res = self.cargo_ext("version", "0.4.0", cwd=no_lock)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse((no_lock / "Cargo.lock").exists())
+        self.assertEqual(self.cargo_ext("version", cwd=no_lock).stdout, "0.4.0\n")
+
+        # 2. With Cargo.lock referencing an uncached external crate and empty CARGO_HOME, offline update still succeeds.
+        with_lock = pathlib.Path(self.dir.name, "single-lock")
+        write(
+            with_lock / "Cargo.toml",
+            '[package]\nname = "solo-ext"\nversion = "0.3.0"\nedition = "2021"\n\n[dependencies]\nfake-ext = "9.9.9"\n',
+        )
+        write(with_lock / "src/lib.rs", "pub fn f() {}\n")
+        write(
+            with_lock / "Cargo.lock",
+            """# This file is automatically @generated by Cargo.
+version = 4
+
+[[package]]
+name = "solo-ext"
+version = "0.3.0"
+dependencies = [
+ "fake-ext",
+]
+
+[[package]]
+name = "fake-ext"
+version = "9.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+""",
+        )
+        env = os.environ.copy()
+        env["CARGO_HOME"] = str(with_lock / "empty-cargo-home")
+        res = self.cargo_ext("version", "0.4.0", cwd=with_lock, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lock = (with_lock / "Cargo.lock").read_text()
+        self.assertIn('name = "solo-ext"\nversion = "0.4.0"', lock)
+        self.assertIn('name = "fake-ext"\nversion = "9.9.9"', lock)
+
+    # @mara verifies REQ-CARGO-VERSION
+    def test_refuses_inherited_member_write_and_disagreeing_workspace_read(self):
+        root = pathlib.Path(self.dir.name, "ws-errors")
+        self.make_workspace(root)
+        # Reading inherited member succeeds, writing it refuses so parent workspace is not mutated unexpectedly.
+        read_member = self.cargo_ext("version", cwd=root / "crates/a")
+        self.assertEqual(read_member.returncode, 0, read_member.stderr)
+        self.assertEqual(read_member.stdout, "0.1.0\n")
+        write_member = self.cargo_ext("version", "0.9.0", cwd=root / "crates/a")
+        self.assertNotEqual(write_member.returncode, 0)
+        self.assertIn("inherits its version from the workspace", write_member.stderr)
+
+        # Workspace without [workspace.package].version and disagreeing members refuses read.
+        mismatch = pathlib.Path(self.dir.name, "ws-mismatch")
+        write(mismatch / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n')
+        write(mismatch / "a/Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(mismatch / "a/src/lib.rs", "")
+        write(mismatch / "b/Cargo.toml", '[package]\nname = "b"\nversion = "0.2.0"\nedition = "2021"\n')
+        write(mismatch / "b/src/lib.rs", "")
+        bad_read = self.cargo_ext("version", cwd=mismatch)
+        self.assertNotEqual(bad_read.returncode, 0)
+        self.assertIn("different versions", bad_read.stderr)
+
+        # Directory without Cargo.toml refuses.
+        empty = pathlib.Path(self.dir.name, "no-cargo")
+        empty.mkdir()
+        no_toml = self.cargo_ext("version", cwd=empty)
+        self.assertNotEqual(no_toml.returncode, 0)
+        self.assertIn("No Cargo.toml", no_toml.stderr)
+
+    # @mara verifies REQ-CARGO-SETTINGS
+    def test_dev_cargo_subcommand_and_invalid_settings(self):
+        root = pathlib.Path(self.dir.name, "via-dev")
+        write(root / "Cargo.toml", '[package]\nname = "via"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(root / "src/lib.rs", "")
+        write(root / "dev.toml", 'format = 1\n[extension.cargo]\nworkflow = "release.yml"\n')
+        env = os.environ.copy()
+        env["PATH"] = f"{os.path.dirname(os.environ['DEV_CARGO'])}:{env['PATH']}"
+
+        # Run through `dev cargo version`.
+        via = self.call("cargo", "version", cwd=root, env=env)
+        self.assertEqual(via.returncode, 0, via.stderr)
+        self.assertEqual(via.stdout, "1.0.0\n")
+
+        # Invalid [extension.cargo] fails with exit status 2 even on `version`.
+        write(root / "dev.toml", 'format = 1\n[extension.cargo]\nunknown = "x"\n')
+        bad = self.cargo_ext("version", cwd=root)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("unknown key", bad.stderr)
