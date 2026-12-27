@@ -21,6 +21,7 @@ test "edit_cargo_toml preserves comments, single quotes, and updates inline tabl
         let members: Map<str, str> = Map.new()
         members.insert("/ws/crates/core", "my-core")
         members.insert("/ws/crates/cli", "my-cli")
+        let no_patch: Map<str, Set<str>> = Map.new()
 
         let root = """
             # Workspace manifest
@@ -36,7 +37,7 @@ test "edit_cargo_toml preserves comments, single quotes, and updates inline tabl
             serde = "1.0.0" # external crate
             local-only = { path = "crates/cli" } # no version key
             """
-        let edited_root = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.2.0", manifest_dir: "/ws", member_dirs: members.clone(), update_workspace_package: true, update_package: false })?
+        let edited_root = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.2.0", manifest_dir: "/ws", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: true, update_package: false })?
         assert edited_root.contains("# Workspace manifest")
         assert edited_root.contains("version = '0.2.0' # keep single quotes and comment")
         assert edited_root.contains("my-core = { path = \"crates/core\", version = '=0.2.0' } # exact dep")
@@ -44,19 +45,21 @@ test "edit_cargo_toml preserves comments, single quotes, and updates inline tabl
         assert edited_root.contains("local-only = { path = \"crates/cli\" } # no version key")
 
         // Setting the same version leaves single quotes byte-for-byte identical.
-        let same = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.1.0", manifest_dir: "/ws", member_dirs: members.clone(), update_workspace_package: true, update_package: false })?
+        let same = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: root.clone(), new_version: "0.1.0", manifest_dir: "/ws", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: true, update_package: false })?
         assert same == root
 
-        // Inline package table is also updated.
-        let inline_pkg = "package = { name = \"my-cli\", version = \"0.1.0\" }\n"
-        let edited_inline = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: inline_pkg, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), update_workspace_package: false, update_package: true })?
-        assert edited_inline == "package = { name = \"my-cli\", version = \"0.2.0\" }\n"
+        // Inline package table and underscore dependency spellings (`dev_dependencies`, `build_dependencies`) are updated.
+        let inline_pkg = "package = { name = \"my-cli\", version = \"0.1.0\" }\n[dev_dependencies]\nmy-core = { path = \"../core\", version = \"=0.1.0\" }\n[build_dependencies]\nmy-core = { path = \"../core\", version = \"^0.1.0\" }\n"
+        let edited_inline = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: inline_pkg, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: false, update_package: true })?
+        assert edited_inline.contains("package = { name = \"my-cli\", version = \"0.2.0\" }")
+        assert edited_inline.contains("my-core = { path = \"../core\", version = \"=0.2.0\" }")
+        assert edited_inline.contains("my-core = { path = \"../core\", version = \"^0.2.0\" }")
 
         // Unsatisfiable compound range or wildcard fails instead of silently leaving a broken manifest.
         let bad_range = "[package]\nname = \"my-cli\"\nversion = \"0.1.0\"\n[dependencies]\nmy-core = { path = \"../core\", version = \">=0.1, <0.2\" }\n"
-        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_range, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), update_workspace_package: false, update_package: true })).is_err()
+        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_range, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: false, update_package: true })).is_err()
         let bad_wild = "[package]\nname = \"my-cli\"\nversion = \"0.1.0\"\n[dependencies]\nmy-core = { path = \"../core\", version = \"0.1.*\" }\n"
-        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_wild, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members, update_workspace_package: false, update_package: true })).is_err()
+        assert (try edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: bad_wild, new_version: "0.2.0", manifest_dir: "/ws/crates/cli", member_dirs: members, patched_crates: no_patch, update_workspace_package: false, update_package: true })).is_err()
     }
 }
 
@@ -107,4 +110,9 @@ test "edit_cargo_lock updates only matching workspace crate versions and leaves 
     assert edited.contains("\"my-core 0.0.4\",")
     assert edited.contains("\"my-core 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)\",")
     assert edited.contains("name = \"serde\"\nversion = \"1.0.200\"")
+
+    // Stale Cargo.lock whose local entry does not match the manifest version fails cleanly.
+    let stale: Map<str, str> = Map.new()
+    stale.insert("my-core", "0.1.1")
+    assert (try edit_cargo_lock("/ws/Cargo.lock", lock, stale, "0.2.0")).is_err()
 }

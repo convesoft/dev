@@ -309,3 +309,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         self.assertEqual(res.returncode, 0, res.stderr)
         check = subprocess.run(["cargo", "check", "--locked", "--offline"], cwd=excl, capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr)
+
+    # @mara verifies REQ-CARGO-VERSION
+    def test_symlinked_dependent_underscore_deps_patch_and_stale_lockfile(self):
+        # 1. Symlinked dependent member `crates/b -> ../real-b` depending on `../a` at `=0.1.0`.
+        symdep = pathlib.Path(self.dir.name, "ws-sym-dep")
+        write(symdep / "crates/a/Cargo.toml", '[package]\nname = "sd-a"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(symdep / "crates/a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(symdep / "real-b/Cargo.toml", '[package]\nname = "sd-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nsd-a = { path = "../a", version = "=0.1.0" }\n\n[dev_dependencies]\nsd-a = { path = "../a", version = "=0.1.0" }\n\n[build_dependencies]\nsd-a = { path = "../a", version = "=0.1.0" }\n')
+        write(symdep / "real-b/src/lib.rs", "pub fn b() -> u32 { sd_a::a() }\n")
+        (symdep / "crates/b").symlink_to("../real-b")
+        write(symdep / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["crates/a", "crates/b"]\n')
+        res = self.cargo_ext("version", "0.2.0", cwd=symdep)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        b_text = (symdep / "real-b/Cargo.toml").read_text()
+        self.assertEqual(b_text.count('version = "=0.2.0"'), 3)
+        check = subprocess.run(["cargo", "check", "--offline"], cwd=symdep, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+        # 2. Workspace with [patch.crates-io] resolving a bare exact dependency locally.
+        patched = pathlib.Path(self.dir.name, "ws-patch")
+        write(patched / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n\n[patch.crates-io]\np-a = { path = "a" }\n')
+        write(patched / "a/Cargo.toml", '[package]\nname = "p-a"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(patched / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(patched / "b/Cargo.toml", '[package]\nname = "p-b"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\np-a = "=0.1.0"\n')
+        write(patched / "b/src/lib.rs", "pub fn b() -> u32 { p_a::a() }\n")
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=patched, check=True, capture_output=True)
+        res = self.cargo_ext("version", "0.2.0", cwd=patched)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('p-a = "=0.2.0"', (patched / "b/Cargo.toml").read_text())
+        check = subprocess.run(["cargo", "check", "--locked", "--offline"], cwd=patched, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+        # 3. Stale Cargo.lock fails before writing anything.
+        stale = pathlib.Path(self.dir.name, "ws-stale-lock")
+        write(stale / "Cargo.toml", '[package]\nname = "st"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(stale / "src/lib.rs", "")
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=stale, check=True, capture_output=True)
+        write(stale / "Cargo.toml", '[package]\nname = "st"\nversion = "0.1.1"\nedition = "2021"\n')
+        res = self.cargo_ext("version", "0.2.0", cwd=stale)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("out of date", res.stderr)
+        self.assertIn('version = "0.1.1"', (stale / "Cargo.toml").read_text())
+        self.assertIn('version = "0.1.0"', (stale / "Cargo.lock").read_text())
