@@ -27,9 +27,13 @@ The source of `dev-npm` is the Blood package in `npm/`. It uses the package `dev
 
 The program drops the settings of npm and pnpm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. Settings in files stay, because they can hold the login. So each call names the registry, also that of the scope, and every other setting that could change the answer. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
 
-npm 10, 11 and 12 answer `npm view` from their cache, with success, if the registry cannot be reached or answers with 503. So each question to npm gets an empty cache folder in `$TMPDIR`, which the program removes. pnpm 12 fails instead, so it keeps its cache.
+npm 10, 11 and 12 answer from their cache, with success, if the registry cannot be reached or answers with 503. So each question to npm gets an empty cache folder in `$TMPDIR`, which the program removes. pnpm 12 fails instead, so it keeps its cache.
 
-Tried on 2026-12-27 against a registry on the same machine: pnpm 12.30 publishes a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
+The dist-tags come from `npm dist-tag ls` or `pnpm dist-tag ls`, which works without a login. It shows a dist-tag also while the list of versions lacks its version, and `view NAME@latest` can then look like a missing dist-tag. It has the same answer for a missing package and a failed request, so `view` first tells whether the package exists. If the registry answers with success and an error in the place of the dist-tags, both clients print `error: Service unavailable` with status 0, so every line has to name a version.
+
+pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 12.1 or later. Before 12.11, pnpm also ignores `fetch-retries=0` and repeats a failed request twice, which takes 70 seconds. With such a pnpm, it takes about five minutes until the program gives up on a registry that is down.
+
+Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
 npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
@@ -129,7 +133,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-npm` asks `registry.npmjs.org` through `npm view` or `pnpm view`. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A package that was unpublished, a refusal, an answer that is not readable and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
+`dev-npm` asks `registry.npmjs.org` through the `view` and `dist-tag ls` of npm or pnpm. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A dist-tag counts also while the registry does not show its version. A package that was unpublished, a refusal, an answer that is not readable, an error that the registry sends with success, and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
 
 ---
 
@@ -146,7 +150,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 
 `dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its only key is `client`, which is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other key or value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
 
-With `"pnpm"`, every question and every upload goes through pnpm, with the same promises. An older pnpm than version 12 is an error, because it passes the registry of a scope on in a form that npm ignores.
+With `"pnpm"`, every question and every upload goes through pnpm, with the same promises. An older pnpm than 12.1.0 is an error. Version 12.0 does not write its errors as JSON, and those before pass the registry of a scope on in a form that npm ignores.
 
 ## Decisions
 
@@ -220,7 +224,7 @@ Rejected:
 - The same script copied into each repository.
 - npm support inside `dev`.
 - A script for Node, as up to version 0.4.0: it needed Node also with pnpm, which no longer does.
-- curl for the questions: it knows no proxy and certificate from the settings of npm. Options of `npm view` outrank the files with settings, so curl is not needed to get the right answer.
+- curl for the questions: it knows no proxy and certificate from the settings of npm. Options of npm outrank the files with settings, so curl is not needed to get the right answer.
 
 ## Risks
 

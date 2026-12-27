@@ -115,8 +115,13 @@ packages dev "One command to set up, build, test, check and release any reposito
 packages dev-npm "Publishes finished npm tarballs in the order of their dependencies"
 
 names=(dev-linux-x64 dev-linux-arm64 dev dev-npm-linux-x64 dev-npm-linux-arm64 dev-npm)
+# Bash can replace an `&` in "${names[@]/#/$new/}", so this does not use it.
+folders=()
+for name in "${names[@]}"; do
+	folders+=("$new/$name")
+done
 
-scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "${names[@]/#/$new/}"
+scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "${folders[@]}"
 for name in "${names[@]}"; do
 	if ! [ -s "$new/npm/convesoft-$name-$version.tgz" ]; then
 		echo "npm did not write convesoft-$name-$version.tgz." >&2

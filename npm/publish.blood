@@ -33,11 +33,7 @@ fn is_shown(client: Client, tarball: Tarball) -> bool needs { Machine } fails { 
 // @mara implements REQ-NPM-PUBLISH
 fn look(client: Client, tarball: Tarball, channel: str) -> State needs { Machine } fails { Failure, Stopped } {
     if is_shown(client, tarball)? { return State { found: true, current: .None } }
-    let current: Option<str> = match ask(client, tarball.name, channel, "version")? {
-        .NoPackage | .NoVersion | .Nothing => .None,
-        .Value { value: .Str { value: version } } => .Some(version.clone()),
-        _ => fail failure("Cannot read ${tarball.name} on npm: its answer has no version."),
-    }
+    let current: Option<str> = if tags_of(client, tarball.name)? is .Some(tags) { tags.lookup(channel) } else { .None }
     State { found: false, current }
 }
 
@@ -119,8 +115,7 @@ pub fn publish(client: Client, version: str, directory: str, dry_run: bool) need
 // @mara implements REQ-NPM-ASK
 pub fn missing_of(client: Client, names: Vec<str>) -> Vec<str> needs { Machine } fails { Failure, Stopped } {
     let missing: Vec<str> = []
-    // A package without the tag `latest` gives another answer than a missing one.
-    for name in names { if ask(client, name, "latest", "version")? is .NoPackage { missing.push(name.clone()) } }
+    for name in names { if tags_of(client, name)?.is_none() { missing.push(name.clone()) } }
     missing
 }
 

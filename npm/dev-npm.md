@@ -1,6 +1,6 @@
 # dev-npm
 
-Publishes finished npm tarballs, in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm or pnpm 12.
+Publishes finished npm tarballs, in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm --dry-run  # shows what it would publish
@@ -33,6 +33,6 @@ npm asks the registry and uploads by default. To let pnpm do both, say so in the
 client = "pnpm"
 ```
 
-This needs pnpm 12 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.
+This needs pnpm 12.1 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.
 
 npm accepts a Trusted Publisher only for a package that exists. So publish a first version of each package with a login.
