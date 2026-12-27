@@ -75,6 +75,27 @@ class Parallel(DevTest):
             self.assertLess(time.monotonic(), end, what)
             time.sleep(0.01)
 
+    def script(self, text):
+        """Starts `text` with Bash in a new terminal, and returns its process ID and the terminal."""
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.environ.update(self.environment)
+            os.execvp("bash", ["bash", "-c", text])
+        self.addCleanup(os.close, terminal)
+        return pid, terminal
+
+    def assert_interrupted(self, pid, terminal):
+        """Reads the terminal of a `script` to its end. Ctrl-C must have ended it, not only `dev`."""
+        shown = b""
+        try:
+            while part := os.read(terminal, 65536):
+                shown += part
+        except OSError:
+            pass
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT, shown)
+        self.assertNotIn(b"CONTINUED", shown)
+        self.assertNotIn(b"AFTER", shown)
+
     def is_helper(self, pid):
         """Whether `pid` runs `dev` for this test."""
         try:
@@ -817,25 +838,13 @@ needs = []
 [task.all]
 needs = ["b", "a"]
 """)
-        pid, terminal = pty.fork()
-        if pid == 0:
-            os.environ.update(self.environment)
-            os.execvp("bash", ["bash", "-c", '"$DEV" all && echo CONTINUED; echo AFTER'])
-        self.addCleanup(os.close, terminal)
+        pid, terminal = self.script('"$DEV" all && echo CONTINUED; echo AFTER')
         self.until(lambda: sorted(self.names("ended")) == ["a", "b"], "both end")
         # Nobody has read anything, so the output of `a` waits.
         time.sleep(0.5)
         os.write(terminal, b"\x03")
         time.sleep(0.1)
-        shown = b""
-        try:
-            while part := os.read(terminal, 65536):
-                shown += part
-        except OSError:
-            pass
-        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT)
-        self.assertNotIn(b"CONTINUED", shown)
-        self.assertNotIn(b"AFTER", shown)
+        self.assert_interrupted(pid, terminal)
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-PARALLEL-STEPS
@@ -844,11 +853,7 @@ needs = ["b", "a"]
             with self.subTest(status):
                 self.prepare(f'format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "sh last"\nneeds = ["a"]\n')
                 pathlib.Path("last").write_text(f"echo $$ $PPID >>started; until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done; exit {status}")
-                pid, terminal = pty.fork()
-                if pid == 0:
-                    os.environ.update(self.environment)
-                    os.execvp("bash", ["bash", "-c", '"$DEV" b && echo CONTINUED; echo AFTER'])
-                self.addCleanup(os.close, terminal)
+                pid, terminal = self.script('"$DEV" b && echo CONTINUED; echo AFTER')
                 self.until(lambda: len(self.names("started")) == 2, "b runs")
                 command, worker = map(int, self.names("started"))
                 # This stands for a worker that gets no CPU time for a moment.
@@ -858,15 +863,30 @@ needs = ["b", "a"]
                 os.write(terminal, b"\x03")
                 time.sleep(0.2)
                 os.kill(worker, signal.SIGCONT)
-                shown = b""
-                try:
-                    while part := os.read(terminal, 65536):
-                        shown += part
-                except OSError:
-                    pass
-                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT, shown)
-                self.assertNotIn(b"CONTINUED", shown)
-                self.assertNotIn(b"AFTER", shown)
+                self.assert_interrupted(pid, terminal)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_second_ctrl_c_during_the_cleanup_cancels_the_call(self):
+        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "python3 handle"\nneeds = ["a"]\n')
+        # The command handles the first one and succeeds. What it leaves behind takes its time to stop.
+        pathlib.Path("handle").write_text("""import os, signal, time
+def stop(*_): open("asked", "w").write("x"); time.sleep(1); os._exit(0)
+ready, tell = os.pipe()
+if os.fork() == 0:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, stop)
+    os.write(tell, b"x")
+else:
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    os.read(ready, 1)
+    open("started", "w").write("x")
+while os.path.exists("dev.toml"): time.sleep(.02)""")
+        pid, terminal = self.script('"$DEV" b && echo CONTINUED; echo AFTER')
+        for file in ("started", "asked"):
+            self.until(lambda: self.names(file), file)
+            os.write(terminal, b"\x03")
+        self.assert_interrupted(pid, terminal)
 
     # @mara verifies REQ-PARALLEL-STEPS
     def test_more_steps_than_open_files(self):
@@ -928,6 +948,22 @@ open("ended", "w").write("x")""")
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, 0))
         call.send_signal(signal.SIGTERM)
         self.assertEqual(call.wait(20), 143)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies ADR-ONE-PRINTER
+    def test_dev_goes_on_when_nothing_can_print(self):
+        self.prepare(group({"a": "shared", "b": "shared"}))
+        call = self.begin("all")
+        self.until_started("a")
+        hard = resource.prlimit(call.pid, resource.RLIMIT_NPROC)[1]
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, hard))
+        self.end("a")
+        # `dev` tries to print for 10 seconds, and then the user learns why something is missing.
+        time.sleep(11)
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (hard, hard))
+        said = self.said(call, 1)
+        self.assertIn("dev: a: some of its output is missing, because no process could start to print it", said)
+        self.assertIn("dev: a: failed with status 1", said)
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies ADR-ONE-PRINTER

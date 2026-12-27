@@ -152,7 +152,7 @@ fn tell(signals: dev.process.Signals, target: Target, command: dev.config.Comman
 }
 
 /// `dev` itself found a reason to stop.
-fn stuck(why: str) -> Halt { Halt { why: why.clone(), ended: dev.execute.Ended { status: 1, stopped_by: .None, reached: false, interrupted: false } } }
+fn stuck(why: str) -> Halt { Halt { why: why.clone(), ended: dev.execute.Ended { status: 1, stopped_by: .None, reached: false, missed: false, interrupted: false } } }
 
 fn unreadable(what: str) -> Halt { stuck("gh printed no $what") }
 

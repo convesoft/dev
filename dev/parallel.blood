@@ -99,7 +99,9 @@ fn work(signals: dev.process.Signals, step: dev.plan.Step, ends: dev.output.Ends
     } }
     let mine = told.at(place)
     let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut mine, .Some(place))
-    if ended.stopped_by is .Some(signal) { place.note_signal(signal, ended.reached) }
+    if ended.stopped_by is .Some(signal) { place.note_signal(signal) }
+    if ended.reached { place.note_reached() }
+    if ended.missed { place.note_missed() }
     if ended.interrupted { dev.process.interrupt(signals) }
     dev.process.Libc.exit(ended.status.to_i32())
 }
@@ -111,6 +113,7 @@ struct Job { text: std.bytes.Bytes, step: Option<u64> }
 const BRIEF_NS: u64 = 1_000_000_000
 /// Time between two tries to start a process that prints.
 const RETRY_NS: u64 = 100_000_000
+const UNREAD: str = "it was not read in time"
 
 /// A call with several steps.
 ///
@@ -118,7 +121,7 @@ const RETRY_NS: u64 = 100_000_000
 /// the step `writing`, or lines of `dev`. It could not start since `refused_at`.
 ///
 /// `signal` is the last one that the call got, and `hit` are the steps that one reached while they ran.
-/// `cancelled` is one that came when no step ran. What does not end until `deadline` is killed.
+/// `cancelled` is one that came when no step ran, or when the command of one had just ended. What does not end until `deadline` is killed.
 struct Call {
     steps: Vec<dev.plan.Step>, names: Vec<str>, states: Vec<State>, lanes: Vec<dev.output.Lane>, together: bool, told: dev.scope.Told,
     jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>,
@@ -206,6 +209,7 @@ fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys
     if ended.stopped_by is .Some(signal) {
         c.signal = .Some(signal)
         c.hit[i] = ended.reached
+        if ended.missed { c.cancelled = c.signal }
         // This can be the last of several signals, and only lines of `dev` are left.
         c.deadline = .Some(dev.process.last_words())
     }
@@ -226,7 +230,7 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
     if ended.pid == c.writer {
         c.writer = 0
         if c.writing is .Some(i) {
-            if ended.exit is .Signal { .. } { c.miss(i) }
+            if ended.exit is .Signal { .. } { c.miss(i, UNREAD) }
             c.finish(i, ended.exit == .Code { code: 0 })
         }
         c.writing = .None
@@ -239,7 +243,10 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
         c.interrupted = c.interrupted || dev.process.ended_by_interrupt(ended.exit, c.signal)
         let status = dev.process.status_of_exit(ended.exit)
         let got = c.lanes[i].signal
-        if c.lanes[i].reached && c.signal.is_some() { c.hit[i] = true }
+        if c.signal.is_some() {
+            c.hit[i] = c.hit[i] || c.lanes[i].reached
+            if c.lanes[i].missed { c.cancelled = c.signal }
+        }
         // Only this step got the signal, for example from someone who read the process in `dev status`. The
         // commands can handle it and succeed, but that must not start what needs them.
         if got != 0 && c.signal.is_none() && status == 0 { status = 128 + got }
@@ -249,8 +256,8 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
     }
 }
 
-/// Tells the user that nobody read the output of the step `i` in time. The results can lead somewhere else.
-fn Call.miss(mut c: Call, i: u64) { c.say("${c.names[i]}: some of its output is missing, because it was not read in time") }
+/// Tells the user why output of the step `i` is lost. The results can lead somewhere else than the output.
+fn Call.miss(mut c: Call, i: u64, why: str) { c.say("${c.names[i]}: some of its output is missing, because $why") }
 
 /// Decides about the step `i`, now that its output is printed or lost.
 fn Call.finish(mut c: Call, i: u64, is_printed: bool) needs { dev.process.Libc } {
@@ -261,6 +268,7 @@ fn Call.finish(mut c: Call, i: u64, is_printed: bool) needs { dev.process.Libc }
 /// Starts to print the next job if nothing prints now.
 // @mara implements ADR-ONE-PRINTER
 fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if c.jobs.is_empty() { c.refused_at = .None }
     if c.writer != 0 || c.jobs.is_empty() { return }
     let call = dev.process.Libc.getpid()
     let step = c.jobs[0].step
@@ -274,7 +282,14 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
     }
     if writer < 0 {
         // The system can have a process left a moment later.
-        if c.refused_at is .Some(at) { if std.perf.now_ns() >= at + dev.process.GRACE_NS { c.give_up() } } else { c.refused_at = .Some(std.perf.now_ns()) }
+        let now = std.perf.now_ns()
+        let since = c.refused_at ?? now
+        if now >= since + dev.process.GRACE_NS {
+            c.give_up("no process could start to print it")
+            since = now
+        }
+        // `wait` ends soon because of this, so that `dev` goes on also after it gave up.
+        c.refused_at = .Some(since)
         return
     }
     c.refused_at = .None
@@ -283,12 +298,12 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
     c.jobs = c.jobs.slice(1, c.jobs.len())
 }
 
-/// Drops what is not printed yet, because nobody reads it in time.
-fn Call.give_up(mut c: Call) needs { std.sys.ProcSys, dev.process.Libc } {
+/// Drops what is not printed yet, and tells the user `why` for the output of steps.
+fn Call.give_up(mut c: Call, why: str) needs { std.sys.ProcSys, dev.process.Libc } {
     if c.writer != 0 { dev.process.send(c.writer, dev.process.KILL) }
     let dropped = std.mem.take(mut c.jobs)
     for job in dropped { if job.step is .Some(i) {
-        c.miss(i)
+        c.miss(i, why)
         c.finish(i, false)
     } }
     c.refused_at = .None
@@ -298,7 +313,7 @@ fn Call.give_up(mut c: Call) needs { std.sys.ProcSys, dev.process.Libc } {
 fn Call.enforce(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     let .Some(at) = c.deadline else { return }
     if std.perf.now_ns() < at { return }
-    if !c.is_working() { c.give_up() }
+    if !c.is_working() { c.give_up(UNREAD) }
     for i in 0..c.states.len() {
         let .Running { worker } = c.states[i] else { continue }
         // The worker cannot note the signal any more.
