@@ -2,7 +2,7 @@
 namespace dev.help
 
 /// Raise it with each release.
-pub const VERSION: str = "0.4.1-rc.2"
+pub const VERSION: str = "0.4.1"
 
 /// `docs` is the place of the documentation.
 // @mara implements REQ-HELP
