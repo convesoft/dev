@@ -132,7 +132,7 @@ A project declares its tasks in the `dev.toml` in its `path`. A task without `cw
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A `needs` entry can name a task of another project. If that other project is affected, so is this one.
+A `needs` entry can name a task of another project. The root is the project `"."`. If that other project is affected, so is this one.
 
 ---
 
