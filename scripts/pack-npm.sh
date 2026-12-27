@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the three npm packages into DIRECTORY/npm. DIRECTORY/x86_64 and DIRECTORY/arm64 each hold
+# Packs the four npm packages into DIRECTORY/npm. DIRECTORY/x86_64 and DIRECTORY/arm64 each hold
 # what scripts/build.sh writes, with its file VERSION. The version is what the program for this
 # machine prints. A VERSION that differs from it is an error.
 # Usage: scripts/pack-npm.sh DIRECTORY [VERSION]
@@ -10,10 +10,11 @@ CDPATH='' cd -- "$(dirname -- "$0")/.."
 
 new="$(mktemp -d "$directory/.npm.XXXXXXXX")"
 trap 'rm -rf "$new"' EXIT
-mkdir "$new/main" "$new/x64" "$new/arm64" "$new/npm"
+mkdir "$new/main" "$new/x64" "$new/arm64" "$new/tool" "$new/npm"
 
 # An artifact of a workflow does not keep modes, so each file gets its mode here.
 install -m 644 README.md "$new/main"
+install -m 644 npm/dev-npm.md "$new/tool/README.md"
 install -m 755 "$directory/x86_64/dev" "$new/x64.dev"
 install -m 755 "$directory/arm64/dev" "$new/arm64.dev"
 install -m 644 "$directory/x86_64/THIRD-PARTY-NOTICES.txt" "$new/x64"
@@ -55,7 +56,8 @@ program() {
 program x64 x86_64 3e00
 program arm64 arm64 b700
 sed "s/@VERSION@/$version/g" npm/dev.sh >"$new/main/dev.sh"
-chmod 755 "$new/main/dev.sh"
+sed "s/@VERSION@/$version/g" npm/dev-npm.mjs >"$new/tool/dev-npm.mjs"
+chmod 755 "$new/main/dev.sh" "$new/tool/dev-npm.mjs"
 
 # manifest FOLDER NAME DESCRIPTION FIELDS
 manifest() {
@@ -80,9 +82,12 @@ done
 manifest main @convesoft/dev "One command to set up, build, test, check and release any repository" \
 	"\"bin\": { \"dev\": \"dev.sh\" }, \"os\": [\"!win32\"],
   \"optionalDependencies\": { \"@convesoft/dev-linux-x64\": \"$version\", \"@convesoft/dev-linux-arm64\": \"$version\" }"
+# On Windows, Node cannot start npm like the program does.
+manifest tool @convesoft/dev-npm "Publishes finished npm tarballs in the order of their dependencies" \
+	"\"bin\": { \"dev-npm\": \"dev-npm.mjs\" }, \"os\": [\"!win32\"], \"engines\": { \"node\": \">=20\" }"
 
-scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "$new/x64" "$new/arm64" "$new/main"
-for name in dev-linux-x64 dev-linux-arm64 dev; do
+scripts/npm.sh pack --dry-run=false --ignore-scripts --loglevel=error --pack-destination "$new/npm" "$new/x64" "$new/arm64" "$new/main" "$new/tool"
+for name in dev-linux-x64 dev-linux-arm64 dev dev-npm; do
 	if ! [ -s "$new/npm/convesoft-$name-$version.tgz" ]; then
 		echo "npm did not write convesoft-$name-$version.tgz." >&2
 		exit 1

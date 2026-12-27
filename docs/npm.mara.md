@@ -1,26 +1,29 @@
 # npm
 
-`npm install -g @convesoft/dev` installs `dev`. Three packages share each version:
+`npm install -g @convesoft/dev` installs `dev`. Four packages share each version:
 
 | Package | Content |
 | --- | --- |
 | `@convesoft/dev-linux-x64` | The static program for x86-64 |
 | `@convesoft/dev-linux-arm64` | The static program for ARM64 |
 | `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it |
+| `@convesoft/dev-npm` | `npm/dev-npm.mjs`, which publishes the tarballs of any repository |
 
-npm installs only the platform package that fits the machine.
+With `@convesoft/dev`, npm installs only the platform package that fits the machine.
 
 ```sh
 scripts/build.sh dist/x86_64                             # on x86-64, and dist/arm64 on ARM64
-scripts/pack-npm.sh dist                                 # both become dist/npm/*.tgz
+scripts/pack-npm.sh dist                                 # packs all four as dist/npm/*.tgz
 scripts/pack-release.sh dist                             # the same, and dist/release for GitHub
-scripts/publish-npm.sh 0.3.0 dist/npm --dry-run          # shows what it would publish
-scripts/publish-npm.sh 0.3.0 dist/npm                    # publishes it
+node npm/dev-npm.mjs publish 0.3.0 dist/npm --dry-run    # shows what it would publish
+node npm/dev-npm.mjs publish 0.3.0 dist/npm              # publishes it
 ```
 
-As the `publish` command of `[release]`, this is `scripts/publish-npm.sh {version} dist/npm`. Both scripts start npm through `scripts/npm.sh`, which drops the settings in the environment that change what a command does, such as `npm_config_tag`. What the registry has is asked with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the script then refuses it.
+As the `publish` command of `[release]`, this is `node npm/dev-npm.mjs publish {version} dist/npm`. It runs from the checkout, because this repository cannot install its own unpublished version. Another repository runs the package `@convesoft/dev-npm` in a fixed version, as [npm/dev-npm.md](../npm/dev-npm.md) shows.
 
-npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `scripts/check-npm.sh` fails until all three exist, and the workflow `release.yml` runs it first.
+The program drops the settings of npm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. The program asks the registry with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
+
+npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
 
@@ -37,7 +40,7 @@ npm accepts a Trusted Publisher only for a package that exists. So the first ver
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, and the main package, which depends optionally on exactly this version of both. Each package has both licences, and each program has its third-party notices. The version is the one that the program for this machine prints. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of the program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
+`scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, the main package, which depends optionally on exactly this version of both, and `@convesoft/dev-npm`, which depends on nothing. Each package has both licences, and each program has its third-party notices. The version is the one that the program for this machine prints. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of the program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
 
 ---
 
@@ -82,7 +85,11 @@ Without the package for its platform in exactly its own version, or on a platfor
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`scripts/publish-npm.sh` publishes the main package after npm shows both others. It skips a package that npm has with the same content. If npm has one with other content, or shows no checksum for it, the script stops before it publishes anything. It also stops if npm does not answer a question. A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. The registry is always `registry.npmjs.org`. With `--dry-run`, it publishes nothing.
+`dev-npm publish` publishes every tarball in a directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
+
+It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another access, registry or dist-tag than the program uses, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
+
+A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
 
 ## Decisions
 
