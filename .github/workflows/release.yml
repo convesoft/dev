@@ -40,8 +40,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if problem="$(dev npm check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 @convesoft/dev \
-            @convesoft/dev-npm-linux-x64 @convesoft/dev-npm-linux-arm64 @convesoft/dev-npm 2>&1)"; then exit; fi
+          if problem="$(dev npm check 2>&1)"; then exit; fi
           if [ "$DRY_RUN" = true ]; then
             echo "::warning::This could not be published. $problem"
           else
