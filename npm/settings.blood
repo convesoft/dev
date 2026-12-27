@@ -43,13 +43,16 @@ fn has_control(text: str) -> bool {
     false
 }
 
+/// npm can take a value that starts with `-` for an option, also behind a `=`. So no such name is accepted.
+// @mara implements REQ-NPM-SETTINGS
 fn workflow_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && !name.contains("/") && !has_control(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
+    if value is .Str { v: name } && !name.contains("/") && !name.starts_with("-") && !has_control(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
     fail invalid(at, "must be the name of a file in .github/workflows, such as \"release.yml\".")
 }
 
+// @mara implements REQ-NPM-SETTINGS
 fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && !name.trim().is_empty() && !has_control(name) { return name.clone() }
+    if value is .Str { v: name } && !name.trim().is_empty() && !name.starts_with("-") && !has_control(name) { return name.clone() }
     fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
 }
 

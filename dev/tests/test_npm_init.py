@@ -305,7 +305,7 @@ class Init(DevTest):
         self.assertEqual(repository.state["confirmed"], 1)
         manifest = {"name": "@me/tool", "version": "0.0.0-bootstrap.0", "description": "Placeholder. The first release follows.", "repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}, "os": ["none"]}
         self.assertEqual(repository.state["manifest"], manifest)
-        for text in ("release.yml in me/tool on GitHub", "Environment    release\n", "create   @me/tool-linux-x64\ncreate   @me/tool\n", "created @me/tool\n", "Done: release.yml in me/tool may publish 2 packages.", "within two days", "Nobody has to approve it.", "gh workflow run release.yml"):
+        for text in ("release.yml in me/tool on GitHub", "Environment    release\n", "create   @me/tool-linux-x64\ncreate   @me/tool\n", "created @me/tool\n", "Done: release.yml in me/tool may publish 2 packages.", "within two days", "Nobody has to approve it.", "start the workflow release.yml on GitHub"):
             self.assertIn(text, shown)
         self.assertNotIn(SECRET, shown)
         self.is_clean(repository)
@@ -431,9 +431,41 @@ class Init(DevTest):
         repository = self.repository()
         repository.change(broken="logout")
         status, shown = repository.init()
-        self.assertEqual((status, repository.folders()), (0, []))
+        self.assertEqual((status, repository.folders()), (1, []))
+        self.assertEqual(repository.publishers(), {name: [OWN] for name in NEW})
         self.assertIn("npm could not end the login of this setup. Delete the newest token on https://www.npmjs.com", shown)
         self.assertNotIn(SECRET, shown)
+
+        # A signal while npm ends the login.
+        repository = self.repository()
+        (repository.folder / "hold").write_text("logout")
+        status, shown = repository.init(signals=signal.SIGINT)
+        self.assertEqual((status, repository.folders()), (1, []), shown)
+        self.assertIn("npm could not end the login of this setup.", shown)
+
+    # @mara verifies REQ-NPM-INIT
+    def test_package_that_npm_hides_keeps_its_publisher(self):
+        # An earlier run created it, but npm does not show it yet.
+        repository = self.repository()
+        other = {**OWN, "file": "other.yml"}
+        repository.put(NEW[0], other, version="0.0.0-stage")
+        packages = repository.state["packages"]
+        packages[NEW[0]]["hidden"] = 1
+        repository.change(packages=packages, staged=[NEW[0]])
+        status, shown = repository.init()
+        self.assertEqual((status, repository.publishers()), (1, {NEW[0]: [other], NEW[1]: [OWN]}), shown)
+        self.assertIn(f"{NEW[0]} has another publisher, so nothing changed there.", shown)
+        self.is_clean(repository)
+
+    # @mara verifies REQ-NPM-INIT
+    def test_new_publisher_of_an_old_package_expires_too(self):
+        repository = self.repository()
+        for name in NEW:
+            repository.put(name)
+        status, shown = repository.init()
+        self.assertEqual((status, repository.publishers()), (0, {name: [OWN] for name in NEW}), shown)
+        self.assertIn("within two days", shown)
+        self.assertNotIn("placeholder", shown)
 
     # @mara verifies REQ-NPM-INIT
     def test_publisher_waits_until_npm_shows_the_package(self):

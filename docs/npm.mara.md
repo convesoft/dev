@@ -199,7 +199,7 @@ After a stop at any point, the same command continues with what is left. At the 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-The login of `dev-npm init` belongs to this one run. npm keeps it in a temporary folder that only the user can open. No login in a file or variable of the user is used, changed or revoked. At the end, also after a failure or a signal, npm revokes the login and the program removes the folder. If npm cannot revoke it, the program says where to do it. Only SIGKILL leaves the folder behind.
+The login of `dev-npm init` belongs to this one run. npm keeps it in a temporary folder that only the user can open. No login in a file or variable of the user is used for it, changed or revoked. Only the questions which packages exist are asked like those of `dev-npm check`, with the usual settings of npm. At the end, also after a failure or a signal, npm revokes the login and the program removes the folder. If npm cannot revoke it, the program says where to do it. Only SIGKILL leaves the folder behind.
 
 Every question for a password, a code or a passkey comes from npm itself, on the terminal of the user. The program never asks for one, and prints none.
 
@@ -314,7 +314,7 @@ Rejected:
 | Status | Accepted |
 | Justifies | [REQ-NPM-LOGIN](#01MAW7TN40T3BVNP2YQX9T1QS0) |
 
-Each call of npm in `dev-npm init` names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
+Each call of npm in `dev-npm init`, except `npm view`, names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
 
 Rejected:
 

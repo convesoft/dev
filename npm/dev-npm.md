@@ -43,7 +43,7 @@ Then run `dev npm init`, or `dev npm init --dry-run` to only see the plan. It cr
 
 - It needs npm 11.15 or later, also with `client = "pnpm"`, a terminal, and an npm account with two-factor authentication. The remote `origin` must lead to github.com.
 - npm asks you to log in and then to confirm. Choose there to skip further questions for 5 minutes.
-- Publish the first release within two days. After that, npm no longer accepts the workflow. Remove it with `npm trust revoke`, and run `init` again.
+- Publish the next release within two days. After that, npm no longer accepts the workflow. Remove it with `npm trust revoke`, and run `init` again.
 - It never changes a publisher that is there already. If a package has only others, `init` says how to remove them.
 - It is safe to repeat, and continues after a stop.
 - The login is only for this run and ends with it. It does not touch your `.npmrc` and does not read it either. Behind a proxy, set `HTTPS_PROXY`.

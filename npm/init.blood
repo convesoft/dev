@@ -11,6 +11,9 @@ struct Publisher { repository: str, workflow: str, environment: Option<str> }
 /// A package to set up. If it `is_new`, its first release is still to come.
 struct Target { name: str, is_missing: bool, is_new: bool }
 
+/// What a setup did: the packages that got the publisher, and what to do about those with others.
+struct Outcome { changed: Vec<str>, conflicts: Vec<str> }
+
 /// A publisher that npm shows. `publisher` is `None` for another service than GitHub, or without the right to publish.
 @derive(std.Eq, std.Show)
 struct Shown { id: str, publisher: Option<Publisher> }
@@ -32,7 +35,8 @@ fn publisher_of(settings: Settings) -> Publisher needs { std.sys.Env, std.sys.Fs
         root = parent
     }
     let file = std.path.join(root, ".github/workflows/$workflow")
-    if !(std.sys.Fs.exists(file) ?? false) { fail failure("There is no workflow $file. Create it, or correct workflow in [extension.npm] of dev.toml.") }
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
+    if !(found is .Ok(stat) && stat.kind is .File) { fail failure("There is no workflow $file. Create it, or correct workflow in [extension.npm] of dev.toml.") }
     let out = dev.checkout.ask(root, ["remote", "get-url", "--", "origin"]) catch { dev.checkout.Refused { message } => fail failure("Cannot find the address of the remote origin: $message") }
     // The address can hold a password, so no message shows it.
     let wrong = "The remote origin does not lead to a repository on github.com. dev npm init works only with GitHub Actions there."
@@ -105,10 +109,10 @@ fn reason(answer: Answer) -> str {
     if !text.is_empty() { ": $text" } else if !answer.err.is_empty() { ": ${answer.err}" } else { "." }
 }
 
-/// Creates the package `name`, if no earlier run did.
+/// Creates the package `name`. Returns `false` if an earlier run did, so it can have publishers already.
 // @mara implements REQ-NPM-INIT
 // @mara implements ADR-NPM-STAGE
-fn create(folder: str, publisher: Publisher, name: str) needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+fn create(folder: str, publisher: Publisher, name: str) -> bool needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
     let place = "$folder/placeholder"
     let manifest = "{\"name\": \"$name\", \"version\": \"$PLACEHOLDER\", \"description\": \"Placeholder. The first release follows.\", \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/${publisher.repository}.git\"}, \"os\": [\"none\"]}\n"
     try {
@@ -116,8 +120,12 @@ fn create(folder: str, publisher: Publisher, name: str) needs { std.sys.Fs, std.
         std.sys.write_text("$place/package.json", manifest)?
     } catch { std.sys.IoError { path, kind } => fail failure("Cannot write $path: $kind.") }
     let staged = Machine.ask(own_call(folder, ["stage", "publish", place, "--access=public", "--tag=bootstrap", "--ignore-scripts", "--dry-run=false", "--json"]))?
-    if staged.status != 0 && !is_staged(folder, name)? { fail failure("npm did not create $name${reason(staged)}") }
+    if staged.status != 0 {
+        if is_staged(folder, name)? { return false }
+        fail failure("npm did not create $name${reason(staged)}")
+    }
     print("created $name")?
+    true
 }
 
 /// Whether the placeholder of the package `name` waits on npm already.
@@ -215,20 +223,21 @@ fn conflict(name: str, others: Vec<Shown>) -> str {
 }
 
 /// Creates what is missing, and names the publisher of each package. npm asks for a confirmation only
-/// from the first `npm trust` on, so nothing slow comes after it. Returns the packages with other publishers.
+/// from the first `npm trust` on, so nothing slow comes after it.
 // @mara implements REQ-NPM-INIT
-fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
-    for package in packages { if package.is_missing { create(folder, publisher, package.name)? } }
+fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Outcome needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let created: Vec<str> = []
+    for package in packages { if package.is_missing && create(folder, publisher, package.name)? { created.push(package.name.clone()) } }
     for package in packages { if package.is_missing { wait_until_there(package.name)? } }
     let conflicts: Vec<str> = []
     let changed: Vec<str> = []
     for package in packages {
-        if !package.is_missing { continue }
+        if !created.contains(package.name) { continue }
         allow(folder, publisher, package.name)?
         changed.push(package.name.clone())
     }
     for package in packages {
-        if package.is_missing { continue }
+        if created.contains(package.name) { continue }
         let there = confirmed_publishers_of(folder, package.name)?
         if there.is_empty() {
             allow(folder, publisher, package.name)?
@@ -249,17 +258,18 @@ fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> 
         }
         if !has(there, publisher) { fail failure("npm accepted the publisher of $name, but does not show it. Run this again.") }
     }
-    conflicts
+    Outcome { changed, conflicts }
 }
 
-/// Lets npm revoke the login. Without one, there is nothing to do.
+/// Lets npm revoke the login, and returns whether none is left. Without one, there is nothing to do.
 // @mara implements REQ-NPM-LOGIN
-fn log_out(folder: str) needs { std.sys.Stdio, Machine } {
+fn log_out(folder: str) -> bool needs { std.sys.Stdio, Machine } {
     let done = try {
         let answer = Machine.ask(own_call(folder, ["logout", "--json"]))?
         answer.status == 0 || problem_in(answer).code == "ENEEDAUTH"
     } catch { Failure { .. } => false, Stopped { .. } => false }
     if !done { std.sys.Stdio.eprintln("dev-npm: npm could not end the login of this setup. Delete the newest token on https://www.npmjs.com, under Access Tokens.") }
+    done
 }
 
 /// A folder that only the user can open.
@@ -286,23 +296,33 @@ pub fn init(settings: Settings, dry_run: bool) needs { std.sys.Clock, std.sys.En
     let folder = private_folder()?
     defer std.r#test.TempDir.close_quiet(move folder)
     let path = folder.path().clone()
-    // A login that stopped can be saved already.
-    defer log_out(path)
-    if Machine.show(own_call(path, ["login", "--auth-type=web"]))? != 0 { fail failure("npm did not log in. Nothing changed.") }
-    let conflicts = set_up(path, publisher, packages)?
-    finish(publisher, packages, conflicts)?
+    // A login that stopped can be saved already, so every end logs out.
+    try {
+        if Machine.show(own_call(path, ["login", "--auth-type=web"]))? != 0 { fail failure("npm did not log in. Nothing changed.") }
+        finish(publisher, packages, set_up(path, publisher, packages)?)?
+    } catch {
+        Failure { message } => {
+            let _ = log_out(path)
+            fail failure(message)
+        }
+        Stopped { ended } => {
+            let _ = log_out(path)
+            fail Stopped { ended }
+        }
+    }
+    if !log_out(path) { fail failure("The packages are set up, but the login of this setup is still valid.") }
 }
 
 /// Says what is set up and what follows.
-fn finish(publisher: Publisher, packages: Vec<Target>, conflicts: Vec<str>) needs { std.sys.Stdio } fails { Failure } {
+fn finish(publisher: Publisher, packages: Vec<Target>, outcome: Outcome) needs { std.sys.Stdio } fails { Failure } {
     let is_new = false
     for package in packages { if package.is_new { is_new = true } }
-    let count = packages.len() - conflicts.len()
+    let count = packages.len() - outcome.conflicts.len()
     print("\nDone: ${publisher.workflow} in ${publisher.repository} may publish ${if count == 1 { "1 package" } else { "$count packages" }}.")?
-    if is_new {
-        print("Publish the first release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
-        print("npm keeps a staged placeholder $PLACEHOLDER of each new package. Nobody has to approve it.")?
+    if is_new || !outcome.changed.is_empty() {
+        print("Publish the next release within two days. After that, npm no longer accepts the workflow. Then remove it with `npm trust revoke`, and run this again.")?
     }
-    if !conflicts.is_empty() { fail failure(std.text.join(conflicts, "\n")) }
-    print("Next, start the workflow: gh workflow run ${publisher.workflow}")?
+    if is_new { print("npm keeps a staged placeholder $PLACEHOLDER of each new package. Nobody has to approve it.")? }
+    if !outcome.conflicts.is_empty() { fail failure(std.text.join(outcome.conflicts, "\n")) }
+    print("Next, start the workflow ${publisher.workflow} on GitHub.")?
 }
