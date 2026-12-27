@@ -1,6 +1,6 @@
 ---
 title: Create npm packages and their Trusted Publisher with dev npm init
-status: draft
+status: in-progress
 type: feature
 parent: dev-a5z5we
 blocked_by:
@@ -20,3 +20,22 @@ Find out first, in the documentation of npm: how often npm asks for the passkey,
 This needs npm also with `client = "pnpm"`: `npm trust` exists, and no such command was found in pnpm 12.21.
 
 The names come from the same settings as for `pack` (dev-7jxs8q): each `[[extension.npm.package]]` and its platform packages. So agree on those keys before `init` is built. For ripple these are three packages, and npm has none of them yet.
+
+## Findings
+
+From the documentation and source of npm, read on 2026-12-27 with npm 11.21 and 12.2. Not tried unless it says so.
+
+- `npm stage publish` creates a package that does not exist. npm then publishes a placeholder `0.0.0-stage` of its own, and the uploaded version waits for an approval. It asks for no second factor. So a placeholder of our own is unnecessary. The history of `@convesoft/dev` on npm shows this version 76 seconds before our own placeholder.
+- `npm trust github` needs npm 11.15, a package that exists and a login with a second factor. It has `--dry-run` and `--json`. `npm trust list NAME` shows what there is, and can ask for the second factor too.
+- npm drops a publisher that has not published within two days. It must then be removed with `npm trust revoke` and added again.
+- The page for the second factor of `npm trust` offers to ask no more for 5 minutes. Whether that also covers other commands is unknown.
+- The question for the second factor needs a terminal on standard input and output, so `dev-npm` must not capture the output of these calls.
+- `npm login` opens the browser. With `--userconfig FILE`, the login stays out of `~/.npmrc`.
+- pnpm 12 has `stage`, but no `trust`. `pnpm trust` starts another program of the system.
+
+## Design
+
+- `[extension.npm]` gets `workflow`, such as `release.yml`, and `environment`. Both belong to the repository, and `init` needs them.
+- `[[extension.npm.package]]` gets `name` and `platforms` here. dev-7jxs8q adds the other keys.
+- `init` logs in with a settings file of its own in a temporary folder, and logs out at the end.
+- For each package that npm lacks, it stages a placeholder and then sets the publisher. For each that exists, it sets the publisher only if none is there, and never changes another one.
