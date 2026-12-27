@@ -96,3 +96,7 @@ Proof: `dev checks` passed with 406 program tests, and the tests of steps passed
 The eighth review found that the same case still lost output if a `long_running` step took part. Now `dev` joins both outputs at the start of a call with several steps if they lead to the same place, so steps, servers and its own lines share one position. Two tests needed three CPU threads and now need two.
 
 Proof: `dev checks` passed with 407 program tests, and the tests of steps passed 24 times in a row, 6 suites at once, and with two CPUs.
+
+The ninth review found two defects, both fixed with tests: the order of the output was lost with `2>/dev/tty`, because a terminal has more than one name, and the processes that wait for output woke up hundreds of times per second. `poll` was declared with a count, but Blood passes the length of a slice by itself, so the count arrived as the time limit.
+
+Proof: `dev checks` passed with 409 program tests, and the tests of steps passed 24 times in a row, 6 suites at once, and with two CPUs.

@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import resource
 import shlex
 import signal
@@ -70,6 +71,18 @@ class Parallel(DevTest):
         while not found():
             self.assertLess(time.monotonic(), end, what)
             time.sleep(0.01)
+
+    def is_helper(self, pid):
+        """Whether `pid` runs `dev` for this test."""
+        try:
+            return os.path.samefile(f"/proc/{pid}/exe", self.dev) and f"DEV_RUNTIME_DIR={self.root}/".encode() in pathlib.Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            return False
+
+    @staticmethod
+    def wakeups(pid):
+        """How often `pid` stopped to wait."""
+        return int(re.search(r"^voluntary_ctxt_switches:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text(), re.M)[1])
 
     @staticmethod
     def unread(pipe):
@@ -388,6 +401,38 @@ needs = ["a"]
                 pathlib.Path("log").unlink(missing_ok=True)
                 ran = subprocess.run(["sh", "-c", f'"$0" b {redirection}', self.dev], env=self.environment, timeout=30)
                 self.assertEqual((ran.returncode, scoped(pathlib.Path("log").read_text())), (0, expected))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_outputs_to_the_same_terminal_keep_their_order(self):
+        self.prepare("""format = 1
+[task.a]
+run = "sh -c 'echo one; echo two >&2; echo three'"
+[task.b]
+run = "true"
+needs = ["a"]
+""")
+        # `/dev/tty` is a file of its own that leads to the same terminal.
+        for redirection in ("", "2>/dev/tty", ">/dev/tty"):
+            with self.subTest(redirection):
+                shown = self.terminal(["sh", "-c", f'"$DEV" b {redirection}; sleep .1'], b"")[1]
+                self.assertIn(b"one\r\ntwo\r\nthree\r\n", shown)
+
+    # @mara verifies ADR-STEP-PROCESS
+    def test_quiet_steps_cost_nothing(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
+        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ]; do sleep .02; done' & echo a >>started")
+        self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
+        call = self.begin("b")
+        self.until_started("a", "b")
+        # `dev` itself, the printer and the worker of `b`, and the process that reads what `a` left running.
+        helpers = [pid for pid in map(int, filter(str.isdecimal, os.listdir("/proc"))) if self.is_helper(pid)]
+        self.assertEqual(len(helpers), 4)
+        before = [self.wakeups(pid) for pid in helpers]
+        time.sleep(1)
+        for pid, count in zip(helpers, before):
+            self.assertLess(self.wakeups(pid) - count, 10, pathlib.Path(f"/proc/{pid}/stat").read_text())
+        self.end("b")
+        self.said(call)
 
     # @mara verifies REQ-LONG-RUNNING
     # @mara verifies REQ-STREAMS

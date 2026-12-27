@@ -11,6 +11,11 @@ pub struct SigInfo { signo: i32, errno: i32, code: i32, pad: i32, rest: [u64; 14
 @repr(C)
 pub struct TimeSpec { sec: i64, nsec: i64 }
 
+@derive(Copy)
+/// The number of a device.
+@repr(C)
+pub struct Device { pub number: u32 }
+
 /// The calls that `std.sys` does not offer.
 pub extern service Libc {
     fn sigtimedwait(@ptr set: [u64], mut info: SigInfo, timeout: TimeSpec) -> i32 fails { std.os.Errno } = "sigtimedwait";
@@ -35,11 +40,13 @@ pub extern service Libc {
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write";
     fn sysconf(name: i32) -> i64 = "sysconf";
     fn isatty(fd: i32) -> i32 = "isatty";
+    fn ioctl(fd: i32, request: u64, mut device: Device) -> i32 fails { std.os.Errno } = "ioctl";
     /// `dev` has only one thread, so the child can go on like its parent.
     fn fork() -> i32 fails { std.os.Errno } = "fork";
     fn exit(status: i32) = "_exit";
     fn setsid() -> i32 = "setsid";
-    fn poll(mut fds: [std.os.PollFd], count: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    /// The length of `fds` is an argument of its own in C, as for `read`.
+    fn poll(mut fds: [std.os.PollFd], ms: i32) -> i32 fails { std.os.Errno } = "poll";
     fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     fn flock(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock";
     fn pread(fd: i32, mut into: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";

@@ -1,6 +1,6 @@
 Package {
     name: "dev"
     entry: "dev.main"
-    ffi: Ffi { symbols: ["sigtimedwait", "prctl", "getpgrp", "getpid", "raise", "setenv", "umask", "unsetenv", "chdir", "posix_spawnp", "faccessat", "memfd_create", "fcntl", "dup2", "close", "read", "write", "execv", "sysconf", "isatty", "fork", "_exit", "poll", "open", "flock", "pread", "pwrite", "setsid"] }
+    ffi: Ffi { symbols: ["sigtimedwait", "prctl", "getpgrp", "getpid", "raise", "setenv", "umask", "unsetenv", "chdir", "posix_spawnp", "faccessat", "memfd_create", "fcntl", "dup2", "close", "read", "write", "execv", "sysconf", "isatty", "ioctl", "fork", "_exit", "poll", "open", "flock", "pread", "pwrite", "setsid"] }
     deps: [Dep { name: "toml", source: .Blood }, Dep { name: "semver", source: .Blood }]
 }

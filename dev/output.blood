@@ -18,6 +18,7 @@ namespace dev.output
 const LOCK_EX: i32 = 2
 const F_GETPIPE_SZ: i32 = 1032
 const F_SETFL: i32 = 4
+const TIOCGDEV: u64 = 0x80045432
 const EINTR: i32 = 4
 const EAGAIN: i32 = 11
 const SIGPIPE: i32 = 13
@@ -134,7 +135,7 @@ fn write(fd: i32, bytes: [u8]) needs { dev.process.Libc } fails { std.os.Errno }
 fn wait(fds: Vec<std.os.PollFd>, ms: i32) -> Vec<bool> needs { dev.process.Libc } {
     let asked = fds.clone()
     let count = asked.len()
-    let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, count), count, ms) ?? 0
+    let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, count), ms) ?? 0
     [one.revents != 0 for one in asked]
 }
 
@@ -167,7 +168,17 @@ pub fn join() -> bool needs { std.sys.Fs, dev.process.Libc } {
     together
 }
 
-fn is_together() -> bool needs { std.sys.Fs } {
+/// The number of the terminal behind `fd`, or 0 if it is none. `/dev/tty` is another name for a terminal,
+/// so a file does not tell.
+fn terminal_of(fd: i32) -> u32 needs { dev.process.Libc } {
+    let device = dev.process.Device { number: 0 }
+    let _: i32 = dev.process.Libc.ioctl(fd, TIOCGDEV, mut device) ?? 0
+    device.number
+}
+
+fn is_together() -> bool needs { std.sys.Fs, dev.process.Libc } {
+    let terminal = terminal_of(dev.process.STDOUT)
+    if terminal != 0 { return terminal == terminal_of(dev.process.STDERR) }
     let .Ok(out) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/1"))) else { return false }
     let .Ok(err) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/2"))) else { return false }
     out.dev == err.dev && out.inode == err.inode
