@@ -5,7 +5,6 @@ type: task
 parent: dev-hk4ag9
 blocked_by:
   - dev-ncnk2v
-  - dev-ja9289
 created_at: 2026-12-27T13:00:42Z
 ---
 
@@ -16,3 +15,5 @@ Each step on a machine needs the yes of the operator.
 - [ ] Each machine gets the settings file and the new version of `dev` in one step
 - [ ] Then Berth's hooks and program are removed
 - [ ] `dev status` shows the tasks of each machine
+
+Berth has no rule for two tasks of one repository either, so this does not wait for dev-ja9289. It comes after 0.4.0.

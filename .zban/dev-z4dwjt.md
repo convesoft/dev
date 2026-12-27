@@ -14,7 +14,7 @@ The program runs where the right to publish is, so it needs `thermo-nuclear-revi
 
 - [x] The program replaces `scripts/publish-npm.sh` and `scripts/check-npm.sh`, and `dev` publishes with it from its own checkout
 - [x] `scripts/pack-npm.sh` and `release.yml` pack, test and publish it with the other packages, in the version of `dev`
-- [ ] The name exists on npm with its Trusted Publisher. This needs the login of the operator
+- [x] The name exists on npm with its Trusted Publisher. This needs the login of the operator
 
 berth and mara repeat most of this logic. They differ in how long they wait for npm to show a package: 5 and 30 minutes.
 
