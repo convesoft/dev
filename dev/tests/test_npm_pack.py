@@ -156,8 +156,7 @@ class Pack(PackTest):
         self.pack_tool("shell", NOTICES + 'files = ["docs"]\n')
         before = self.bytes()
         inode = self.tarballs.stat().st_ino
-        # Other settings, another umask, other modes and times, and pnpm as the client.
-        self.declare(self.tool("shell", more=NOTICES + 'files = ["docs"]\n'), top='client = "pnpm"\n')
+        # Other settings, another umask, other modes and times.
         self.program(f"linux-{OWN}").chmod(0o755)
         settings = {"npm_config_dry_run": "true", "NPM_CONFIG_JSON": "true", "npm_config_pack_destination": "/nowhere", "TAR_OPTIONS": "--exclude=*"}
         self.packed(umask=0o077, env={**self.environment, **settings})
@@ -239,6 +238,9 @@ class Pack(PackTest):
             ({"files": ["dist", "lib/**/*.js"]}, '@me/tool has nothing for lib/**/*.js, which "files"'),
             ({"exports": {"./*": "./lib/*.js"}}, '@me/tool has nothing for ./lib/*.js, which "exports"'),
             ({"imports": {"#help": "./dist/help.js"}}, '@me/tool lacks ./dist/help.js, which "imports"'),
+            ({"browser": {"./dist/index.js": "./dist/web"}}, '@me/tool lacks ./dist/web, which "browser"'),
+            ({"esnext": "dist/next.js"}, '@me/tool lacks dist/next.js, which "esnext"'),
+            ({"typesVersions": {"<5.0": {"*": ["ts4/*"]}}}, '@me/tool has nothing for ts4/*, which "typesVersions"'),
             ({"dependencies": {"near": "../near"}}, '@me/tool depends on near as "../near"'),
             ({"dependencies": {"near": "near-1.0.0.tgz"}}, '@me/tool depends on near as "near-1.0.0.tgz"'),
             ({"publishConfig": {"tag": "beta"}}, '@me/tool names the dist-tag "beta" in its package.json'),
@@ -250,7 +252,10 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
-        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}}):
+        self.write("packages/tool/dist/types/index.d.ts", "")
+        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}},
+            {"browser": {"./dist/index.js": "./dist/index", "util": False, "fs": "other"}, "unpkg": "dist/index.js", "typesVersions": {"<5.0": {"*": ["ts4/*", "dist/*"], "one": ["dist/index"], "two": ["dist/types/index.js"]}, "*": {}}},
+        ):
             with self.subTest(fields):
                 self.library(**fields)
                 self.packed()
