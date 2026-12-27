@@ -3,6 +3,7 @@
 | Command | What it does |
 | --- | --- |
 | `dev <task>` | Run a declared task |
+| `dev <name>` | Run the [extension](adapters.mara.md) `dev-<name>`, if no task has that name |
 | `dev list` | Show tasks and variants |
 | `dev setup` | Prepare a checkout or worktree |
 | `dev cleanup` | Undo what setup created outside the checkout |
@@ -48,7 +49,7 @@ A command runs in the repository root, even if you call `dev` from another direc
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name is an error, and no process starts.
+`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name starts nothing in the repository. It runs an [extension](adapters.mara.md) if one has that name, and is an error otherwise.
 
 ---
 

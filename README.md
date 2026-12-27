@@ -51,6 +51,8 @@ dev release publish            # after the merge: the tag, your publish command 
 
 `publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/dev-npm.md) publishes the tarballs that you built, so you need no script of your own.
 
+A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
+
 `dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
 
 ## Install

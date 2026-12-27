@@ -180,11 +180,14 @@ fn variants_of(at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
     variants
 }
 
+/// Whether `name` is a command of `dev`, also of a later version.
+fn is_own_command(name: str) -> bool { name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" }
+
 fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     check_name("task", "[task]", name)?
     let at = "task.$name"
     // @mara implements REQ-RESERVED-NAMES
-    if name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" {
+    if is_own_command(name) {
         fail invalid(at, "has the name of a command of dev. Rename the task.")
     }
     let settings = no_settings()

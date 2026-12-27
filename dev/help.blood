@@ -24,10 +24,13 @@ pub fn general() -> str {
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
 
+    dev NAME also runs the program dev-NAME, if no task has that name. It gets all words after NAME,
+    also --plan and --help, and decides what they mean.
+
     Everything after -- goes to the task unchanged. Every command accepts --help.
 
-    With --plan, a call prints the commands that it would run, and starts none of them. --json prints
-    the plan as JSON.
+    With --plan, the call of a task prints the commands that it would run, and starts none of them.
+    --json prints the plan as JSON.
 
     With --affected, a call runs nothing if no file changed since the base commit. Otherwise each task
     runs its affected command from dev.toml, or its usual one. The base commit is where HEAD left the
