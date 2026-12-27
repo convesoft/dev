@@ -73,7 +73,7 @@ fn start_of(pattern: dev.version.Pattern, known: dev.history.History, version: s
 /// The notes of `version`, which `plan` and `publish` share.
 // @mara implements REQ-RELEASE-NOTES
 pub fn notes(root: str, pattern: dev.version.Pattern, known: dev.history.History, version: semver.Version) -> str needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused, dev.history.Unknown } {
-    dev.notes.write(dev.history.commits(root, known.head, start_of(pattern, known, version)?)?)
+    dev.notes.write(version.to_str(), dev.history.date(root, known.head)?, dev.history.commits(root, known.head, start_of(pattern, known, version)?)?)
 }
 
 /// The next release of the repository, as `want` asks for it. It runs `read_version` and asks Git,

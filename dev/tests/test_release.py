@@ -1,4 +1,5 @@
 """Checks `dev release` in real Git repositories."""
+import datetime
 import json
 import os
 import pathlib
@@ -7,7 +8,7 @@ import shutil
 import signal
 import subprocess
 
-from support import DevTest, commit, git
+from support import DevTest, commit, git, title
 
 RELEASE = """format = 1
 
@@ -107,7 +108,7 @@ class Release(DevTest):
         fix, feat, breaking = self.add("fix: a", "feat: b", "refactor!: c")
         self.remote("only")
         before = self.state()
-        notes = f"## Breaking changes\n\n- c ({breaking})\n\n## Features\n\n- b ({feat})\n\n## Fixes\n\n- a ({fix})"
+        notes = f"{title('0.2.0')}\n\n### ⚠️ Breaking Changes\n\n- c ({breaking})\n\n### 🚀 Features\n\n- b ({feat})\n\n### 🩹 Fixes\n\n- a ({fix})\n\n### ❤️ Thank You\n\n- t"
         env = {"SHARED": "yes"}
         read = ["sh", "-c", "echo read:$SHARED:$PWD >> ../log; cat version"]
         self.assertEqual(self.plan(), {
@@ -143,7 +144,7 @@ class Release(DevTest):
         git("tag", "v0.1.0")
         self.add("fix: a")
         git("tag", "v0.1.1-rc.1")
-        self.assertEqual(self.plan("--pre", "rc")["notes"], "")
+        self.assertEqual(self.plan("--pre", "rc")["notes"], title("0.1.1-rc.2"))
         text = self.call("release", "plan", "--pre", "rc").stdout
         self.assertIn("run: npm draft=false body= --tag=x0.1.1-rc.2\n", text)
         self.assertIn("-F draft=false -f make_latest=false -f body=NOTES ", text)
@@ -249,7 +250,7 @@ class Release(DevTest):
         git("tag", "v0.2.0-rc.1")
         two, = self.add("fix: two")
         plan = self.plan("--pre=rc")
-        self.assertEqual((plan["next"], plan["since"], plan["notes"]), ("0.2.0-rc.2", "v0.2.0-rc.1", f"## Fixes\n\n- two ({two})"))
+        self.assertEqual((plan["next"], plan["since"], plan["notes"]), ("0.2.0-rc.2", "v0.2.0-rc.1", f"{title('0.2.0-rc.2')}\n\n### 🩹 Fixes\n\n- two ({two})\n\n### ❤️ Thank You\n\n- t"))
         # The release itself has the notes of its prereleases too.
         plan = self.plan()
         self.assertEqual((plan["next"], plan["prerelease"], plan["since"]), ("0.2.0", False, "v0.1.0"))
@@ -405,7 +406,10 @@ class Release(DevTest):
         self.add("fix: ä", "feat: b", "c")
         expected = self.plan()
         config = pathlib.Path(self.base, "config")
-        config.write_text("""
+        names = pathlib.Path(self.base, "names")
+        names.write_text("Other <t@example.invalid>\n")
+        config.write_text(f"""
+            [mailmap]\nfile = {names}\nblob = {git('hash-object', '-w', names)}
             [color]\nui = always\n[core]\nabbrev = 40\npager = false\ncommentChar = c
             [i18n]\nlogOutputEncoding = UTF-16\n[log]\nshowSignature = true\ndate = relative\n[format]\npretty = %H
             [versionsort]\nsuffix = -\n[tag]\nsort = -refname\ngpgSign = true\n[pager]\nrev-list = false
@@ -437,12 +441,41 @@ class Release(DevTest):
         self.raw(b"feat: last\n\nIt is no BREAKING CHANGE: it only adds.")
         plan = self.plan()
         self.assertEqual(plan["next"], "1.1.0")
-        self.assertEqual(len([line for line in plan["notes"].splitlines() if line.startswith("- ")]), 5)
+        self.assertEqual(len([line for line in plan["notes"].splitlines() if line.startswith("- ")]), 6)
         self.assertIn("- café (", plan["notes"])
         text = self.call("release", "plan").stdout
         self.assertFalse([c for c in text if (ord(c) < 32 and c != "\n") or 127 <= ord(c) < 160])
         self.raw(b"x\n\nBREAKING CHANGE: \xff")
         self.assertEqual(self.next(), "2.0.0")
+
+    # @mara verifies REQ-RELEASE-NOTES
+    def test_date_of_the_commit_in_utc(self):
+        for made, shown in {"2020-01-01T01:00:00+0900": "2019-12-31", "2019-12-31T22:00:00-0500": "2020-01-01"}.items():
+            tree = git("rev-parse", "HEAD^{tree}")
+            seconds = f"{int(datetime.datetime.strptime(made, '%Y-%m-%dT%H:%M:%S%z').timestamp())} {made[-5:]}"
+            data = f"tree {tree}\nparent {self.first}\nauthor t <t> 1 +0000\ncommitter t <t> {seconds}\n\nfix: a\n"
+            git("reset", "-q", subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], input=data, capture_output=True, check=True, text=True).stdout.strip())
+            for zone in ("UTC0", "XXX-14", "XXX+12"):
+                with self.subTest(made=made, zone=zone):
+                    self.assertEqual(self.plan(env={**os.environ, "TZ": zone})["notes"].splitlines()[0], f"## 0.1.0 ({shown})")
+
+    # @mara verifies REQ-RELEASE-NOTES
+    def test_thanks_to_authors_and_co_authors(self):
+        def thanked():
+            return self.plan()["notes"].split("### ❤️ Thank You\n\n")[1:]
+
+        git("tag", "v0.1.0")
+        agent = "Co-authored-by: Agent <noreply@example.invalid>"
+        self.add(f"fix: a\n\nCo-authored-by: Zoé <z@example.invalid>\n{agent}")
+        for author in ("helper[bot] <1+helper[bot]@example.invalid>", "Old <old@example.invalid>", "Bea <b@example.invalid>", "Bea <other@example.invalid>"):
+            git("commit", "-q", "--allow-empty", "-m", "fix: b", "--author", author)
+        self.assertEqual(thanked(), ["- Bea\n- Old\n- t\n- Zoé"])
+        pathlib.Path(".mailmap").write_text("New <new@example.invalid> <old@example.invalid>\n")
+        self.assertEqual(thanked(), ["- Bea\n- New\n- t\n- Zoé"])
+        # Nobody is left to thank.
+        git("tag", "v0.1.1")
+        git("commit", "-q", "--allow-empty", "-m", f"fix: c\n\n{agent}", "--author", "helper[bot] <h@example.invalid>")
+        self.assertEqual(thanked(), [])
 
     # @mara verifies REQ-RELEASE-PLAN
     def test_answer_of_read_version(self):

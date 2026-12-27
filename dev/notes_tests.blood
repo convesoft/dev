@@ -1,6 +1,9 @@
 namespace dev.notes
 
-fn commit(hash: str, message: str) -> Commit { Commit { hash: hash.clone(), message: message.clone() } }
+fn by(name: str, mail: str, message: str) -> Commit { Commit { hash: "1", author: Person { name: name.clone(), mail: mail.clone() }, message: message.clone() } }
+
+/// A commit that thanks nobody.
+fn commit(hash: str, message: str) -> Commit { Commit { hash: hash.clone(), author: Person { name: "", mail: "" }, message: message.clone() } }
 
 // @mara verifies REQ-RELEASE-NEXT
 test "the first line gives the kind" {
@@ -51,8 +54,8 @@ test "the strongest kind of several commits counts" {
 // @mara verifies REQ-RELEASE-NOTES
 test "the notes list every commit by its kind" {
     let commits: Vec<Commit> = [commit("1", "docs: a"), commit("2", "fix: b\n\nbody"), commit("3", "feat(cli): c (#7)"), commit("4", "plain"), commit("5", "fix!: d"), commit("6", ""), commit("7", "feat: e")]
-    assert write(commits) == "## Breaking changes\n\n- d (5)\n\n## Features\n\n- cli: c (#7) (3)\n- e (7)\n\n## Fixes\n\n- b (2)\n\n## Other changes\n\n- docs: a (1)\n- plain (4)\n-  (6)"
-    assert write([]) == ""
+    assert write("1.0.0", "2026-12-27", commits) == "## 1.0.0 (2026-12-27)\n\n### ⚠️ Breaking Changes\n\n- d (5)\n\n### 🚀 Features\n\n- **cli:** c (#7) (3)\n- e (7)\n\n### 🩹 Fixes\n\n- b (2)\n\n### 🏡 Other Changes\n\n- docs: a (1)\n- plain (4)\n-  (6)"
+    assert write("1.0.0-rc.1", "2026-12-27", []) == "## 1.0.0-rc.1 (2026-12-27)"
 }
 
 // @mara verifies REQ-RELEASE-NOTES
@@ -76,5 +79,49 @@ test "a subject shows as written and cannot hide the hash" {
         ("#12 a", "#12 a"),
         ("\u{1} \u{2}    a \u{202e}b", "a  b"),
     ] { assert literal(subject) == shown }
-    assert write([commit("1", "a <b")]).ends_with("- a \\<b (1)")
+    assert write("1.0.0", "2026-12-27", [commit("1", "a <b")]).ends_with("- a \\<b (1)")
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "a scope cannot break its bold text or the line" {
+    for (scope, shown) in [
+        ("cli", "**cli:** "),
+        ("*x*", "**\\*x\\*:** "),
+        ("**", "**\\*\\*:** "),
+        ("a b", "**a b:** "),
+        ("  a  ", "**a:** "),
+        ("\u{a0}\u{3000}a\u{2003}", "**a:** "),
+        ("\u{202e}a\tb", "**a b:** "),
+        ("@name", "**@&#8203;name:** "),
+        (":bug", "**:&#8203;bug:** "),
+        ("<b>", "**\\<b\\>:** "),
+        ("`a", "**\\`a:** "),
+        ("api: v2", "**api: v2:** "),
+        ("\u{1}", ""),
+        ("\u{a0}", ""),
+    ] { assert line_of(commit("1", "fix($scope): *b*"), .Fix) == "- $shown\\*b\\* (1)" }
+    assert line_of(commit("1", "docs(a b): c"), .Other) == "- docs(a b): c (1)"
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "the notes thank each person once" {
+    assert names_of([by("Zoe", "z@x.y", "a"), by("adam", "a@x.y", "b"), by("Zoe", "other@x.y", "c"), by("Bea", "b@x.y", "d")]) == ["adam", "Bea", "Zoe"]
+    let squashed = "feat: a\n\n* one\n\nCo-authored-by: Bea <b@x.y>\n\n* two\n\nCO-AUTHORED-BY:  Carl C. <1+carl@users.noreply.github.com> \r\nCo-authored-by: Zoe <z@x.y>"
+    assert names_of([by("Zoe", "z@x.y", squashed)]) == ["Bea", "Carl C.", "Zoe"]
+    assert write("1.0.0", "2026-12-27", [by("Zoe", "z@x.y", "a")]) == "## 1.0.0 (2026-12-27)\n\n### 🏡 Other Changes\n\n- a (1)\n\n### ❤️ Thank You\n\n- Zoe"
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "the notes thank no program and nothing without a name" {
+    assert names_of([by("helper[bot]", "1+helper[bot]@x.y", "a"), by("Helper[Bot]", "h@x.y", "b"), by("Agent", "noreply@x.y", "c"), by("Agent", "NoReply@x.y", "d"), by(" \u{a0}", "e@x.y", "e")]).is_empty()
+    for line in ["Co-authored-by: Agent <noreply@x.y>", "Co-authored-by: helper[bot] <h@x.y>", "Co-authored-by: <h@x.y>", "Co-authored-by: Bea", "Co-authored-by: Bea <b@x.y", "Co-authored-by:", "  Co-authored-by: Bea <b@x.y>", "> Co-authored-by: Bea <b@x.y>", "Reviewed-by: Bea <b@x.y>"] {
+        assert names_of([commit("1", "fix: a\n\n$line")]).is_empty()
+    }
+    assert names_of([commit("1", "Co-authored-by: Bea <b@x.y>")]).is_empty()
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "a name shows as written" {
+    let commits: Vec<Commit> = [by("*A* <b>\u{202e} @name", "a@x.y", "a"), by("1. B", "b@x.y", "b\n\nCo-authored-by: [C](http://x.y) <c@x.y>")]
+    assert write("1.0.0", "2026-12-27", commits).ends_with("### ❤️ Thank You\n\n- \\*A\\* \\<b\\>  @&#8203;name\n- 1\\. B\n- \\[C\\](http\\://x.y)")
 }

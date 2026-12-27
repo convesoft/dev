@@ -15,11 +15,12 @@ struct Tag { name: str, object: str }
 /// How `git ls-remote` ends the name of a tag in the line about what its tag object leads to.
 const PEELED: str = "^{}"
 
-/// What `git` prints. Neither replaced commits nor grafts change it, and it never asks for a password.
+/// What `git` prints, with local dates in UTC. Neither replaced commits nor grafts change it, and it
+/// never asks for a password.
 fn answer(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
     let all: Vec<str> = ["-c", "advice.graftFileDeprecated=false"]
     for word in words { all.push(word.clone()) }
-    dev.checkout.answer_with(dir, all, [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("LC_ALL", "C")])?
+    dev.checkout.answer_with(dir, all, [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("LC_ALL", "C"), ("TZ", "UTC0")])?
 }
 
 /// The tags in the lines that `git` prints for `words`: an ID, and a name below `refs/tags/`. A name
@@ -170,20 +171,29 @@ pub fn read(root: str, pattern: dev.version.Pattern, own: Option<str>) -> Histor
     fail Unknown { message: "cannot find the earlier releases: $problem" }
 }
 
+/// The date of the commit `id` in UTC, such as 2026-12-27. It is the date of the committer.
+// @mara implements REQ-RELEASE-NOTES
+pub fn date(root: str, id: str) -> str needs { std.sys.Env, std.sys.Process } fails { Unknown } {
+    let got = answer(root, ["rev-list", "--no-walk", "--no-commit-header", "--encoding=UTF-8", "--date=short-local", "--format=%cd", id.clone(), "--"]) catch { dev.checkout.Refused { message } => fail Unknown { message: "cannot read the date of the commit $id: $message" } }
+    std.text.from_utf8_lossy(got.out).trim()
+}
+
 /// The commits that `head` contains and the tag `since` does not, the newest first and without merges.
 // @mara implements REQ-RELEASE-NEXT
 // @mara implements REQ-RELEASE-NOTES
 pub fn commits(root: str, head: str, since: Option<str>) -> Vec<dev.notes.Commit> needs { std.sys.Env, std.sys.Process } fails { Unknown } {
-    // A message has no NUL, because Git ends it there. Git turns other encodings into UTF-8.
-    let words: Vec<str> = ["rev-list", "--no-merges", "--topo-order", "--no-commit-header", "--encoding=UTF-8", "--abbrev=7", "--format=%h%x00%B%x00", head.clone()]
+    // A message has no NUL, because Git ends it there. Git turns other encodings into UTF-8. The names
+    // follow the .mailmap of the repository, but not one that only this user has.
+    let words: Vec<str> = ["-c", "mailmap.file=", "-c", "mailmap.blob=", "rev-list", "--no-merges", "--topo-order", "--no-commit-header", "--encoding=UTF-8", "--abbrev=7", "--format=%h%x00%aN%x00%aE%x00%B%x00", head.clone()]
     if since is .Some(tag) { words.push("^refs/tags/$tag") }
     words.push("--")
     let got = answer(root, words) catch { dev.checkout.Refused { message } => fail Unknown { message: "cannot read the commits since the last release: $message" } }
     let fields = dev.checkout.fields(got.out)
     let out: Vec<dev.notes.Commit> = []
-    for i in 0..fields.len() / 2 {
+    for i in 0..fields.len() / 4 {
         // Git ends each entry with a line break, so the next one starts with it.
-        out.push(dev.notes.Commit { hash: std.text.from_utf8_lossy(fields[2 * i]).trim(), message: std.text.from_utf8_lossy(fields[2 * i + 1]) })
+        let texts = [std.text.from_utf8_lossy(field) for field in fields.slice(4 * i, 4 * i + 4)]
+        out.push(dev.notes.Commit { hash: texts[0].trim(), author: dev.notes.Person { name: texts[1].clone(), mail: texts[2].clone() }, message: texts[3].clone() })
     }
     out
 }
