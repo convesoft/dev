@@ -26,3 +26,20 @@ It also adds the licences, the notices and `files` such as `docs/`, and fails if
 - npm makes no command at all if the file is missing from the package. So the package needs a file in that place, which says how to allow the script.
 
 - [ ] Look at the packing of mara before promising anything there. Its package also has a library, browser files and a launcher of its own, which checks the version of glibc and Node
+
+## Approving the script in the install command
+
+The operator wants `direct` for `dev` too, with a command in the README that approves the script in advance. Tried on 2026-12-27 with esbuild, whose script also replaces its launcher, and npm 12.2 and pnpm 12.30:
+
+| Command | Works |
+| --- | --- |
+| `npm install -g --allow-scripts=NAME NAME` | Yes. An older npm, 10, runs the script anyway |
+| `npm_config_allow_scripts=NAME npm install -g NAME` | Yes |
+| `pnpm add -g --allow-build=NAME NAME` | Yes, and pnpm saves the approval in its own settings |
+| `pnpm_config_allow_builds='{"NAME":true}' pnpm add -g NAME` | Yes, and saves nothing |
+| `npm_config_allow_build`, `pnpm_config_allow_build` | No |
+
+- npm 12 blocks the script without this, and npm 11.21 only warns.
+- npm did not accept the approval for a package from a local file, so test `direct` with a registry.
+- mise does not run install scripts unless the tool has `allow_builds`, by its documentation. Not tried.
+- The CI of this repository installs with `npm ci --ignore-scripts`, so it needs a change before `dev` becomes `direct`.
