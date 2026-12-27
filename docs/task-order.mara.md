@@ -101,4 +101,4 @@ Members of a group run in parallel where their dependencies and weights allow it
 | Status | Accepted |
 | Justifies | [REQ-NEEDS](#01MAT5N01PTPYPRSV11MS31GF5) |
 
-`needs` orders steps. `depends_on` selects projects and carries releases, and it never orders steps. Rejected: deriving the order of steps from project dependencies.
+`needs` orders steps. `affected_by` selects projects and never orders steps. Rejected: deriving the order of steps from project dependencies.
