@@ -265,14 +265,16 @@ fn collect(leader: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
     .None
 }
 
+/// A relative path starts from the current directory.
+const AT_FDCWD: i32 = -100
+
 /// Whether `path` leads to a file that `dev` may execute.
 pub fn is_program(path: std.path.OsPath) -> bool needs { std.sys.Fs, Libc } {
     let .Ok(stat) = (try std.sys.Fs.stat_follow_os(path)) else { return false }
     if stat.kind != .File { return false }
     provide { std.mem.Arena } {
         try {
-            // An absolute path needs no directory.
-            Libc.faccessat(-1, std.ffi.CStr.from_bytes(path.clone().into_bytes())?, std.os.X_OK, std.os.AT_EACCESS)? == 0
+            Libc.faccessat(AT_FDCWD, std.ffi.CStr.from_bytes(path.clone().into_bytes())?, std.os.X_OK, std.os.AT_EACCESS)? == 0
         } catch { std.os.Errno { .. } => false, std.Malformed { .. } => false }
     }
 }

@@ -63,6 +63,24 @@ class Exec(DevTest):
         self.until(lambda: len(list(self.slots.glob("[0-9]*"))) == count, f"{count} tickets")
 
     # @mara verifies REQ-EXEC
+    def test_relative_program_waits_too(self):
+        self.configure("slots = 1\nwait_exclusive_secs = 0\n")
+        os.makedirs("tools", exist_ok=True)
+        os.symlink("/bin/sh", "tools/tool")
+        pathlib.Path("tools/broken").write_text("#!/no/such/interpreter\n")
+        pathlib.Path("tools/broken").chmod(0o755)
+        first = self.begin("relative")
+        self.until_started("relative")
+        for program, path in (("./tools/tool", os.environ["PATH"]), ("tool", f"tools:{os.environ['PATH']}")):
+            with self.subTest(program):
+                ran = self.exec("--exclusive", program, "-c", "echo ran", PATH=path)
+                self.assertEqual((ran.returncode, ran.stdout), (75, ""))
+        self.finish(first, "relative")
+        ran = self.exec("./tools/broken")
+        self.assertEqual(ran.returncode, 126)
+        self.assertIn("interpreter", ran.stderr)
+
+    # @mara verifies REQ-EXEC
     def test_words_from_the_command_on_are_passed_unchanged(self):
         words = ["--help", "--exclusive", "a b", "", "--", "--plan", "--variant", "x", "{args}", "$HOME", "*"]
         show = [sys.executable, "-c", SHOW]
