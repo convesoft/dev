@@ -3,6 +3,9 @@ format = 1
 [doctor]
 programs = ["python3", "clang", "node", "mara", "zban", "curl"]
 
+[setup]
+run = "scripts/setup.sh"
+
 [task.test]
 run = "scripts/test.sh"
 

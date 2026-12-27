@@ -14,8 +14,8 @@ dev-npm init                              # creates the packages and names their
 dev-npm pack 1.2.3 dist/npm               # makes the tarballs of the packages in dev.toml
 dev-npm publish 1.2.3 dist/npm --dry-run  # shows what it would publish
 dev-npm publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
-dev-npm check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
-dev-npm verify 1.2.3 @me/tool             # installs it from npm and starts it
+dev-npm check                             # fails if npm lacks a package in dev.toml
+dev-npm verify 1.2.3                      # installs them from npm and starts them
 ```
 
 Without an installation, `npx` and `pnpm dlx` do the same:

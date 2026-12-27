@@ -139,9 +139,12 @@ pub fn missing_of(client: Client, names: Vec<str>) -> Vec<str> needs { Machine }
     missing
 }
 
-/// Fails if the registry lacks one of `names`.
-pub fn check(client: Client, names: Vec<str>) needs { Machine } fails { Failure, Stopped } {
-    check_client(client)?
-    let missing = missing_of(client, names)?
+/// Fails if the registry lacks one of `names`, or of all packages in `settings`.
+// @mara implements REQ-NPM-ASK
+pub fn check(settings: Settings, names: Vec<str>) needs { Machine } fails { Failure, Stopped } {
+    let wanted = if names.is_empty() { settings.packages } else { names }
+    if wanted.is_empty() { fail failure("dev.toml names no package. Name them after check, or add [[extension.npm.package]] with name = \"@me/tool\".") }
+    check_client(settings.client)?
+    let missing = missing_of(settings.client, wanted)?
     if !missing.is_empty() { fail failure("npm does not have ${std.text.join(missing, " ")} yet. It accepts a Trusted Publisher only for a package that exists. Create them with `dev npm init`.") }
 }
