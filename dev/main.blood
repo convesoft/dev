@@ -45,7 +45,7 @@ pub fn main() -> u8 {
             let request = dev.call.parse(dev.call.read(raw)?)?
             match request {
                 // Help about `dev` itself also works outside a repository.
-                .Help { topic: .None } => show(dev.help.general()),
+                .Help { topic: .None } => show(dev.help.general(dev.docs.find())),
                 .Help { topic: .Some("list") } => show(dev.help.list()),
                 .Help { topic: .Some("exec") } => show(dev.help.exec()),
                 .Help { topic: .Some("status") } => show(dev.help.status()),

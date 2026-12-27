@@ -145,6 +145,21 @@ Every `dev` command and every task accepts `--help`, which prints its usage and 
 
 ---
 
+<a id="01MAW63AC3JCC6FM41Y83N00AM"></a>
+
+### Name the documentation of this version
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-HELP-DOCS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev --help` names the folder with the documentation that was installed with the running program. That folder exists, and its file `VERSION` holds what `dev --version` prints. Without such a folder, the help names the web page of the tag of this version. This needs no variable, so the commands that `dev` runs see none, and a `dev` that another one started names its own documentation.
+
+---
+
 <a id="01MAT5N01PJ3XB6MAYKSKRA05N"></a>
 
 ### List tasks and variants
