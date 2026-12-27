@@ -1,0 +1,54 @@
+---
+title: Publish with tasks and extensions
+status: draft
+type: feature
+parent: dev-bx7y99
+blocked_by:
+  - dev-k3yzw1
+created_at: 2026-12-27T19:53:29Z
+---
+
+Goal: each project declares what it publishes, and one `dev release publish` publishes all of it.
+
+Items: REQ-EXTENSION-TASK, ADR-EXTENSION-TASK, REQ-RELEASE-VERSION, REQ-RELEASE-PUBLISH-TASKS, ADR-RELEASE-TASKS. The operator agreed to this form on 2026-12-27.
+
+```toml
+# dev.toml at the root
+[release]
+tag = "v{version}"
+version = { extension = "cargo" }
+```
+
+```toml
+# packages/mara-npm/dev.toml
+[task.pack]
+extension = "npm"
+
+[task.publish]
+extension = "npm"
+needs = ["pack"]
+```
+
+```toml
+# crates/dev.toml
+[task.publish]
+extension = "cargo"
+```
+
+- [ ] `extension = "npm"` in a task, in place of `run`
+- [ ] `version` in `[release]`, from an extension or from one line of a file. `read_version` and `set_version` stay for special cases
+- [ ] `dev release publish` runs every task `publish`, and what they need before the tag
+- [ ] `dev release plan` and `--dry-run` show these tasks in their order, and which of them run before the tag
+- [ ] `dev npm publish` takes the version from `DEV_VERSION`, and finds the packed files without a folder in the call
+- [ ] The key `publish` of `[release]` goes away. `dev` and zban, and mara if it uses the key by then, move that line to a task `publish` at the root
+- [ ] ADR-EXTENSION, REQ-EXTENSION-SETTINGS, REQ-RELEASE-SECTION, REQ-RELEASE-PUBLISH and REQ-RELEASE-ARGUMENTS change with the code
+
+To settle when it is built:
+
+- [ ] Files in `assets` can come from a task that runs before the tag. So their check moves after these tasks, and a dry run can only name the missing ones
+- [ ] Arguments after `--` with several tasks `publish`: refuse them, as REQ-PROJECT-ARGUMENTS does
+- [ ] Whether one line of a file is enough for zban, whose version script is in Node
+
+A folder that publishes to two registries lists two commands in `run`, or becomes two projects.
+
+This publishes releases, so it gets `thermo-nuclear-review`.

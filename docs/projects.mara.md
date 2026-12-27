@@ -4,6 +4,8 @@ In a monorepo, each folder with a `dev.toml` of its own is a project. A reposito
 
 This version of `dev` does not know projects. Their requirements are drafts.
 
+The root is the top folder of the Git repository. The `dev.toml` there needs no mark:
+
 ```text
 dev.toml                 the tasks of the whole repository, if there are any
 server/dev.toml          the project "server"
@@ -65,7 +67,7 @@ Run everything in CI on the main branch. It finds what an affected run skipped b
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-Every folder below the root with a `dev.toml` is a project, and its path from the root is its name. Files that Git ignores and submodules do not count, nor do folders that fit a pattern in `exclude` of the root.
+The root is the top folder of the Git repository. Every folder below it with a `dev.toml` is a project, and its path from the root is its name. Files that Git ignores and submodules do not count, nor do folders that fit a pattern in `exclude` of the root.
 
 ---
 
