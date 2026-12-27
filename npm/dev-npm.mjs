@@ -144,6 +144,11 @@ function readTarball(file) {
 	if (manifest.private) throw new Failure(`${name} is private, so npm would refuse it.`);
 	// npm prefers this field to the option --tag.
 	if (manifest.tag !== undefined) throw new Failure(`${name} has the field "tag" in its package.json, which would replace the dist-tag. Remove it.`);
+	// Some versions of npm, such as 10.2, prefer these to the options of the command.
+	for (const [key, value] of Object.entries(manifest.publishConfig ?? {})) {
+		const same = key === "access" ? value === "public" : key.endsWith("registry") ? `${value}`.replace(/\/*$/, "/") === REGISTRY : key !== "tag";
+		if (!same) throw new Failure(`${name} has "${key}": ${JSON.stringify(value)} in the publishConfig of its package.json, which could replace what dev-npm sets. Remove it.`);
+	}
 	const dependencies = Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies });
 	return {
 		file,
@@ -151,12 +156,12 @@ function readTarball(file) {
 		version,
 		integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
 		// An alias, such as "npm:other@1.2.3", names the package in its value.
-		needs: dependencies.map(([key, wanted]) => /^npm:(@?[^@]+)/.exec(wanted)?.[1] ?? key),
+		needs: dependencies.map(([key, wanted]) => /^npm:(@?[^@]+)/i.exec(wanted)?.[1] ?? key),
 	};
 }
 
 function isName(word) {
-	return typeof word === "string" && /^(@[a-z0-9_~-][a-z0-9._~-]*\/[a-z0-9_~-]|[a-z0-9~-])[a-z0-9._~-]*$/i.test(word);
+	return typeof word === "string" && !/^(node_modules|favicon\.ico)$/i.test(word) && /^(@[a-z0-9_~-][a-z0-9._~-]*\/[a-z0-9_~-]|[a-z0-9~-])[a-z0-9._~-]*$/i.test(word);
 }
 
 /** The tarballs in `directory`, each after those that it depends on. `needs` holds only these. */

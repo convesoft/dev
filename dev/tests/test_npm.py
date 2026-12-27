@@ -504,7 +504,7 @@ class Publish(NpmTest):
     def test_dependencies_decide_the_order(self):
         self.clear()
         self.write_tarball("a", "top", dependencies={"@me/middle": "1.2.3", "elsewhere": "^4"})
-        self.write_tarball("b", "@me/middle", optionalDependencies={"alias": "npm:@other/bottom@1.2.3"})
+        self.write_tarball("b", "@me/middle", optionalDependencies={"alias": "NPM:@other/bottom@1.2.3"})
         self.write_tarball("c", "@other/bottom", devDependencies={"top": "1.2.3"})
         ran = self.publish(HIDDEN="1")
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -523,6 +523,11 @@ class Publish(NpmTest):
         self.refuses("other is private")
         self.write_tarball("d", "other", tag="beta")
         self.refuses('other has the field "tag"')
+        for key, value in (("tag", "beta"), ("access", "restricted"), ("registry", "https://else.invalid/"), ("@me:registry", "https://else.invalid/")):
+            self.write_tarball("d", "other", publishConfig={key: value})
+            self.refuses(f'other has "{key}": "{value}" in the publishConfig')
+        self.write_tarball("d", "node_modules")
+        self.refuses("d.tgz has no valid package name.")
         self.write_tarball("d", "other", path="elsewhere/package.json")
         self.refuses("d.tgz: it does not have exactly one package/package.json")
         (self.tarballs / "d.tgz").write_text("no tarball")
@@ -540,7 +545,7 @@ class Publish(NpmTest):
     # @mara verifies REQ-NPM-PUBLISH
     def test_publish_takes_what_npm_takes(self):
         self.clear()
-        self.write_tarball("a", "@some/_tool", mark="\ufeff")
+        self.write_tarball("a", "@some/_tool", mark="\ufeff", publishConfig={"access": "public", "registry": "https://registry.npmjs.org", "provenance": True})
         ran = self.publish()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(self.packages(), {"@some/_tool@1.2.3": "latest"})
