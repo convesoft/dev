@@ -15,5 +15,6 @@ A trial build for aarch64-unknown-linux-musl with Blood 0.0.24 failed only at li
 - [ ] Let `scripts/build.sh` build for the processor of the machine, for plain ARMv8-A there
 - [ ] Run the whole CI job on x86-64 and on ARM64. The ruleset of `main` requires a check named `ci`
 - [ ] Publish an ARM64 archive beside the x86-64 one, both in one SHA256SUMS
+- [ ] Pack LICENSE-APACHE and LICENSE-MIT into each archive
 - [ ] Let the install command of the README pick the archive by `uname -m`
 - [ ] Try the program on an ARM64 machine
