@@ -70,8 +70,10 @@ Install `dev` with npm, pnpm or mise:
 ```sh
 npm install -g --allow-scripts=@convesoft/dev @convesoft/dev
 pnpm add -g --allow-build=@convesoft/dev @convesoft/dev
-mise use -g 'npm:@convesoft/dev[allow_builds=@convesoft/dev]'
+mise use -g 'npm:@convesoft/dev[allow_builds=@convesoft/dev,allow_low_downloads=true]'
 ```
+
+mise refuses a package whose name is younger than 30 days, and `allow_low_downloads` permits this one. It also waits 24 hours before it installs a new version.
 
 An install script puts the program in the place of the command, so nothing runs between you and `dev`. Without the permission in these commands, `dev` only says that the script did not run, and exits with 127. To update:
 

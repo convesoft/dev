@@ -53,6 +53,8 @@ Tried on 2026-12-27 against such a registry, from 0.4.0 to a version with `launc
 | pnpm 12.30 | `pnpm update -g` succeeds and names the blocked script. `dev` then says how to allow it | Works, because pnpm keeps the permission |
 | mise 2026.12 | `mise upgrade` succeeds without a word. `dev` then names the commands to allow it | Works, because `allow_builds` is in the settings of mise |
 
+With its own settings, mise 2026.12 refuses a package whose name is on npm for less than 30 days, unless it has `allow_low_downloads=true`. `mise use` adds an option to those that are in the settings, so the command that a blocked `dev` prints keeps this one.
+
 With `ignore-scripts=true` in `.npmrc`, `--allow-scripts` alone changes nothing. It also needs `--ignore-scripts=false`.
 
 `npx` of npm 10 and 11 runs the script. That of npm 12 needs `--allow-scripts`, and keeps a blocked installation in its cache, where the option no longer helps. `pnpm dlx` allows the script of the package that it starts.
