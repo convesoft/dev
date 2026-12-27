@@ -410,3 +410,31 @@ class UserManager(Machine):
         self.assertRegex(ran.stderr, rf"\Adev: some limits are not set: MemoryMax of {self.host}-dev\.slice: systemd refused SetUnitProperties: [^\n]+\n\Z")
         self.until_values(f"300 max {2 << 30} max")
         self.assertIn("-dev.slice/", self.inside("where").stdout)
+
+    # @mara verifies REQ-LIMITS-MEASURED
+    # @mara verifies REQ-LIMITS-CHECKED
+    def test_doctor_counts_the_limits_around_dev_but_not_its_own(self):
+        def doctor(name):
+            start = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={name}", "--"]
+            ran = subprocess.run([*start, self.dev, "doctor"], env={**self.environment, "XDG_RUNTIME_DIR": self.manager["XDG_RUNTIME_DIR"]}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0)
+            return ran.stdout, ran.stderr
+
+        own = f"{self.host}-dev.slice"
+        for name, high, size in ((f"{self.host}.slice", "400M", "500M"), (own, "200M", "300M")):
+            self.assertEqual(self.systemctl("set-property", "--runtime", name, f"MemoryHigh={high}", f"MemoryMax={size}").returncode, 0)
+        file = pathlib.Path(self.environment["XDG_CONFIG_HOME"], "dev/config.toml")
+        self.limit('slots = 1\nmemory_high = "401M"\nmemory_max = "100%"\n')
+        for name in (f"{self.host}.slice", own):
+            with self.subTest(name):
+                shown, said = doctor(name)
+                self.assertEqual(shown, "dev.toml is valid\n")
+                self.assertEqual(said.splitlines(), [
+                    f'dev: {file}: memory_high is "401M", but a control group around dev allows only 400M. Write memory_high = "400M".',
+                    f'dev: {file}: memory_max is "100%", but a control group around dev allows only 500M. Write memory_max = "500M".',
+                ])
+        self.limit('slots = 1\nmemory_high = "400M"\nmemory_max = "500M"\n')
+        self.assertEqual(doctor(own)[1], "")
+        file.unlink()
+        self.assertIn('\nmemory_high = "400M"\nmemory_max = "500M"\n', doctor(f"{self.host}.slice")[0])
+        self.assertEqual(self.asked(), [])

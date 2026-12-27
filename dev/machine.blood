@@ -22,7 +22,8 @@ pub struct Settings {
     pub projects: Vec<Project>,
 }
 
-fn defaults() -> Settings {
+/// The settings of a machine with an empty settings file.
+pub fn defaults() -> Settings {
     Settings { slots: 4, wait_shared_secs: 300, wait_exclusive_secs: 300, memory_high: "", memory_max: "", nest_under: ["app-t3code-agents.slice"], env: [], projects: [] }
 }
 
@@ -162,7 +163,7 @@ fn parse(text: str) -> Settings fails { dev.config.Invalid } {
 
 /// Where the settings file belongs: in the configuration directory of the user. A relative
 /// `XDG_CONFIG_HOME` does not count, as its specification says.
-fn file() -> Option<std.path.OsPath> needs { std.sys.Env } {
+pub fn file() -> Option<std.path.OsPath> needs { std.sys.Env } {
     for (name, below) in [("XDG_CONFIG_HOME", "dev/config.toml"), ("HOME", ".config/dev/config.toml")] {
         let .Some(value) = std.sys.Env.var_bytes(name) else { continue }
         let base = std.path.OsPath.from_owned_bytes(value)
