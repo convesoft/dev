@@ -12,7 +12,7 @@ pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<
 pub enum Launcher { Shell, Node, Direct }
 
 /// One table `[[extension.npm.package]]`. Each path is relative to the folder of `dev.toml` and has
-/// neither `.` nor `..` nor a slash at its end. `program` and `platform_files` can hold `{platform}`.
+/// neither `.` nor `..` nor a slash at its end, except that `from` can be `.` itself. `program` and `platform_files` can hold `{platform}`.
 @derive(std.Eq, std.Show)
 pub struct Declared { pub name: str, pub description: Option<str>, pub platforms: Vec<str>, pub launcher: Option<Launcher>, pub program: Option<str>, pub files: Vec<str>, pub platform_files: Vec<str>, pub from: Option<str> }
 
@@ -122,7 +122,7 @@ fn package_of(at: str, value: toml.Value) -> Declared fails { dev.config.Invalid
             "program" => package.program = .Some(program_of("$at.program", entry.value)?),
             "files" => package.files = paths_of("$at.files", entry.value, false)?,
             "platform_files" => package.platform_files = paths_of("$at.platform_files", entry.value, true)?,
-            "from" => package.from = .Some(path_of("$at.from", entry.value, false)?),
+            "from" => package.from = .Some(folder_of("$at.from", entry.value)?),
             _ => fail unknown_key(at, entry.key, "name, description, platforms, launcher, program, files, platform_files, from"),
         }
     }
@@ -180,6 +180,13 @@ fn paths_of(at: str, value: toml.Value, by_platform: bool) -> Vec<str> fails { d
     let all: Vec<str> = []
     for item in items { all.push(path_of(at, item, by_platform)?) }
     all
+}
+
+/// The path of a folder, which can also be that of `dev.toml` itself, as `.`.
+// @mara implements REQ-NPM-SETTINGS
+fn folder_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: "." | "./" } { return "." }
+    path_of(at, value, false)?
 }
 
 /// A path that stays inside the folder of `dev.toml`. Only one `by_platform` can hold `{platform}`.

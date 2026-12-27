@@ -37,6 +37,15 @@ test "a pattern begins in a folder" {
     for (pattern, start) in [("dist/**/*.js", "dist/"), ("./dist/a*.js", "dist/"), ("/lib/{a,b}", "lib/"), ("*.js", ""), ("dist/@(a|b).*", "dist/"), ("données/x/*.js", "données/x/")] { assert start_of(pattern) == start }
 }
 
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "what an earlier pack wrote is known by its name" {
+    let packages: Vec<str> = ["@me/tool-linux-x64", "@me/tool", "plain"]
+    for path in ["me-tool-1.2.3.tgz", "a/b/me-tool-linux-x64-1.2.3-rc.1.tgz", "plain-99999999999999999999.0.0.tgz"] { assert is_own_tarball(path, packages) }
+    for path in ["me-tool-1.2.3.tar.gz", "me-tool-1.2.tgz", "me-tool-.tgz", "me-tool.tgz", "plain-more-1.2.3.tgz", "other-1.2.3.tgz", "plain-1.2.3.tgz/file"] { assert !is_own_tarball(path, packages) }
+    assert is_scratch("out/${SCRATCH}1/0/index.js")
+    for path in ["dev-npm/main.js", ".dev-npm/main.js", "src/${SCRATCH}1"] { assert !is_scratch(path) }
+}
+
 fn listing(text: str) -> Option<Vec<str>> { read_listing(Answer { status: 0, out: std.bytes.of_str(text), err: "" }, "@me/tool") }
 
 test "each npm names the files in its own form" {
