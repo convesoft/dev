@@ -37,8 +37,9 @@ fn check_content(tarball: Tarball, found: Found) fails { Failure } {
 // @mara implements REQ-NPM-PUBLISH
 fn look(client: Client, tarball: Tarball, channel: str) -> State needs { Machine } fails { Failure, Stopped } {
     match ask(client, tarball.name, tarball.version, "dist.integrity")? {
-        .NoPackage => State { found: false, current: .None },
-        // One answer decides whether the package exists. A second one could differ, and hide its dist-tags.
+        // One wrong answer must not hide the dist-tags. So a package is new only if the registry says it
+        // twice, and a package that it showed once is not asked for again.
+        .NoPackage => State { found: false, current: if tags_of(client, tarball.name)? is .Some(tags) { tags.lookup(channel) } else { .None } },
         .NoVersion => State { found: false, current: tags_of_existing(client, tarball.name)?.lookup(channel) },
         found => {
             check_content(tarball, found)?
