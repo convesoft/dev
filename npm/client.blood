@@ -48,14 +48,19 @@ const OWN_LOGIN: str = "--userconfig="
 /// Settings of npm and pnpm that change what a command does go, such as `npm_config_dry_run` and
 /// `npm_config_tag`. Those that say how to reach the registry and log in to it stay. For a call with an
 /// `own_login`, those with a login go too. The variables of tar and gzip can add options to each call.
+///
+/// Only a call that is `shown` can log in as the workflow that runs it. pnpm does so also to read the
+/// dist-tags, and writes about it between them. Before 12.27, `GITHUB_ACTIONS` alone is enough for that.
 // @mara implements REQ-NPM-PUBLISH
 // @mara implements REQ-NPM-LOGIN
-fn stays(entry: std.bytes.Bytes, own_login: bool) -> bool {
+// @mara implements REQ-NPM-ASK
+priv fn stays(entry: std.bytes.Bytes, own_login: bool, shown: bool) -> bool {
     let end: u64 = 0
     while end < entry.len() && entry.byte(end) != '=' { end += 1 }
     // Both clients ignore the case, and read `_` as `-`.
     let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(entry.view_range(0, end))).replace("_", "-")
     if name is "tar-options" | "gzip" { return false }
+    if name is "github-actions" | "actions-id-token-request-url" | "actions-id-token-request-token" | "npm-id-token" { return shown }
     for start in ["npm-config-", "pnpm-config-"] {
         if !name.starts_with(start) { continue }
         let setting = name[start.len()..name.len()].clone()
@@ -82,12 +87,12 @@ fn return_to(folder: str) needs { dev.process.Libc } {
 }
 
 /// Runs `words` and returns the exit status, or nothing if it took too long. The programs are found on the
-/// PATH.
+/// PATH. `shown` says that the caller sees the output, and that this program does not read it.
 // @mara implements REQ-NPM-VERIFY
-fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place, shown: bool) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
     let own_login = place.is_apart
     for word in words { if word.starts_with(OWN_LOGIN) { own_login = true } }
-    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, own_login)]
+    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, own_login, shown)]
     for variable in place.more { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str(variable))) }
     let told = dev.scope.Told.nothing()
     let usual = std.sys.Fs.read_link("/proc/self/cwd") ?? "."
@@ -102,7 +107,7 @@ fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> Option
 
 /// Runs `words` in the directory of the caller.
 fn run(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
-    run_at(signals, words, usual_place())? ?? 1
+    run_at(signals, words, usual_place(), true)? ?? 1
 }
 
 /// The end of this program after `signal`, as if the signal had ended it.
@@ -123,7 +128,7 @@ fn run_quiet_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> 
                 fail std.os.Errno { code }
             }
         }
-        let ran = try { Ran.Done { status: run_at(signals, words, place)? } } catch {
+        let ran = try { Ran.Done { status: run_at(signals, words, place, false)? } } catch {
             Failure { message } => Ran.Failed { message },
             Stopped { ended } => Ran.Stopped { ended },
         }
