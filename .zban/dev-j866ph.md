@@ -17,6 +17,7 @@ Items: REQ-EXTENSION-TASK, ADR-EXTENSION-TASK, REQ-RELEASE-VERSION, REQ-RELEASE-
 [release]
 tag = "v{version}"
 version = { extension = "cargo" }
+publish = { task = "publish" }
 ```
 
 ```toml
@@ -37,16 +38,16 @@ extension = "cargo"
 
 - [ ] `extension = "npm"` in a task, in place of `run`
 - [ ] `version` in `[release]`, from an extension or from one line of a file. `read_version` and `set_version` stay for special cases
-- [ ] `dev release publish` runs every task `publish`, and what they need before the tag
+- [ ] `publish = { task = "publish" }` in `[release]` names the task. `dev release publish` runs it in the root and in every project that has it, and what it needs before the tag
 - [ ] `dev release plan` and `--dry-run` show these tasks in their order, and which of them run before the tag
 - [ ] `dev npm publish` takes the version from `DEV_VERSION`, and finds the packed files without a folder in the call
-- [ ] The key `publish` of `[release]` goes away. `dev` and zban, and mara if it uses the key by then, move that line to a task `publish` at the root
+- [ ] A command in `publish` of `[release]` works as before, so `dev` and zban change nothing
 - [ ] ADR-EXTENSION, REQ-EXTENSION-SETTINGS, REQ-RELEASE-SECTION, REQ-RELEASE-PUBLISH and REQ-RELEASE-ARGUMENTS change with the code
 
 To settle when it is built:
 
 - [ ] Files in `assets` can come from a task that runs before the tag. So their check moves after these tasks, and a dry run can only name the missing ones
-- [ ] Arguments after `--` with several tasks `publish`: refuse them, as REQ-PROJECT-ARGUMENTS does
+- [ ] Arguments after `--` when several projects have the named task: refuse them, as REQ-PROJECT-ARGUMENTS does
 - [ ] Whether one line of a file is enough for zban, whose version script is in Node
 
 A folder that publishes to two registries lists two commands in `run`, or becomes two projects.
