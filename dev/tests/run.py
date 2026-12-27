@@ -103,7 +103,7 @@ def main():
             )
 
         # The tests mostly sleep, so more of them than processors can run.
-        with concurrent.futures.ThreadPoolExecutor(min(12, 2 * (os.cpu_count() or 1))) as pool:
+        with concurrent.futures.ThreadPoolExecutor(min(24, 2 * (os.cpu_count() or 1))) as pool:
             failed = skipped = 0
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
             suite = xml.Element("testsuite", name="program", timestamp=now)

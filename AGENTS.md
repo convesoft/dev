@@ -13,12 +13,12 @@ Use `$increment` for each issue. This file takes precedence.
 | Command | Script | Time | Checks |
 | --- | --- | --- | --- |
 | `dev test [TEST...]` | `scripts/test.sh [TEST...]` | 20 s | Runs the Blood tests, then commands, signals and terminals for real. With names, only those of the second kind. Without names, it also fails when a test in the source did not run. A skipped test counts as a failure unless each contract that it verifies has another test that passed |
-| `dev check` | `scripts/check.sh` | 1 s | Types and lint of the Blood code. Runs no tests |
+| `dev check` | `scripts/check.sh` | 1 s | Types and lint of the Blood code, and lint of the workflows and shell scripts. Runs no tests |
 | `dev check --variant assumptions` | `scripts/check-assumptions.sh` | 1 s | Issues, requirements and their links to code. Runs no tests |
 
 `dev checks` runs all three. `dev doctor` names the programs that are missing, except Blood, because the scripts also find it in `~/.blood/bin`.
 
-They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins.
+They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `dev-lint` below `$XDG_CACHE_HOME`, or `~/.cache` without it.
 
 `dev build` builds the static programs of a release, `dev` and `dev-npm`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests both, as CI does.
 

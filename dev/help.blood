@@ -4,8 +4,10 @@ namespace dev.help
 /// Raise it with each release.
 pub const VERSION: str = "0.4.0"
 
+/// `docs` is the place of the documentation.
 // @mara implements REQ-HELP
-pub fn general() -> str {
+// @mara implements REQ-HELP-DOCS
+pub fn general(docs: str) -> str {
     """
     Run the commands that dev.toml declares for this repository.
 
@@ -49,6 +51,9 @@ pub fn general() -> str {
       dev test --affected --base main
       dev test -- --verbose
       dev exec cargo test slots
+
+    Documentation of this version:
+      $docs
     """
 }
 

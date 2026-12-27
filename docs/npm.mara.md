@@ -6,7 +6,7 @@
 | --- | --- |
 | `@convesoft/dev-linux-x64` | The static program for x86-64 |
 | `@convesoft/dev-linux-arm64` | The static program for ARM64 |
-| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it |
+| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it, and `docs/` |
 | `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
 | `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
 | `@convesoft/dev-npm` | The same launcher for `dev-npm`, which publishes the tarballs of any repository |
@@ -47,6 +47,21 @@ npm accepts a Trusted Publisher only for a package that exists. So the first ver
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
 For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, and a main package, which depends optionally on exactly this version of both. Each package has both licences, and each program has its third-party notices. The version is the one that both programs for this machine print. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of each program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
+
+---
+
+<a id="01MAW63AC3T08CC12D9BAJYSD5"></a>
+
+### Ship the documentation with the command
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-DOCS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`@convesoft/dev` holds every file of `docs/`, and `docs/VERSION` with what `dev --version` prints. Packing fails if one is missing from the tarball. `dev --help` finds them in the folders that npm and pnpm make.
 
 ---
 
@@ -153,6 +168,28 @@ Rejected:
 - `process.execve` of Node: it needs Node 22.15 or later. Node also stops ignoring signals that the caller ignored, as `nohup` does, ignores SIGPIPE, raises the limit of open files and changes arguments that are not UTF-8. The program inherits all of that.
 - A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
 - An install script that replaces the launcher with the program: many people turn install scripts off.
+
+---
+
+<a id="01MAW63AC3QSQY939892P7K8DY"></a>
+
+### Find the documentation from the path of the program
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-DOCS-LOOKUP |
+| Status | Accepted |
+| Justifies | [REQ-HELP-DOCS](command-line.mara.md#01MAW63AC3JCC6FM41Y83N00AM) |
+| Justifies | [REQ-NPM-DOCS](#01MAW63AC3T08CC12D9BAJYSD5) |
+
+`dev` looks for `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`. So `dev` needs to know nothing about package managers, and the lookup also works if the program lies in the same package as `docs`.
+
+If a package manager puts the platform package further up than `@convesoft/dev`, the help names the web page.
+
+Rejected:
+
+- A variable from the launcher: every command that `dev` runs would see it, also a `dev` of another installation.
+- The documentation in each platform package: it would be there twice, and not in the package that people look at.
 
 ---
 

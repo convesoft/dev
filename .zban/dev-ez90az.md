@@ -18,3 +18,5 @@ Goal: the operator sets up all packages of a repository with one command and a p
 Find out first, in the documentation of npm: how often npm asks for the passkey, and whether `npm stage publish` makes the placeholder version unnecessary. A guide of a third party says so since October 2026.
 
 This needs npm also with `client = "pnpm"`: `npm trust` exists, and no such command was found in pnpm 12.21.
+
+The names come from the same settings as for `pack` (dev-7jxs8q): each `[[extension.npm.package]]` and its platform packages. So agree on those keys before `init` is built. For ripple these are three packages, and npm has none of them yet.

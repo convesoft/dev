@@ -78,6 +78,11 @@ launcher() {
 }
 launcher dev ", or download dev from https://github.com/convesoft/dev/releases"
 launcher dev-npm ""
+# `dev --help` names this folder only if VERSION holds what the program prints.
+cp -R docs "$new/dev/docs"
+chmod -R u+w "$new/dev/docs"
+echo "dev $version" >"$new/dev/docs/VERSION"
+chmod -R u=rwX,go=rX "$new/dev/docs"
 
 # manifest FOLDER NAME DESCRIPTION FIELDS
 manifest() {
@@ -118,5 +123,14 @@ for name in "${names[@]}"; do
 		exit 1
 	fi
 done
+# npm leaves out some files without a word, such as links.
+packed="$(tar --quoting-style=literal -tzf "$new/npm/convesoft-dev-$version.tgz")"
+pages="$(find docs ! -type d)"
+while IFS= read -r page; do
+	if ! grep -Fxq -- "package/$page" <<<"$packed"; then
+		echo "$page is missing from convesoft-dev-$version.tgz." >&2
+		exit 1
+	fi
+done <<<"docs/index.mara.md"$'\n'"docs/VERSION"$'\n'"$pages"
 rm -rf "$directory/npm"
 mv -T "$new/npm" "$directory/npm"
