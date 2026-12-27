@@ -143,4 +143,4 @@ By default, `publish`, `check` and `verify` use npm. To use pnpm, say so in the 
 client = "pnpm"
 ```
 
-This needs pnpm 12.1 or later. Only `verify` needs Node then, for a package without a command. Nobody has tried Trusted Publishing with it here yet.
+This needs pnpm 12.1 or later. Only `verify` needs Node then, for a package without a command. Nobody has tried Trusted Publishing on npm with it here yet.

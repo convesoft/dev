@@ -1,10 +1,13 @@
-"""Checks `dev-npm verify` with the real npm and pnpm, against a registry on this machine."""
+"""Checks `dev-npm` with the real npm and pnpm, against a registry on this machine."""
+import io
+import json
 import os
 import pathlib
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -130,6 +133,36 @@ class Verify(DevTest):
         self.settings('client = "pnpm"\n')
         self.check_all_kinds()
         self.assertIn("FAILED library@9.9.9: ", self.broken_registry("library", "9.9.9"))
+
+    # @mara verifies REQ-NPM-ASK
+    # @mara verifies REQ-NPM-CLIENT
+    # @mara verifies REQ-NPM-PUBLISH
+    @unittest.skipUnless(shutil.which("pnpm"), "pnpm is not installed")
+    def test_pnpm_publishes_from_a_workflow(self):
+        self.settings('client = "pnpm"\n')
+        # Only Trusted Publishing may give a login.
+        (self.folder / "home/.npmrc").write_text("")
+        self.environment = {name: value for name, value in self.environment.items() if not name.endswith("_authToken")}
+        self.environment.update(self.registry.workflow())
+        self.put_library("library", "")
+        (self.folder / "tarballs").mkdir()
+        content = json.dumps({"name": "library", "version": "1.2.4"}).encode()
+        with tarfile.open(self.folder / "tarballs/a.tgz", "w:gz") as tar:
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(content)
+            tar.addfile(entry, io.BytesIO(content))
+        for words, exchanged, shown in (
+            (("check", "library"), [], ""),
+            (("publish", "1.2.4", self.folder / "tarballs"), ["library"], "published library@1.2.4 as latest\n"),
+            (("verify", "1.2.3", "library"), [], "ok library@1.2.3: Node can import it\n"),
+        ):
+            with self.subTest(words[0]):
+                self.registry.exchanged.clear()
+                ran = subprocess.run([os.environ["DEV_NPM"], *words], cwd=self.folder / "repository", env=self.environment, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertTrue(ran.stdout.endswith(shown), ran.stdout)
+                self.assertEqual(self.registry.exchanged, exchanged)
+        self.assertIn("1.2.4", self.registry.manifests["library"])
 
     def broken_registry(self, name, version):
         self.registry.broken = True
