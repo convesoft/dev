@@ -323,24 +323,25 @@ fn marker_of(text: str) -> Option<str> {
     if fits { .Some(text[0..end + 1].clone()) } else { .None }
 }
 
-/// Whether `text` is an email address, and not code such as `Button @click="save"`. Before the `@`, an address
+/// Whether `text` is an email address, and not code such as `Button @click="save"` or a link. Before the `@`, an address
 /// can have most signs, such as `'` and `/`.
 fn is_address(text: str) -> bool {
     let parts = text.split("@")
-    parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() && !text.contains(" ") && !text.contains("\t")
+    parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() && !text.contains(" ") && !text.contains("\t") && !text.contains("://")
 }
 
 /// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>` or
 /// `Cc: Name <address>, Name <address>`.
 fn names_person(line: str) -> bool {
     let end = line.find(":") catch { NotFound { .. } => return false }
-    let word = line[0..end]
+    let word = line[0..end].clone()
     for c in word.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
+    let is_trailer = word.contains("-") || std.text.ascii_lower_str(word) == "cc"
     let parts = line.split("<")
     for part in parts.slice(1, parts.len()) {
         let text = part.split(">")[0]
         // `Before: install <name@version>` names nobody.
-        if part.contains(">") && is_address(text) && (word.contains("-") || text.split("@")[1].contains(".")) { return true }
+        if part.contains(">") && is_address(text) && (is_trailer || text.split("@")[1].contains(".")) { return true }
     }
     false
 }
