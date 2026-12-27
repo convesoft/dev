@@ -9,7 +9,28 @@ Each task has a weight:
 | `exclusive` | Alone, after the other queued tasks finish |
 | `long_running` | At once, for [servers and watchers](processes.mara.md) |
 
-Machine limits stay in one file per machine, outside repositories. A repository can list direct commands that agents should replace with `dev`:
+The file `~/.config/dev/config.toml` turns the queue on and holds the limits of the machine. It can be empty, because every key has a default:
+
+```toml
+slots = 4                  # shared tasks that run at once
+wait_shared_secs = 300     # after this, a shared task runs without a slot
+wait_exclusive_secs = 300  # after this, an exclusive task gives up with status 75
+
+[env]                      # for every queued command, unless the task sets the variable
+MAKEFLAGS = "-j8"
+```
+
+`dev` also reads and checks these keys, but does not apply them yet:
+
+| Key | Meaning |
+| --- | --- |
+| `memory_high`, `memory_max` | Soft and hard memory ceiling of all queued commands, such as `"9G"` or `"50%"` |
+| `nest_under` | Slices of systemd whose limits hold for queued commands too. The default is that of T3 Code |
+| `[project.<name>]` | `paths`, `cpu_weight` and `memory_high` of one repository. `default` stands for the others |
+
+`dev status` shows what runs and waits. `dev doctor` reports a mistake in the settings file.
+
+A repository can list direct commands that agents should replace with `dev`:
 
 ```toml
 [guard]
@@ -46,7 +67,7 @@ A `light` task runs without waiting. A `shared` task takes one slot. An `exclusi
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-On a machine without a queue, such as a CI runner, `dev` runs tasks directly.
+On a machine without a [settings file](#01MAVSCXQ8695D2ZRTWWJJBPD7), such as a CI runner, `dev` runs tasks directly.
 
 ---
 
@@ -57,11 +78,11 @@ On a machine without a queue, such as a CI runner, `dev` runs tasks directly.
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-TASK-SLOTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-Each task takes its own slot. `dev` holds no slot while it schedules, and a group takes none.
+Each command of a queued task takes its own slot. `dev` holds no slot between two commands, and a group takes none.
 
 ---
 
@@ -72,11 +93,11 @@ Each task takes its own slot. `dev` holds no slot while it schedules, and a grou
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-QUEUE-ORDER |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-At most the configured number of shared slots is in use. A waiting exclusive task blocks new shared grants and starts only after every running queued task finishes. Within each weight, `dev` grants slots in arrival order.
+At most the configured number of shared slots is in use. A waiting exclusive task blocks new shared grants and starts only after every running queued task finishes. Within each weight, `dev` grants slots in arrival order. When several slots become free at once, shared tasks that may all start can do so up to 100 ms apart in any order, and an exclusive task that arrives in between goes before those that have not started. An exclusive task does not start while `dev` cannot read an entry of the queue that may belong to a running command.
 
 ---
 
@@ -87,11 +108,11 @@ At most the configured number of shared slots is in use. A waiting exclusive tas
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-QUEUE-FAILURE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-If the machine configuration or the queue is unavailable, or the wait limit expires, `dev` warns and runs a shared task without a slot. Under the same conditions, it does not run a top-level exclusive task and exits with status 75.
+If the machine configuration or the queue is unavailable, or the wait limit expires, `dev` warns and runs a shared task without a slot. Under the same conditions, it does not run a top-level exclusive task and exits with status 75. A settings file with an unknown key or a wrong value counts as unavailable. A shared task that runs after its wait limit still delays exclusive ones.
 
 ---
 
@@ -102,11 +123,11 @@ If the machine configuration or the queue is unavailable, or the wait limit expi
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NESTED-SLOT |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-A nested `dev` call uses the slot of its live parent and does not wait. A stale or waiting parent gives no access. An exclusive task inside a shared slot runs with a warning that it is not alone.
+A nested `dev` call uses the slot of its live parent and does not wait. A stale or waiting parent gives no access, nor does one that has gone on to its next command. An exclusive task inside a shared slot runs with a warning that it is not alone.
 
 ---
 
@@ -117,11 +138,11 @@ A nested `dev` call uses the slot of its live parent and does not wait. A stale 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-SLOT-RELEASE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-If `dev` is killed, its slot or its place in the queue is free at once. A process that a finished task leaves behind holds no slot.
+If `dev` is killed, its slot or its place in the queue is free at once. Its command can keep running without a slot. A process that a finished task leaves behind holds no slot.
 
 ---
 
@@ -132,11 +153,11 @@ If `dev` is killed, its slot or its place in the queue is free at once. A proces
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-WAIT-SIGNALS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-A signal that arrives while `dev` waits for a slot ends the wait and removes its place in the queue. The command does not start, unless the wait was already ending for another reason. In that case, `dev` forwards the signal to the command.
+A signal that arrives while `dev` waits for a slot ends the wait and removes its place in the queue. The command does not start. If the wait just ended and the command has started, `dev` forwards the signal to it. A signal that the caller of `dev` ignores or blocks does not end the wait.
 
 ---
 
@@ -177,11 +198,11 @@ Before a command starts in its scope, `dev` sets the configured CPU weight and s
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-MACHINE-LIMITS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-`dev` reads slot, wait and memory limits from one file per machine. A repository cannot set them.
+`dev` reads slot, wait and memory limits from one file per machine. A repository cannot set them. An unknown key or a wrong value makes the file invalid, and `dev` names the key.
 
 ---
 
@@ -192,11 +213,11 @@ Before a command starts in its scope, `dev` sets the configured CPU weight and s
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-STATUS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev status` shows the running and queued tasks of every checkout on the machine.
+`dev status` shows the running and queued tasks of every checkout on the machine. Each has its checkout, task, command and weight, how long it runs or waits, and its process. `dev status --json` prints the same facts as JSON.
 
 ---
 
@@ -239,17 +260,10 @@ If the agent hook fails, the agent's command runs unchanged.
 | Type | Decision |
 | --- | --- |
 | ID | ADR-BERTH-FIRST |
-| Status | Accepted |
+| Status | Retired |
 | Justifies | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The queue has two implementations. `dev` sends queued tasks through Berth until its own queue replaces it. Until then, each command of a task takes a slot of its own. The queue requirements on this page describe the built-in queue and follow Berth's contracts for order, wait limits, scopes and memory. Rejected: building the queue before repositories use `dev`.
-
-Limits until then, for a command that runs through Berth:
-
-- When the command suspends itself, neither Berth nor `dev` suspends, so the terminal hangs until something continues the command. Ctrl-Z works.
-- A script gives status 127, not 126, if the interpreter in its first line does not exist or if it has no such line.
-- After a signal, a command that exits with 128 plus the number of that signal counts as ended by it. Berth reports both in the same way.
-- `dev` recognises Berth in a task that calls it itself by the file name `berth` alone. Under another name, for example through a link to `berth-1.2.3`, a command that ignores SIGTERM can outlive its slot. A different program named `berth` counts as Berth too: ten seconds after SIGTERM its children are killed first, and its own status counts if it then ends. Without this, a command that a task runs through Berth and that ignores SIGTERM would always outlive its slot.
+Up to version 0.3, `dev` sent queued tasks through Berth if it was installed. [ADR-OWN-QUEUE](#01MAVT5DGSB42JGERXFCX9HQPH) replaced this in version 0.4. Rejected then: building the queue before repositories used `dev`.
 
 ---
 
@@ -263,21 +277,23 @@ Limits until then, for a command that runs through Berth:
 | Status | Accepted |
 | Justifies | [REQ-GUARD-REFUSE](#01MAT5N01PAYCW81QXGHGYHJY0) |
 
-One small hook refuses listed commands. Rejected: rewriting them, as Berth's hooks do.
+One small hook refuses listed commands. Rejected: rewriting them.
 
 ---
 
-<a id="01MAVSCXQ8FXJ8M774VBWKYQFM"></a>
+<a id="01MAVT5DGSB42JGERXFCX9HQPH"></a>
 
-### Share the queue files of Berth
+### Give dev a queue of its own
 
 | Type | Decision |
 | --- | --- |
-| ID | ADR-SHARED-TICKETS |
+| ID | ADR-OWN-QUEUE |
 | Status | Accepted |
 | Justifies | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The built-in queue uses the directory, the ticket files, the lock and the variable `BERTH_SLOT` of Berth 1.x. A machine that runs both then has one queue with one limit, so repositories and machines can change over one at a time. There is no background service. Rejected: a queue of its own, because the machine would run up to twice the intended load during the change.
+The queue belongs to `dev` alone. Its files are in `$DEV_RUNTIME_DIR/queue`, or in `$XDG_RUNTIME_DIR/dev/queue` without that variable, and `DEV_SLOT` tells a nested call which slot it is in. There is no background service. `dev` reads nothing of Berth and does not know its slots, nor Berth those of `dev`. So a machine changes from Berth to `dev` as a whole.
+
+Rejected: sharing the queue files of Berth, so that repositories can change over one at a time. `dev` would then depend on the format of a program that it replaces. The cost is that a machine which runs both can get up to twice the intended load, and a measurement in one queue does not wait for the other.
 
 ---
 
@@ -291,7 +307,7 @@ The built-in queue uses the directory, the ticket files, the lock and the variab
 | Status | Accepted |
 | Justifies | [REQ-NO-QUEUE](#01MAT5N01P2N32ZXQRYSREFC7G) |
 
-`~/.config/dev/config.toml`, or the same path below `XDG_CONFIG_HOME`, turns the built-in queue on. Without that file, `dev` queues through Berth if it is installed, and otherwise runs the command directly. The way through Berth is removed when no machine needs it.
+`~/.config/dev/config.toml`, or the same path below `XDG_CONFIG_HOME`, turns the queue on. Without that file, `dev` runs every task directly, so a CI runner or a container needs no setting.
 
 ---
 
@@ -305,6 +321,6 @@ The built-in queue uses the directory, the ticket files, the lock and the variab
 | Status | Accepted |
 | Justifies | [REQ-MACHINE-LIMITS](#01MAT5N01PR8XYJY2P2W2BAD3H) |
 
-The settings file keeps from Berth the slots, both wait limits, the memory ceilings, the slices to nest under, the CPU weight and memory ceiling of each project, and `[env]`. The variables in `[env]` reach every queued command, for example to limit the jobs of a compiler. The `[env]` of a task wins over them.
+The settings file holds the slots, both wait limits, the memory ceilings, the slices to nest under, the CPU weight and memory ceiling of each project, and `[env]`. The variables in `[env]` reach every queued command, for example to limit the jobs of a compiler. The `env` of a task wins over them. A nested call adds none of its own, because its command inherits them from the call above. `[env]` has no default, because `dev` knows no build tool.
 
-Rejected: the sccache wrapper, which Berth leaves off because it gained about 3%, and `--no-cache`, because a variant of a task can set the variables that turn a cache off. Both need knowledge of a build tool.
+Rejected: a wrapper for a compiler cache such as sccache, which gained about 3%, and a flag that turns caches off, because a variant of a task can set the variables for that. Both need knowledge of a build tool.

@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -71,6 +71,11 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if words[0] == "doctor" {
         if words.len() > 1 { fail Usage { message: "doctor takes no arguments and no variants. Call: dev doctor" } }
         return .Doctor
+    }
+    if words[0] == "status" {
+        if words.len() == 1 { return .Status { json: false } }
+        if words.len() == 2 && words[1] == "--json" { return .Status { json: true } }
+        fail Usage { message: "status accepts only --json. Call: dev status --json" }
     }
     if words[0] == "release" { return parse_release(words)? }
     if words[0] != "list" { return parse_call(words)? }

@@ -14,6 +14,7 @@ pub fn general() -> str {
       dev TASK --plan [--json] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
       dev TASK --affected [--base REVISION] [--plan [--json]] [--variant NAME[,NAME...]] [ARGUMENT...]
       dev list [--json]
+      dev status [--json]
       dev setup
       dev cleanup
       dev doctor
@@ -58,6 +59,20 @@ pub fn list() -> str {
 }
 
 // @mara implements REQ-HELP
+pub fn status() -> str {
+    """
+    Show the commands that run in the queue of this machine or wait for a slot, from every checkout.
+
+    Tasks of weight shared and exclusive use this queue if the machine has a settings file,
+    ~/.config/dev/config.toml. The waiting commands are in the order in which they start.
+
+    Usage: dev status [--json]
+
+    Example: dev status --json
+    """
+}
+
+// @mara implements REQ-HELP
 pub fn setup() -> str {
     """
     Prepare this checkout: run the commands in run of [setup] in dev.toml, up to the first failure.
@@ -89,8 +104,9 @@ pub fn doctor() -> str {
     """
     Check dev.toml, and look for each program that it lists in programs of [doctor].
 
-    It looks where a task does, starts none of the programs, and names each missing one. The exit
-    status is 1 if a program is missing, and 2 if dev.toml is wrong.
+    It looks where a task does, starts none of the programs, and names each missing one. It checks the
+    settings file of this machine too, ~/.config/dev/config.toml, if there is one. The exit status is 1
+    if a program is missing or the settings file is wrong, and 2 if dev.toml is wrong.
 
     Usage: dev doctor
 

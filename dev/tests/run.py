@@ -10,7 +10,6 @@ import datetime
 import inspect
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,25 +44,20 @@ def place(case):
     }
 
 
-def without_berth(folder, copies):
-    """`folder`, or links to everything else in it if it holds Berth."""
-    if not os.path.exists(os.path.join(folder, "berth")):
-        return folder
-    copy = tempfile.mkdtemp(dir=copies)
-    for name in os.listdir(folder):
-        if name != "berth":
-            os.symlink(os.path.join(folder, name), os.path.join(copy, name))
-    return copy
+def environment(binary, build):
+    """The tests must not wait in the queue of this machine, read the settings of its user or reach other programs.
 
-
-def environment(binary, copies):
-    """The tests must not wait in the queue of this machine, so they find Berth only in BERTH."""
-    path = [without_berth(folder, copies) for folder in os.environ["PATH"].split(os.pathsep) if os.path.isabs(folder)]
-    own = {name: value for name, value in os.environ.items() if not name.startswith("BERTH")}
+    `XDG_CACHE_HOME` and `HOME` stay, because Blood keeps its packages and itself there.
+    """
+    outside = ("CLAUDE", "CODEX", "DEV", "GEMINI", "T3", "XDG_")
+    own = {name: value for name, value in os.environ.items() if name == "XDG_CACHE_HOME" or not name.startswith(outside)}
+    folders = {name: os.path.join(build, name) for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME")}
+    for folder in folders.values():
+        os.mkdir(folder, 0o700)
     return {
         **own,
-        "PATH": os.pathsep.join(path),
-        "BERTH": shutil.which("berth") or "",
+        **folders,
+        "PATH": os.pathsep.join(folder for folder in os.environ["PATH"].split(os.pathsep) if os.path.isabs(folder)),
         "DEV": binary,
         "PYTHONDONTWRITEBYTECODE": "1",
         # `main` reads the result of unittest, which is colored if FORCE_COLOR is set.

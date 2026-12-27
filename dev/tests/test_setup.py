@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest.mock
 
-from support import DevTest
+from support import DevTest, queue_environment
 
 # Each command appends a line to `log` in its directory, so order, directory and repetition are visible.
 SETUP = """format = 1
@@ -311,14 +311,11 @@ class Setup(DevTest):
         self.assertEqual((ran.returncode, ran.stdout), (0, ""))
         self.assertIn("nothing to set up", ran.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.tree, "log")))
-        # Berth would say how it was called.
-        tools = os.path.join(self.base, "tools")
-        os.mkdir(tools)
-        pathlib.Path(tools, "berth").write_text("#!/bin/sh\necho queued\n")
-        os.chmod(os.path.join(tools, "berth"), 0o755)
-        ran = self.call("cleanup", cwd=os.path.join(self.tree, "sub/deep"), env={**os.environ, "PATH": tools + os.pathsep + os.environ["PATH"]})
+        ran = self.call("cleanup", cwd=os.path.join(self.tree, "sub/deep"), env=queue_environment(self.base, ""))
         self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
         self.assertEqual(self.log(self.tree), [f"first|{self.tree}|{self.main}", f"second|{self.tree}|{self.main}"])
+        # The machine has a queue, but this did not use it.
+        self.assertFalse(os.path.exists(os.path.join(self.base, "runtime")))
 
     # @mara verifies REQ-CLEANUP
     def test_setup_and_cleanup_run_only_their_own_commands(self):

@@ -1,0 +1,88 @@
+namespace dev.machine
+
+fn refusal(text: str) -> str {
+    let result = try parse(text)
+    match result {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+/// Checks that the file is refused with a message that starts with `at`.
+fn refuses(text: str, at: str) needs { std.test.Asserts } {
+    let message = refusal(text)
+    std.test.assert_eq(text, "${message.starts_with("$at ")}: $message", "true: $message")
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "every key of a settings file is read" {
+    let settings = parse("""
+        slots = 2
+        wait_shared_secs = 0
+        wait_exclusive_secs = 60
+        memory_high = "9G"
+        memory_max = "87.5%"
+        nest_under = []
+
+        [env]
+        JOBS = "8"
+
+        [project.default]
+        memory_high = "7G"
+
+        [project.site]
+        paths = ["/src/site"]
+        cpu_weight = 50
+    """)?
+    assert settings == Settings {
+        slots: 2, wait_shared_secs: 0, wait_exclusive_secs: 60, memory_high: "9G", memory_max: "87.5%", nest_under: [],
+        env: [dev.config.Variable { name: "JOBS", value: "8" }],
+        projects: [
+            Project { name: "default", paths: [], cpu_weight: .None, memory_high: .Some("7G") },
+            Project { name: "site", paths: ["/src/site"], cpu_weight: .Some(50), memory_high: .None },
+        ],
+    }
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "an empty settings file has the defaults" {
+    let settings = parse("")?
+    assert settings.slots == 4 && settings.wait_shared_secs == 300 && settings.wait_exclusive_secs == 300
+    // A default for a compiler or another tool would not belong into `dev`.
+    assert settings.env.is_empty()
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "a wrong key or value makes the settings file invalid" {
+    refuses("slot = 1", "the top level")
+    refuses("slots = 0", "slots")
+    refuses("slots = \"4\"", "slots")
+    refuses("wait_shared_secs = -1", "wait_shared_secs")
+    refuses("wait_exclusive_secs = 1.5", "wait_exclusive_secs")
+    refuses("memory_high = 9", "memory_high")
+    refuses("nest_under = [\"app\"]", "nest_under")
+    refuses("nest_under = [\"not a slice.slice\"]", "nest_under")
+    refuses("env.PWD = \"/\"", "env.PWD")
+    refuses("env.A = 1", "env.A")
+    refuses("project = 1", "project")
+    refuses("project.a.exclusive = []", "project.a")
+    refuses("project.a.paths = [\"~/a\"]", "project.a.paths")
+    refuses("project.a.cpu_weight = 0", "project.a.cpu_weight")
+    refuses("project.a.cpu_weight = 10001", "project.a.cpu_weight")
+    refuses("project.a.memory_high = \"big\"", "project.a.memory_high")
+    refuses("slots = ", "line 1:")
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "a slice has a name that systemd accepts" {
+    for name in ["-.slice", "a.slice", "app-t3code-agents.slice", "app-a\\x2db.c_d:1.slice"] { std.test.assert_eq(name, "${is_slice(name)}", "true") }
+    let long = ""
+    for _ in 0..250 { long.push("a") }
+    for name in ["", "app", ".slice", "a.service", "not a slice.slice", "a/b.slice", "-a.slice", "a-.slice", "a--b.slice", "--.slice", "a@b.slice", "é.slice", "$long.slice"] { std.test.assert_eq(name, "${is_slice(name)}", "false") }
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "memory is an amount or a percentage" {
+    for text in ["", "infinity", "0", "1024", "9G", "9g", "1.5T", ".5M", "100B", "50%"] { std.test.assert_eq(text, "${is_size(text)}", "true") }
+    for text in ["G", "%", ".", "1.2.3G", "9GB", "-1", "9 G", "1e3", "max"] { std.test.assert_eq(text, "${is_size(text)}", "false") }
+}

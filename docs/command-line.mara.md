@@ -5,9 +5,10 @@
 | `dev <task>` | Run a declared task |
 | `dev <name>` | Run the [extension](adapters.mara.md) `dev-<name>`, if no task has that name |
 | `dev list` | Show tasks and variants |
+| `dev status` | Show the [running and queued tasks](queue.mara.md) of this machine |
 | `dev setup` | Prepare a checkout or worktree |
 | `dev cleanup` | Undo what setup created outside the checkout |
-| `dev doctor` | Validate `dev.toml` and check the programs it lists |
+| `dev doctor` | Validate `dev.toml` and the settings of the machine, and check the programs that `dev.toml` lists |
 | `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it |
 | `dev release apply` | Write the version that `dev release plan` shows |
 | `dev release publish` | Publish the version in the manifest, or finish a release that stopped |
@@ -18,7 +19,6 @@ These commands do not exist yet. Their requirements are drafts:
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
 | `dev exec <command>` | Run any command in the queue of this machine |
-| `dev status` | Show running and queued tasks on this machine |
 | `dev <task> --project <name>` | Run a task in one project of a repository |
 
 Flags of `dev` come before `--`. Everything else belongs to the task.
@@ -186,7 +186,7 @@ With `--plan --json`, it prints the same steps as JSON, with the steps that must
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a task of this repository would not find. It exits with 1 if one is missing, and starts none of them. Without a `[doctor]` section, it only validates the file.
+`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a queued task of this repository would not find, with the `PATH` of `dev.toml` or else of the [settings file](queue.mara.md) of the machine. It also reports an invalid settings file. It exits with 1 if a program is missing or that file is invalid, and starts none of the programs. Without a `[doctor]` section, it checks no programs.
 
 ```toml
 [doctor]

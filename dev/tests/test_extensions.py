@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 
-from support import DevTest
+from support import DevTest, queue_environment
 
 # Prints what the kernel gave to the program, as JSON. A process keeps its ID when it becomes another program.
 SHOW = f"""#!{sys.executable}
@@ -43,10 +43,8 @@ class Extensions(DevTest):
             os.makedirs(folder, exist_ok=True)
         self.repository(os.path.join(self.root, "repository"), TASKS)
         os.makedirs("sub", exist_ok=True)
-        # Berth would leave a trace if an extension waited in the queue.
-        self.program("berth", "#!/bin/sh\necho queued\n")
         self.program("dev-show", SHOW)
-        self.path = {**os.environ, "PATH": f"{self.programs}:/usr/bin:/bin"}
+        self.path = {**queue_environment(self.root, "slots = 1\n"), "PATH": f"{self.programs}:/usr/bin:/bin"}
 
     def program(self, name, text, mode=0o755):
         file = pathlib.Path(self.programs, name)
@@ -101,6 +99,14 @@ class Extensions(DevTest):
         self.program("dev-copy", "#!/bin/sh\ncat; echo problem >&2\n")
         ran = self.extension("copy", input="text")
         self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "text", "problem\n"))
+
+    # @mara verifies REQ-EXTENSION
+    def test_it_does_not_wait_in_the_queue(self):
+        queue = pathlib.Path(self.root, "runtime", "queue")
+        self.shown("show")
+        self.assertFalse(queue.exists())
+        self.assertEqual(self.extension("tool").stdout, "the task\n")
+        self.assertTrue(queue.exists())
 
     # @mara verifies REQ-EXTENSION
     def test_status_and_signal(self):

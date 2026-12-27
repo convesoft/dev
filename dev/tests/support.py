@@ -33,6 +33,14 @@ def title(version, id="HEAD", cwd="."):
     return f"## {version} ({datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc):%Y-%m-%d})"
 
 
+def queue_environment(folder, settings):
+    """The environment of a machine of its own, whose settings file says `settings` and whose queue is in `folder`."""
+    file = pathlib.Path(folder, "config/dev/config.toml")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(settings)
+    return {**os.environ, "XDG_CONFIG_HOME": os.path.join(folder, "config"), "DEV_RUNTIME_DIR": os.path.join(folder, "runtime")}
+
+
 def alive(pid):
     try:
         stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
