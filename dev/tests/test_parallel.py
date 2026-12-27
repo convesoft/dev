@@ -2,6 +2,8 @@
 
 The steps wait for files, so that the order never depends on how fast the machine is.
 """
+import array
+import fcntl
 import json
 import os
 import pathlib
@@ -10,6 +12,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import termios
 import time
 
 from support import DevTest, alive, queue_environment, scoped
@@ -67,6 +70,23 @@ class Parallel(DevTest):
         while not found():
             self.assertLess(time.monotonic(), end, what)
             time.sleep(0.01)
+
+    @staticmethod
+    def unread(pipe):
+        """How many bytes wait in `pipe`."""
+        count = array.array("i", [0])
+        fcntl.ioctl(pipe, termios.FIONREAD, count)
+        return count[0]
+
+    def until_full(self, pipe):
+        """Waits until `pipe` takes nothing more. How much it holds depends on how it was written."""
+        seen = []
+
+        def is_full():
+            seen.append(self.unread(pipe))
+            return seen[-1] > 16_384 and len(seen) > 30 and len(set(seen[-30:])) == 1
+
+        self.until(is_full, "the pipe is full")
 
     def names(self, file):
         path = pathlib.Path(self.root, file)
@@ -491,6 +511,74 @@ needs = ["daemon"]
         self.until(lambda: self.names("ended") == ["b", "c"], "b and c run")
         self.assertIn(b"dev: c: passed\n", call.communicate(timeout=10)[0])
         self.assertEqual(call.returncode, 0)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_silent_step_does_not_wait_for_the_reader_of_another(self):
+        silent = '[task.b]\nrun = "sh -c \'until [ -e end-b ]; do sleep .02; done\'"\nweight = "light"\n[task.c]\nrun = "sh hold c"\nweight = "light"\nneeds = ["b"]\n'
+        large = '[task.a]\nrun = "sh -c \'until [ -e end-a ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
+        self.prepare(f'format = 1\n{large}{silent}[task.all]\nneeds = ["a", "b", "c"]\n')
+        errors = pathlib.Path("errors")
+        with errors.open("w") as file:
+            call = self.begin("all", stderr=file)
+        self.until(lambda: errors.read_text().count(": started") == 2, "a and b start")
+        self.end("a")
+        # Nobody reads the output of `a`, which fills the pipe.
+        self.until(lambda: "output:" in errors.read_text() or self.names("ended") == ["a"], "a ends")
+        self.until_full(call.stdout)
+        self.end("b", "c")
+        self.until(lambda: self.names("ended") == ["a", "c"], "c runs")
+        self.assertEqual(len(call.communicate(timeout=10)[0]), 1_000_000 + len("output of c\n"))
+        self.assertEqual(call.returncode, 0)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STOP-GROUP
+    def test_blocked_output_spares_what_the_step_left_running(self):
+        leave = "import os, time\nif os.fork(): os.write(1, bytes(1000000)); os._exit(0)\nwhile not os.path.exists('go'): time.sleep(.02)\nos.write(1, b'daemon'); open('ended', 'w').write('wrote')"
+        self.prepare('format = 1\n[task.a]\nrun = "python3 leave"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
+        pathlib.Path("leave").write_text(leave)
+        self.addCleanup(lambda: pathlib.Path(self.root, "go").touch())
+        call = self.begin("all")
+        self.until_started("b")
+        self.until_full(call.stdout)
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(20), 143)
+        pathlib.Path("go").touch()
+        self.until(lambda: self.names("ended") == ["wrote"], "the process writes on")
+
+    # @mara verifies REQ-LONG-RUNNING
+    # @mara verifies REQ-SIGNALS
+    def test_unread_output_of_a_server_does_not_keep_dev_after_a_signal(self):
+        self.prepare("""format = 1
+[task.a]
+run = "true"
+[task.server]
+run = "sh -c 'echo $$ >pid; exec head -c 1000000 /dev/zero'"
+weight = "long_running"
+needs = ["a"]
+""")
+        call = self.begin("server")
+        self.until_full(call.stdout)
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(20), 143)
+
+    # @mara verifies REQ-LONG-RUNNING
+    # @mara verifies REQ-SIGNALS
+    def test_signal_while_dev_announces_a_server(self):
+        self.prepare("""format = 1
+[task.x.variant.bad]
+run = "sh -c 'echo text; echo bad >>ended; exit 4'"
+[task.x.variant.server]
+run = "touch ready"
+weight = "long_running"
+""")
+        call = self.begin("x", "--variant", "bad,server", pipesize=4096)
+        # Such a pipe is only ready while it is empty, so `dev` waits before the next line.
+        self.until(lambda: self.names("ended") == ["bad"], "bad ends")
+        time.sleep(0.5)
+        call.send_signal(signal.SIGTERM)
+        time.sleep(0.2)
+        self.assertIn("server: skipped", "\n".join(self.said(call, 143)))
+        self.assertFalse(os.path.exists("ready"))
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-GROUP-FAILURE

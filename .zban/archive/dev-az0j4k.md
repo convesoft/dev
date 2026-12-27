@@ -66,3 +66,9 @@ Repeats of the tests found one more: a step that had already failed counted as h
 One more test of Ctrl-C hung in about 1 of 40 runs of the suite. The process list shows that `dev` got the signal and that Bash went on with its loop. The test now uses one long command.
 
 Proof: `dev checks` passed with 393 program tests, and the tests of steps passed 24 times in a row, 4 suites at once.
+
+The third review found four defects, all fixed with tests: after SIGTERM to a server, `dev` could wait for ever for a reader, a signal while `dev` announced a server could crash it, a printer that was stopped at the time limit broke the output of a daemon, and a step without output waited until that of another step was printed.
+
+Kept: a step starts only when the output of those that it needs is printed. Otherwise it could run although lost output makes one of them fail.
+
+Proof: `dev checks` passed with 397 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.

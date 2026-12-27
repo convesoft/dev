@@ -131,14 +131,14 @@ fn Stop.catch_up(mut stop: Stop, signals: dev.process.Signals, states: Vec<State
 }
 
 /// Tells the user `text`. After SIGTERM, it gives up at the deadline if nobody reads.
-fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, text: str) needs { std.sys.ProcSys, dev.process.Libc } {
+fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, states: Vec<State>, text: str) needs { std.sys.ProcSys, dev.process.Libc } {
     let bytes = std.bytes.of_str(text)
     let from: u64 = 0
     while from < bytes.len() {
         let wrote = dev.output.write_soon(bytes.view_of()[from..bytes.len()])
         from += wrote
         if wrote > 0 { continue }
-        stop.catch_up(signals, [], .None)
+        stop.catch_up(signals, states, .None)
         if stop.deadline is .Some(at) { if std.perf.now_ns() >= at { return } }
     }
 }
@@ -206,13 +206,14 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             let .Some(i) = next_step(steps, states, room) else { break }
             if steps[i].weight is .LongRunning {
                 // Nothing else runs now, so it can have the terminal.
-                stop.tell(signals, "dev: ${names[i]}: started\n")
+                stop.tell(signals, states, "dev: ${names[i]}: started\n")
                 if stop.signal.is_some() { break }
                 let told = dev.scope.Told.on(board)
                 let ended = dev.execute.attempt(signals, steps[i], dev.execute.environment(steps[i].env, steps[i].cwd), mut told, .None)
                 states[i] = if ended.status == 0 { .Passed } else { .Failed { status: ended.status } }
-                if ended.stopped_by.is_some() {
-                    stop.signal = ended.stopped_by
+                if ended.stopped_by is .Some(signal) {
+                    stop.signal = .Some(signal)
+                    stop.deadline = dev.process.patience(signals, stop.deadline, signal)
                     stop.hit = [k == i for k in 0..steps.len()]
                 }
                 interrupted = ended.interrupted
@@ -248,7 +249,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     }
     let status = status_of(steps, states, stop)
     for i in 0..steps.len() { if !steps[i].commands.is_empty() { problems.push("dev: ${names[i]}: ${result_of(states[i])}") } }
-    stop.tell(signals, "${std.text.join(problems, "\n")}\n")
+    stop.tell(signals, states, "${std.text.join(problems, "\n")}\n")
     if interrupted { dev.process.interrupt(signals) }
     status
 }

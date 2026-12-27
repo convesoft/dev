@@ -282,6 +282,10 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     // Everything that the step wrote is in the pipes now. What it left running can write on for ever.
     out.take_rest(mut part)
     err.take_rest(mut part)
+    // The user can take longer to read than `dev` waits after SIGTERM, so this must not come later.
+    if out.from >= 0 || err.from >= 0 { read_on(signals, out.from, err.from) }
+    // A step that said nothing does not wait for the reader of another one.
+    if lines.is_empty() && out.len == 0 && err.len == 0 && out.lost == 0 && err.lost == 0 { return 0 }
     let status: i32 = 0
     lock(own)
     try {
@@ -302,7 +306,6 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
         say(dev.process.STDERR, "dev: $name: the end of its output is missing, because dev cannot keep it (error $lost)")
     }
     dev.process.close(own)
-    if out.from >= 0 || err.from >= 0 { read_on(signals, out.from, err.from) }
     status
 }
 
