@@ -282,7 +282,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 
 - `"shell"`: a script for `/bin/sh` becomes the program. It needs no Node and no install script, and works on Linux and macOS.
 - `"node"`: Node starts the program and waits for it. The program gets the arguments, the streams and the signals, and Node ends with its exit status, or by the same signal. A signal to the whole process group, such as from `kill -- -PID`, can reach the program twice. It also works on Windows.
-- `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm and with pnpm, and exits with 127.
+- `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm, pnpm and mise, and exits with 127.
 
 Without `launcher`, `dev-npm` adds no command.
 
