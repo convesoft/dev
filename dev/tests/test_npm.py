@@ -688,7 +688,7 @@ class Publish(NpmTest):
         self.assertEqual(list(self.packages().items()), list(everything.items()))
         calls = self.calls()
         # npm shows the platform packages before the main one goes up, and the main one before the end.
-        self.assertEqual(self.commands(), ["view"] * 6 + ["publish"] * 2 + ["view"] * 2 + ["publish", "view"])
+        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] * 2 + ["view"] * 2 + ["publish", "view"])
         self.assertEqual(self.caches(), [])
         for number in range(1, len(calls) + 1):
             for when in ("before", "after"):
@@ -709,7 +709,7 @@ class Publish(NpmTest):
         ran = self.publish()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(list(self.packages()), ["@other/bottom@1.2.3", "@me/middle@1.2.3", "top@1.2.3"])
-        self.assertEqual(self.commands(), ["view"] * 6 + ["publish", "view"] * 3)
+        self.assertEqual(self.commands(), ["view"] * 3 + ["publish", "view"] * 3)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_publish_refuses_tarballs_that_are_no_set(self):
@@ -906,14 +906,14 @@ class Publish(NpmTest):
         start = time.monotonic()
         ran = self.publish(HIDDEN="1")
         self.assertEqual((ran.returncode, ran.stdout), (0, "published tool@1.2.3 as latest\n"), ran.stderr)
-        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] + ["view"] * 2)
+        self.assertEqual(self.commands(), ["view"] * 2 + ["publish"] + ["view"] * 2)
         self.assertGreater(time.monotonic() - start, 6)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_signal_stops_everything_that_would_follow(self):
         command = [os.environ["DEV_NPM"], "publish", "1.2.3", self.tarballs]
         signals = ((signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, -signal.SIGINT))
-        for (number, status), (held, before) in itertools.product(signals, (("view", []), ("publish", ["view"] * 6))):
+        for (number, status), (held, before) in itertools.product(signals, (("view", []), ("publish", ["view"] * 3))):
             with self.subTest(number, held=held):
                 self.reset()
                 (self.folder / "held").unlink(missing_ok=True)
@@ -935,10 +935,10 @@ class Publish(NpmTest):
         process = subprocess.Popen(command, cwd=self.repository, env={**self.environment, "HIDDEN": "9"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
-        self.wait_until(lambda: len(self.calls()) == 9)
+        self.wait_until(lambda: len(self.calls()) == 6)
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=4), 128 + signal.SIGTERM)
-        self.assertEqual(self.commands(), ["view"] * 6 + ["publish"] * 2 + ["view"])
+        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] * 2 + ["view"])
 
     def wait_until(self, happened):
         end = time.monotonic() + 20
