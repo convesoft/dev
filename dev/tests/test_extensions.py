@@ -73,6 +73,13 @@ class Extensions(DevTest):
             with self.subTest(words):
                 self.assertEqual([bytes.fromhex(word) for word in self.shown("show", *words)["words"]], [os.fsencode(word) for word in words])
 
+    # @mara verifies REQ-EXTENSION-SETTINGS
+    def test_settings_of_an_extension_do_not_concern_dev(self):
+        self.repository(os.path.join(self.root, "settings"), TASKS + "\n[extension.show]\nany = 1\n\n[extension.missing]\n")
+        self.assertEqual(self.shown("show", "a")["words"], [b"a".hex()])
+        ran = self.extension("tool")
+        self.assertEqual((ran.returncode, ran.stdout), (0, "the task\n"))
+
     # @mara verifies REQ-EXTENSION
     def test_it_is_as_if_the_caller_had_started_it(self):
         env = {**{os.fsencode(key): os.fsencode(value) for key, value in self.path.items()}, b"DEV_BYTES": b"a\xffb"}
