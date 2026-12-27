@@ -1,6 +1,6 @@
 ---
 title: Suggest and check the limits of a machine in dev doctor
-status: draft
+status: in-progress
 type: feature
 discovered_from: dev-b6g0a9
 created_at: 2026-12-27T15:46:40Z
@@ -8,7 +8,7 @@ created_at: 2026-12-27T15:46:40Z
 
 Goal: the operator sets up a new machine without working out its limits, and learns when a limit is too high for it.
 
-Berth had both, and the operator asked for them on 2026-12-27. The design below is a proposal. The operator wants to discuss other things first, so do not start before they say so.
+Berth had both, and the operator asked for them on 2026-12-27. They gave the word to start with the proposal below on the same day.
 
 ## Proposal
 

@@ -1,6 +1,6 @@
 ---
 title: Take over what the CI of mara and zban has and dev lacks
-status: draft
+status: in-progress
 type: task
 created_at: 2026-12-27T16:10:25Z
 ---
@@ -16,4 +16,4 @@ Compared on 2026-12-27. The GitHub settings already match: squash only, through 
 
 Not taken over: the split into several jobs. One job for each processor takes about 2 minutes, and `ci` stays the only required check. The actions stay pinned to commits, which mara and zban do not do.
 
-The operator discusses more before anything is built, so wait for their word.
+The operator gave the word to start on 2026-12-27.
