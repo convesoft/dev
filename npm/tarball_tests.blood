@@ -1,0 +1,30 @@
+namespace npm
+
+// @mara verifies REQ-NPM-PUBLISH
+test "a name is one that npm accepts, and no option" {
+    for good in ["tool", "@me/tool", "@me/_tool", "@me/-tool", "@-me/tool", "Tool", "~a", "a.b-c_d", "1"] { assert is_name(good) }
+    for bad in ["", "../tool", ".tool", "_tool", "-tool", "--tag", "@me", "@me/", "@/tool", "@me/.tool", "@.me/tool", "a/b", "@a/b/c", "a b", "a@1", "a\nb", "node_modules", "Favicon.ico", "é"] { assert !is_name(bad) }
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+test "every path that npm takes for package.json counts" {
+    for path in ["package/package.json", "other/package.json", "./package/package.json", "package//package.json", "package/./package.json", "/package/package.json", "/package.json", "./package.json", "package/package.json/"] { assert is_manifest(path) }
+    for path in ["package.json", "package/a/package.json", "package/package.json5", "package/xpackage.json", ""] { assert !is_manifest(path) }
+}
+
+fn tarball(name: str, needs: Vec<str>) -> Tarball { Tarball { file: "/$name.tgz", name: name.clone(), version: "1.0.0", integrity: "", tags: [], needs: needs.clone() } }
+
+// @mara verifies REQ-NPM-PUBLISH
+test "dependencies outside of the set do not count" {
+    let ordered = in_order([tarball("a", ["c", "else"]), tarball("b", []), tarball("c", ["b"])])?
+    assert [one.name.clone() for one in ordered] == ["b", "c", "a"]
+    assert ordered[2].needs == ["c"]
+    // A package can depend on itself only by mistake.
+    assert (try in_order([tarball("a", ["a"])])) == .Err(failure("These packages depend on each other: a -> a"))
+}
+
+// @mara verifies REQ-NPM-PUBLISH
+test "an alias names the package in its value" {
+    for (value, name) in [("npm:@other/bottom@1.2.3", "@other/bottom"), ("NPM:b@1", "b"), ("npm:b", "b"), ("^1", "a"), ("npm:", "a")] { assert needed("a", .Str { value: value.clone() }) == name }
+    assert needed("a", .Null) == "a"
+}

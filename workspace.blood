@@ -1,4 +1,4 @@
 Workspace {
-    members: ["dev"]
+    members: ["dev", "npm"]
     toolchain: "0.0.25"
 }

@@ -1,0 +1,42 @@
+namespace npm
+
+fn client_in(text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/repo/dev.toml", text)?
+    let found = try client_of("/repo/a")
+    match found {
+        .Ok(client) => client.name(),
+        .Err(problem) => problem.message.clone(),
+    }
+}
+
+// @mara verifies REQ-NPM-CLIENT
+test "dev.toml names the client" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/a")?
+        assert client_of("/repo/a")?.name() == "npm"
+        assert client_in("format = 1")? == "npm"
+        assert client_in("format = 1\n[extension.other]\nclient = 3")? == "npm"
+        assert client_in("format = 1\n[extension.npm]")? == "npm"
+        assert client_in("format = 1\n[extension.npm]\nclient = \"npm\"")? == "npm"
+        assert client_in("format = 1\n[extension.npm]\nclient = \"pnpm\"")? == "pnpm"
+        // A later dev can know more, also about the other extensions.
+        for other in ["extension.other = 3", "extension.release = {}", "extension.\"a/b\" = {}", "extension.\"a b\" = 1"] { assert client_in("format = 1\n$other\nextension.npm.client = \"pnpm\"")? == "pnpm" }
+        assert client_in("format = 1\n[later]\na = 1\n[extension.npm]\nclient = \"pnpm\"")? == "pnpm"
+    }
+}
+
+// @mara verifies REQ-NPM-CLIENT
+test "any other setting is an error that names it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let at = "/repo/dev.toml: extension.npm"
+        assert client_in("format = 1\n[extension.npm]\nclient = \"yarn\"")? == "$at.client is \"yarn\", but must be \"npm\" or \"pnpm\"."
+        assert client_in("format = 1\n[extension.npm]\nclient = true")? == "$at.client must be \"npm\" or \"pnpm\"."
+        assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client."
+        assert client_in("format = 1\nextension.npm = \"pnpm\"")?.contains("extension.npm must be a table")
+        assert client_in("format = 1\nextension = 1")?.contains("extension must be a table")
+        assert client_in("format = 2")?.contains("reads only format 1")
+        assert client_in("format = 1\n=")?.contains("line 2")
+    }
+}

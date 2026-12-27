@@ -13,10 +13,7 @@ fn name_of(raw: std.bytes.Bytes) -> Option<str> {
 /// Whether the repository around the directory `cwd` declares the task `name`. There can be no
 /// repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
 fn is_task(name: str, cwd: str) -> bool needs { std.sys.Fs } fails { dev.config.Invalid } {
-    let _ = dev.config.find_root(cwd) catch {
-        dev.config.Invalid { .. } => return false
-        std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
-    }
+    if dev.config.root_of(cwd)?.is_none() { return false }
     for task in dev.config.load(cwd)?.tasks { if task.name == name { return true } }
     false
 }

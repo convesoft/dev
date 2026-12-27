@@ -40,8 +40,8 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if problem="$(dev npm check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 \
-            @convesoft/dev @convesoft/dev-npm 2>&1)"; then exit; fi
+          if problem="$(dev npm check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 @convesoft/dev \
+            @convesoft/dev-npm-linux-x64 @convesoft/dev-npm-linux-arm64 @convesoft/dev-npm 2>&1)"; then exit; fi
           if [ "$DRY_RUN" = true ]; then
             echo "::warning::This could not be published. $problem"
           else
@@ -120,7 +120,7 @@ jobs:
           version="$(scripts/version.sh)"
           npm install --global --offline --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
             "dist/npm/convesoft-dev-$version.tgz" "dist/npm/convesoft-dev-$PLATFORM-$version.tgz" \
-            "dist/npm/convesoft-dev-npm-$version.tgz"
+            "dist/npm/convesoft-dev-npm-$version.tgz" "dist/npm/convesoft-dev-npm-$PLATFORM-$version.tgz"
           [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
           [ "$("$RUNNER_TEMP/npm/bin/dev-npm" --version)" = "dev-npm $version" ]
       - uses: ./.github/actions/tools
@@ -164,7 +164,7 @@ jobs:
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     needs: [install, rehearse]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75 # dev-npm waits up to 30 minutes for the platform packages, and then for the others.
+    timeout-minutes: 105 # dev-npm waits up to 30 minutes for the packages of each platform, twice, and then for the others.
     environment: release
     permissions:
       contents: write # The tag and the GitHub release

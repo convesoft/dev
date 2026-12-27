@@ -1,0 +1,6 @@
+Package {
+    name: "npm"
+    entry: "npm.main"
+    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "dev", allow_ffi: true }, Dep { name: "semver", source: .Blood }, Dep { name: "toml", source: .Blood }]
+}

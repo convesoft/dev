@@ -17,7 +17,7 @@ weight = "light"
 [task.check.variant.assumptions]
 run = "scripts/check-assumptions.sh"
 
-# The static program of a release, in dist/.
+# The static programs of a release, in dist/.
 [task.build]
 run = "scripts/build.sh dist"
 

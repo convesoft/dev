@@ -65,7 +65,7 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. No such table changes what `dev` does, and it needs no installed program.
+`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. `dev-npm` knows the key `client`, as [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1) says. No such table changes what `dev` does, and it needs no installed program.
 
 ## Decisions
 

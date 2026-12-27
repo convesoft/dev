@@ -291,6 +291,18 @@ fn programs_of(value: toml.Value) -> Vec<str> fails { Invalid } {
     programs
 }
 
+/// The entries of `[extension]`, one for each extension.
+fn extensions_of(value: toml.Value) -> Vec<toml.Entry> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("extension", "must be a table. Write [extension.name].") }
+    entries.clone()
+}
+
+/// The keys and values of the extension `name`. Only the program `dev-NAME` knows them.
+fn extension_of(name: str, value: toml.Value) -> Vec<toml.Entry> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("extension.$name", "must be a table, such as { key = \"value\" }.") }
+    entries.clone()
+}
+
 /// The commands that `[guard]` lists.
 // @mara implements REQ-GUARD-REFUSE
 fn refused_of(value: toml.Value) -> Vec<Command> fails { Invalid } {
@@ -306,15 +318,13 @@ fn refused_of(value: toml.Value) -> Vec<Command> fails { Invalid } {
     refused
 }
 
-/// Checks the names in `[extension]`. Only the program `dev-NAME` knows the keys below its name.
+/// Checks the names in `[extension]`, and that each has a table.
 // @mara implements REQ-EXTENSION-SETTINGS
 fn check_extensions(value: toml.Value) fails { Invalid } {
-    let .Table(entries) = value else { fail invalid("extension", "must be a table. Write [extension.name].") }
-    for entry in entries {
+    for entry in extensions_of(value)? {
         check_name("extension", "[extension]", entry.key)?
-        let at = "extension.${entry.key}"
-        if entry.key.contains("/") || is_own_command(entry.key) { fail invalid(at, "cannot be the name of an extension. It is a command of dev or has a \"/\".") }
-        if !(entry.value is .Table(_)) { fail invalid(at, "must be a table, such as { key = \"value\" }.") }
+        if entry.key.contains("/") || is_own_command(entry.key) { fail invalid("extension.${entry.key}", "cannot be the name of an extension. It is a command of dev or has a \"/\".") }
+        let _ = extension_of(entry.key, entry.value)?
     }
 }
 
@@ -326,16 +336,36 @@ fn check_format(document: toml.Value) fails { Invalid } {
     if format < 1 { fail invalid("format", "is $format, which does not exist. Write format = 1.") }
 }
 
-/// The configuration that `text` declares for the repository in `root`. A message names the place in
-/// the file, but not the file.
-// @mara implements REQ-CONFIG-VALID
-// @mara implements REQ-SHARED-ENV
-fn parse(root: str, text: str) -> Config fails { Invalid } {
+/// Reads the text as TOML, and refuses another format.
+// @mara implements REQ-CONFIG-FORMAT
+fn document_of(text: str) -> toml.Value fails { Invalid } {
     let document = toml.parse(text) catch {
         toml.Error { line, msg, .. } => fail invalid("line $line:", "$msg.")
     }
     // A newer format can have other keys, so its number comes first.
     check_format(document)?
+    document
+}
+
+/// The settings of one extension. `label` names the file and the table in a message.
+pub struct Extension { pub label: str, pub entries: Vec<toml.Entry> }
+
+/// The keys and values of `[extension.NAME]` in `text`. The other extensions are not checked, because a
+/// later `dev` can accept more of them.
+// @mara implements REQ-EXTENSION-SETTINGS
+fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
+    let document = document_of(text)?
+    let .Some(all) = document.get("extension") else { return [] }
+    for entry in extensions_of(all)? { if entry.key == name { return extension_of(name, entry.value)? } }
+    []
+}
+
+/// The configuration that `text` declares for the repository in `root`. A message names the place in
+/// the file, but not the file.
+// @mara implements REQ-CONFIG-VALID
+// @mara implements REQ-SHARED-ENV
+fn parse(root: str, text: str) -> Config fails { Invalid } {
+    let document = document_of(text)?
     let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
