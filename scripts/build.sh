@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# Builds the program of a release as DIRECTORY/dev, with the licences of what it contains.
-# It is static, so it runs on every Linux with an x86-64 processor. This needs musl-dev and lld.
+# Builds the program of a release as DIRECTORY/dev, with its licences and those of what it contains.
+# It is static, so it runs on every Linux with the kind of processor that this machine has: x86-64
+# or ARM64. This needs musl-dev and lld.
 # Usage: scripts/build.sh DIRECTORY
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
+# Blood compiles for newer processors by default. For ARM64, only `generic` means plain ARMv8-A:
+# Blood can ignore another name, such as armv8-a, without a word.
+case "$(uname -sm)" in
+"Linux x86_64") target=x86_64-unknown-linux-musl cpu=x86-64 ;;
+"Linux aarch64") target=aarch64-unknown-linux-musl cpu=generic ;;
+*)
+	echo "scripts/build.sh builds on Linux with an x86-64 or ARM64 processor, not on $(uname -sm)." >&2
+	exit 1
+	;;
+esac
 mkdir -p "$1"
 directory="$(realpath -- "$1")"
 cd "$(dirname "$0")/.."
 
-for name in dev THIRD-PARTY-NOTICES.txt; do
+for name in dev THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
 	if [ -d "$directory/$name" ]; then
 		echo "$directory/$name is a directory. Remove it, or name another directory." >&2
 		exit 1
@@ -17,8 +28,7 @@ done
 new="$(mktemp -d "$directory/.dev.XXXXXXXX")"
 trap 'rm -rf "$new"' EXIT
 blood pkg fetch
-# Blood compiles for newer processors by default.
-BLOOD_CPU=x86-64 blood build dev.main --release --target x86_64-unknown-linux-musl -o "$new/dev"
+BLOOD_CPU="$cpu" blood build dev.main --release --target "$target" -o "$new/dev"
 chmod 755 "$new/dev"
 
 blood="$(dirname "$(readlink -f "$(command -v blood)")")"
@@ -31,6 +41,8 @@ blood="$(dirname "$(readlink -f "$(command -v blood)")")"
 	printf '\ndev contains musl, the C library. Its licences follow.\n\n'
 	cat /usr/share/doc/musl-dev/copyright
 } >"$new/THIRD-PARTY-NOTICES.txt"
+cp LICENSE-APACHE LICENSE-MIT "$new"
 # A rename replaces a file in one step. The program comes last, so it never lacks its licences.
-mv -fT "$new/THIRD-PARTY-NOTICES.txt" "$directory/THIRD-PARTY-NOTICES.txt"
-mv -fT "$new/dev" "$directory/dev"
+for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT dev; do
+	mv -fT "$new/$name" "$directory/$name"
+done

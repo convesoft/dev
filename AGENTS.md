@@ -8,7 +8,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 ## Commands
 
-`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI does that on each pull request and on `main`.
+`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI does that on each pull request and on `main`, on x86-64 and on ARM64.
 
 | Command | Script | Time | Checks |
 | --- | --- | --- | --- |
@@ -18,9 +18,9 @@ Use `$increment` for each issue. This file takes precedence.
 
 `dev checks` runs all three. `dev doctor` names the programs that are missing, except Blood, because the scripts also find it in `~/.blood/bin`.
 
-They need Linux on x86-64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `berth`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins.
+They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `berth`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins.
 
-`dev build` builds the static program of a release in `dist/`, which also needs musl-dev and lld. `DEV=dist/dev scripts/test.sh` tests it, as CI does.
+`dev build` builds the static program of a release in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=dist/dev scripts/test.sh` tests it, as CI does.
 
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
 

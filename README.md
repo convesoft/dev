@@ -43,25 +43,30 @@ dev doctor                     # names the programs of [doctor] that are missing
 
 ## Install
 
-`dev` runs on Linux with an x86-64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine. With access to this repository, download the latest release:
+`dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine. With access to this repository, download the latest release:
 
 ```sh
 (
+  case "$(uname -m)" in
+    x86_64) platform=linux-x86_64 ;;
+    aarch64) platform=linux-arm64 ;;
+    *) echo "There is no dev for $(uname -m)." >&2; exit 1 ;;
+  esac
   cd "$(mktemp -d)" &&
-    gh release download -R convesoft/dev -p 'dev-*-linux-x86_64.tar.gz' -p SHA256SUMS &&
-    sha256sum -c SHA256SUMS &&
-    tar -xzf dev-*-linux-x86_64.tar.gz &&
+    gh release download -R convesoft/dev -p "dev-*-$platform.tar.gz" -p SHA256SUMS &&
+    sha256sum --ignore-missing -c SHA256SUMS &&
+    tar -xzf dev-*-"$platform".tar.gz &&
     mkdir -p ~/.local/bin &&
     cp dev ~/.local/bin/.dev.new &&
     mv ~/.local/bin/.dev.new ~/.local/bin/dev
 )
 ```
 
-Run it again to update. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+Run it again to update. Releases have a program for ARM64 from 0.3.0 on. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
 
 ## Release
 
-Raise `VERSION` in `dev/help.blood` and merge it. Then start the workflow `Release` on `main`. It tests the program that it publishes. Without `dry_run=false`, it publishes nothing.
+Raise `VERSION` in `dev/help.blood` and merge it. Then start the workflow `Release` on `main`. It tests the programs that it publishes, one for x86-64 and one for ARM64. Without `dry_run=false`, it publishes nothing.
 
 ```sh
 gh workflow run release.yml -R convesoft/dev -f dry_run=false

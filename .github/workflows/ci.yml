@@ -15,14 +15,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
-    runs-on: ubuntu-24.04
+  test:
+    name: Test (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            blood_sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+            berth: linux-x64-gnu
+            berth_sha256: da9abc52becc14ff5a07a374de02290d2aa511ef01cd5ffbe479972a39cd5289
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            blood_sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+            berth: linux-arm64-gnu
+            berth_sha256: aecf1f4aeaed899fd47fc5f4c04cc7b34e7c657ad76863edfaa0f10cf687e4aa
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    outputs:
+      linux-x86_64: ${{ steps.passed.outputs.linux-x86_64 }}
+      linux-arm64: ${{ steps.passed.outputs.linux-arm64 }}
     env:
+      PLATFORM: ${{ matrix.platform }}
       BLOOD_VERSION: 0.0.25
-      BLOOD_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+      BLOOD_SHA256: ${{ matrix.blood_sha256 }}
       BERTH_VERSION: 0.1.0
-      BERTH_SHA256: da9abc52becc14ff5a07a374de02290d2aa511ef01cd5ffbe479972a39cd5289
+      BERTH_PLATFORM: ${{ matrix.berth }}
+      BERTH_SHA256: ${{ matrix.berth_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +54,7 @@ jobs:
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
           curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-$PLATFORM.tar.gz"
           echo "$BLOOD_SHA256  $archive" | sha256sum -c -
           mkdir -p "$HOME/.blood/bin"
           tar -xzf "$archive" -C "$HOME/.blood/bin"
@@ -45,7 +65,7 @@ jobs:
         run: |
           archive="$RUNNER_TEMP/berth.tar.gz"
           curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/convesoft/berth/releases/download/v$BERTH_VERSION/convesoft-berth-linux-x64-gnu-$BERTH_VERSION.tgz"
+            "https://github.com/convesoft/berth/releases/download/v$BERTH_VERSION/convesoft-berth-$BERTH_PLATFORM-$BERTH_VERSION.tgz"
           echo "$BERTH_SHA256  $archive" | sha256sum -c -
           mkdir -p "$HOME/.local/bin"
           tar -xzf "$archive" -C "$HOME/.local/bin" --strip-components=2 package/bin/berth
@@ -69,6 +89,24 @@ jobs:
       - run: DEV="$PWD/dist/dev" scripts/test.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dev
+          name: dev-${{ matrix.platform }}
           path: dist
           if-no-files-found: error
+      - id: passed
+        run: echo "$PLATFORM=passed" >>"$GITHUB_OUTPUT"
+
+  # The ruleset of main requires this check. GitHub lets a skipped job pass, so this one always runs.
+  # It can also call a matrix a success if one platform never got a runner, so each platform reports itself.
+  ci:
+    if: ${{ always() }}
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.test.result }}
+          X86_64: ${{ needs.test.outputs.linux-x86_64 }}
+          ARM64: ${{ needs.test.outputs.linux-arm64 }}
+        run: |
+          echo "All tests: $RESULT. linux-x86_64: ${X86_64:-not passed}. linux-arm64: ${ARM64:-not passed}."
+          [ "$RESULT $X86_64 $ARM64" = "success passed passed" ]

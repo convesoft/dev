@@ -21,12 +21,17 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   # Runs the program, so it has no right to publish.
-  package:
+  pack:
     needs: build
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
-    outputs:
-      version: ${{ steps.package.outputs.version }}
     steps:
       - if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
         run: |
@@ -34,11 +39,12 @@ jobs:
           exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dev
+          name: dev-${{ matrix.platform }}
           path: dist
-      - id: package
-        name: Pack the tested program
+      - name: Pack the tested program
         working-directory: dist
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
           # An artifact does not keep the mode of a file.
           chmod 755 dev
@@ -48,15 +54,44 @@ jobs:
             echo "::error::Not a version: $version"
             exit 1
           fi
-          mkdir release
-          name="dev-$version-linux-x86_64.tar.gz"
-          tar -czf "release/$name" dev THIRD-PARTY-NOTICES.txt
-          (cd release && sha256sum "$name" | tee SHA256SUMS)
+          mkdir archive
+          tar -czf "archive/dev-$version-$PLATFORM.tar.gz" dev THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.platform }}
+          path: dist/archive
+          if-no-files-found: error
+
+  package:
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          path: release
+          merge-multiple: true
+      - id: package
+        name: Check that both programs have one version
+        working-directory: release
+        run: |
+          version="$(echo dev-*-linux-x86_64.tar.gz)"
+          version="${version#dev-}"
+          version="${version%-linux-x86_64.tar.gz}"
+          expected="$(printf '%s\n' "dev-$version-linux-arm64.tar.gz" "dev-$version-linux-x86_64.tar.gz")"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$(LC_ALL=C ls -A)" != "$expected" ]; then
+            echo "::error::Not one archive of the same version for each platform: $(echo *)"
+            exit 1
+          fi
+          sha256sum dev-*.tar.gz | tee SHA256SUMS
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
-          path: dist/release
+          path: release
           if-no-files-found: error
 
   publish:
