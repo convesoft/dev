@@ -31,3 +31,14 @@ Cost: a queued `true` took 3.1 ms (median of 100) instead of 0.9 ms on the base 
 Proof: `scripts/test.sh`, `scripts/check.sh` and `scripts/check-assumptions.sh` pass, `test.sh` also with the user manager hidden.
 
 Tried or ruled out: moving `dev` itself, as Berth does, for the reasons in ADR-SCOPE-COMMAND. One request for several values, because systemd refuses all of them together.
+
+## Review
+
+- Names of slices: declined. `dev.slice`, `dev-*.slice` and `<host>-dev.slice` belong to `dev`, as REQ-SLICE-LIMITS now says.
+- Older settings after a wait: declined, and written down in REQ-SLICE-LIMITS.
+- `$0` of a script with a relative path, and a first file on the PATH that cannot start: fixed. The waiting process tries the files of the PATH as `posix_spawnp` does. `execvpe` is no replacement, because that of glibc gives a script without a first line to a shell.
+- `git init --separate-git-dir` with a linked worktree: declined. `dev.checkout` finds no main checkout there either, because Git does not record it. `paths` can name the Git directory.
+- `busctl` that outlives a killed `dev`: fixed. `--timeout` was set already, but does not cover the connection: with a bus that never answers, `busctl` still ran after 40 s. The system now ends it with `dev`.
+- Found on the way: a directory that `dev` cannot enter was reported as a failed scope too. Fixed.
+
+Proof: the tests for the fixes fail with the program from before them. `scripts/test.sh`, `scripts/check.sh` and `scripts/check-assumptions.sh` pass.

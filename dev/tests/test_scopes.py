@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import time
+import unittest
 import uuid
 
 from support import DevTest, alive, queue_environment
@@ -60,6 +61,17 @@ weight = "light"
 
 [task.limits]
 run = "sh limits"
+
+[task.closed]
+run = "true"
+cwd = "closed"
+
+[task.declared]
+run = "tool"
+env = { PATH = "missing:interpreter:denied:good" }
+
+[task.declared.variant.light]
+weight = "light"
 """
 
 OUTSIDE = "This runs outside a systemd scope, so the limits of the machine do not hold\n"
@@ -83,6 +95,17 @@ class Machine(DevTest):
         self.environment = queue_environment(self.root, settings)
         self.environment["PATH"] = f"{self.root}/bin:{os.environ['PATH']}"
 
+    def programs(self):
+        """Makes one directory for each way in which a program `tool` can start or not."""
+        script = '#!/bin/sh\necho "$0 $*"\n'
+        for folder, text, mode in (("good", script, 0o755), ("interpreter", "#!/no/such/interpreter\n", 0o755), ("plain", "echo text\n", 0o755), ("denied", script, 0o644)):
+            pathlib.Path(folder).mkdir()
+            pathlib.Path(folder, "tool").write_text(text)
+            pathlib.Path(folder, "tool").chmod(mode)
+        pathlib.Path("folder/tool").mkdir(parents=True)
+        pathlib.Path("beside").write_text(script)
+        pathlib.Path("beside").chmod(0o755)
+
     def busctl(self, script):
         """Puts a `busctl` first on the PATH, which notes each call and then runs `script`."""
         file = pathlib.Path(self.root, "bin/busctl")
@@ -101,7 +124,52 @@ class Machine(DevTest):
         return len(file.read_text().split()) if file.exists() else 0
 
 
+# A program and the entries of the PATH before those of the machine.
+STARTS = [
+    ("./good/tool", ""),
+    ("good/tool", ""),
+    ("ROOT/good/tool", ""),
+    ("tool", "good:"),
+    ("tool", "ROOT/good:"),
+    ("tool", "missing:interpreter:denied:folder:good:"),
+    ("tool", "interpreter:"),
+    ("tool", "denied:interpreter:"),
+    ("tool", "plain:good:"),
+    ("beside", ":"),
+    ("./interpreter/tool", ""),
+    ("./plain/tool", ""),
+    ("./denied/tool", ""),
+    ("./folder/tool", ""),
+    ("./no-such-program", ""),
+    ("no-such-program", "good:"),
+]
+
+
 class Scopes(Machine):
+    # @mara verifies REQ-SCOPE-FAILURE
+    # @mara verifies REQ-EXIT-STATUS
+    def test_waiting_process_finds_its_program_like_a_direct_call(self):
+        self.programs()
+        for program, before in STARTS:
+            with self.subTest(program, before=before):
+                program = program.replace("ROOT", self.root)
+                env = {**os.environ, "PATH": before.replace("ROOT", self.root) + os.environ["PATH"]}
+                usual = self.call("exec", program, "a b", env=env)
+                read, write = os.pipe()
+                os.write(write, b".")
+                ran = self.call("--start-in-scope", str(read), program, "a b", env=env, pass_fds=[read])
+                os.close(read)
+                os.close(write)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (usual.returncode, usual.stdout, usual.stderr))
+
+    # @mara verifies REQ-EXIT-STATUS
+    @unittest.skipIf(os.geteuid() == 0, "root can enter every directory")
+    def test_closed_directory_is_reported_once(self):
+        self.busctl(REFUSES)
+        pathlib.Path("closed").mkdir(mode=0)
+        ran = self.call("closed", env=self.environment)
+        self.assertEqual((ran.returncode, ran.stderr), (126, f"dev: cannot enter the directory {self.root}/closed (error 13)\n"))
+
     # @mara verifies REQ-SCOPE-FAILURE
     def test_failure_is_reported_and_the_command_runs_once(self):
         # The third one says yes, but the process stays where it is. The last one never answers.
@@ -160,11 +228,11 @@ class Scopes(Machine):
                 process.send_signal(number)
                 self.assertIn(process.wait(3), (-number, 128 + number))
                 process.stderr.close()
-                if number == signal.SIGKILL:
-                    # Nobody is left to end the request.
-                    os.kill(int(self.asked()[0].split()[0]), signal.SIGKILL)
-                    time.sleep(0.2)
-                self.asked()
+                # After SIGKILL, only the system can end the request and the waiting process.
+                self.assertIn(self.asked()[0].split()[0], children)
+                end = time.monotonic() + 2
+                while any(alive(int(child)) for child in children) and time.monotonic() < end:
+                    time.sleep(0.01)
                 self.assertEqual([child for child in children if alive(int(child))], [])
                 self.assertEqual(self.times_run(), 0)
 
@@ -268,6 +336,31 @@ class UserManager(Machine):
                 ran = self.inside(task)
                 self.assertEqual(ran.returncode, status)
                 self.assertNotIn("scope", ran.stderr)
+
+    # @mara verifies REQ-SCOPE-FAILURE
+    # @mara verifies REQ-EXIT-STATUS
+    # @mara verifies REQ-EXEC
+    def test_program_in_a_scope_is_found_like_any_other(self):
+        self.programs()
+        path = self.environment["PATH"]
+        calls = [(("exec", program.replace("ROOT", self.root), "a b"), before) for program, before in STARTS]
+        for words, before in [*calls, (("declared",), "")]:
+            with self.subTest(words, before=before):
+                self.environment["PATH"] = before.replace("ROOT", self.root) + path
+                ran = self.inside(*words)
+                moved = any("StartTransientUnit" in line for line in self.asked())
+                self.assertEqual(moved, ran.returncode != 127 and not any(name in words[-2:][0] for name in ("denied/", "folder/")))
+                if words[0] == "declared":
+                    usual = self.inside(*words, "--variant", "light")
+                else:
+                    usual = self.call(*words, env={**self.environment, "XDG_CONFIG_HOME": self.root})
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (usual.returncode, usual.stdout, usual.stderr))
+
+    # @mara verifies REQ-EXEC
+    def test_exec_gets_a_scope(self):
+        ran = self.inside("exec", "cat", "/proc/self/cgroup")
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertRegex(ran.stdout, rf"/{self.host}-dev-my\\x2dapp\.slice/dev-\d+-\d+\.scope$")
 
     # @mara verifies REQ-SLICE-LIMITS
     def test_limits_follow_the_settings(self):

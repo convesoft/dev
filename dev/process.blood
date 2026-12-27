@@ -47,6 +47,7 @@ const CONT: i32 = 18
 /// `si_code` of a signal that the kernel sent, such as Ctrl-C in a terminal.
 const SI_KERNEL: i32 = 128
 const WSTOPPED: i32 = 2
+const PR_SET_PDEATHSIG: i32 = 1
 const PR_SET_CHILD_SUBREAPER: i32 = 36
 
 pub const STDOUT: i32 = 1
@@ -273,6 +274,10 @@ fn collect(leader: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
     .None
 }
 
+/// The errors after which `posix_spawnp` goes on to the next directory of the PATH, besides EACCES:
+/// ENOENT, ENODEV, ENOTDIR, ETIMEDOUT and ESTALE.
+const PASSED_OVER: [i32; 5] = [2, 19, 20, 110, 116]
+
 /// A relative path starts from the current directory.
 const AT_FDCWD: i32 = -100
 
@@ -425,25 +430,68 @@ pub fn is_released(fd: i32) -> bool needs { Libc } {
     got == 1
 }
 
-/// Replaces this process with the program at `path`. Returns only if that fails.
-pub fn become(path: std.path.OsPath, words: Vec<std.bytes.Bytes>) -> CannotStart needs { Libc } {
+fn is_passed_over(errno: i32) -> bool {
+    for one in PASSED_OVER { if one == errno { return true } }
+    false
+}
+
+/// In a child of `dev`: lets the system kill this process, also after `become`, when `dev` ends. False
+/// if `dev`, the process `parent`, already ended.
+pub fn end_with(parent: i32) -> bool needs { std.sys.Fs, Libc } {
+    let _ = Libc.prctl(PR_SET_PDEATHSIG, KILL.to_u64(), 0, 0, 0)
+    if read_proc(Libc.getpid()) is .Some(own) { own.parent == parent } else { false }
+}
+
+/// The files that `posix_spawnp` tries for `program` with the PATH `path`, in its order. Each is
+/// named as there, because a script gets that name as `$0`.
+fn candidates(program: std.bytes.Bytes, path: std.bytes.Bytes) -> Vec<std.bytes.Bytes> {
+    for i in 0..program.len() { if program.byte(i) == '/' { return [program.clone()] } }
+    let out: Vec<std.bytes.Bytes> = []
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte(i) != ':' { continue }
+        let file = std.bytes.Bytes.new()
+        file.push_bytes(path.view_range(from, i))
+        // An empty entry is the current directory.
+        if i > from { file.push_byte('/') }
+        file.push_bytes(program.view_of())
+        out.push(file)
+        from = i + 1
+    }
+    out
+}
+
+/// Replaces this process with the program `words[0]`, found on `path` by the rules of `posix_spawnp`.
+/// Returns only if that fails.
+///
+/// `execvpe` is no replacement: that of glibc gives a script without a first line to a shell.
+// @mara implements REQ-SCOPE-FAILURE
+pub fn become(words: Vec<std.bytes.Bytes>, path: std.bytes.Bytes) -> CannotStart needs { Libc } {
+    let errno = std.os.ENOENT
+    let denied = false
     provide { std.mem.Arena } {
         try {
             let argv = pointers(words)?
-            let _ = Libc.execv(std.ffi.CStr.from_bytes(path.clone().into_bytes())?, argv)?
-            CannotStart { errno: std.os.EINVAL, step: .Program }
-        } catch {
-            std.os.Errno { code } => CannotStart { errno: code, step: .Program }
-            std.Malformed { .. } => CannotStart { errno: std.os.EINVAL, step: .Program }
-        }
+            for file in candidates(words[0], path) {
+                let _ = Libc.execv(std.ffi.CStr.from_bytes(file)?, argv) catch {
+                    std.os.Errno { code } => {
+                        errno = code
+                        0
+                    }
+                    _ => ?,
+                }
+                if errno == std.os.EACCES { denied = true } else if !is_passed_over(errno) { break }
+            }
+        } catch { std.Malformed { .. } => errno = std.os.EINVAL }
     }
+    CannotStart { errno: if denied && is_passed_over(errno) { std.os.EACCES } else { errno }, step: .Program }
 }
 
-/// How a program that `dev` asks ended, and what it wrote to standard error.
-pub struct Answer { pub succeeded: bool, pub said: str }
+/// How a program that `dev` asks ended, and what it wrote to standard error. `status` is that of a shell.
+pub struct Answer { pub status: u8, pub said: str }
 
 /// Runs a program that `dev` needs for itself while a command waits, and shows none of its output.
-/// `None` if it takes longer than `ns`. A signal ends it.
+/// `None` if it takes longer than `ns`. A signal ends it, and so does the end of `dev`.
 pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped, std.os.Errno, std.sys.IoError } {
     let out = divert(STDOUT)?
     let err = divert(STDERR) catch {
@@ -452,11 +500,14 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
             fail std.os.Errno { code }
         }
     }
-    let ending = finish(signals, command, ns)
+    // Only the program itself can ask the system to end it with `dev`, so `dev` starts in its place first.
+    let argv: Vec<str> = ["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"]
+    for word in command.argv { argv.push(word.clone()) }
+    let ending = finish(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() }, ns)
     let said = err.end()?
     let _ = out.end()?
     match ending {
-        .Ended { status } => .Some(Answer { succeeded: status == 0, said: std.text.from_utf8_lossy(said) }),
+        .Ended { status } => .Some(Answer { status: if status % 128 == 0 { (status / 256).to_u8() } else { 128 + (status % 128).to_u8() }, said: std.text.from_utf8_lossy(said) }),
         .Late => .None,
         .Interrupted { signal } => fail Stopped { signal },
         .NotStarted { why } => fail why,

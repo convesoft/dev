@@ -28,7 +28,7 @@ On Linux with systemd, these keys limit the queued commands:
 | `nest_under` | Slices of systemd whose limits hold for queued commands too. The default is that of T3 Code |
 | `[project.<name>]` | `paths`, `cpu_weight` and `memory_high` of one repository. `default` stands for the others |
 
-A project has the name of the directory of its main checkout, or the one whose `paths` name that directory. Worktrees belong to the project of their main checkout. The commands of a project run in `dev-<project>.slice` below `dev.slice`. For a call from a slice in `nest_under`, such as `app-example.slice`, that is `app-example-dev.slice`. `systemd-cgtop` shows what each slice uses. A changed value holds from the next queued command on.
+A project has the name of the directory of its main checkout, or the one whose `paths` name that directory. Worktrees belong to the project of their main checkout. If the repository was made with `git init --separate-git-dir`, Git does not name that checkout to a worktree, so put the Git directory in `paths` too. The commands of a project run in `dev-<project>.slice` below `dev.slice`. For a call from a slice in `nest_under`, such as `app-example.slice`, that is `app-example-dev.slice`. `systemd-cgtop` shows what each slice uses. A changed value holds from the next queued command on.
 
 `dev status` shows what runs and waits. `dev doctor` reports a mistake in the settings file.
 
@@ -174,7 +174,7 @@ A signal that arrives while `dev` waits for a slot ends the wait and removes its
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-`dev` runs a queued command in a systemd scope. If it cannot create the scope, it reports the failure once on standard error, runs the command once outside a scope and returns the command's status. For the later commands of the same call, it neither tries nor reports again. A command that does not queue gets no scope, and a nested call stays in the scope of its parent.
+`dev` runs a queued command in a systemd scope. If it cannot create the scope, it reports the failure once on standard error, runs the command once outside a scope and returns the command's status. In its scope, the command starts and fails as it does without one: the same file on the PATH, the same `$0`, status and message. For the later commands of the same call, it neither tries nor reports again. A command that does not queue gets no scope, and a nested call stays in the scope of its parent.
 
 ---
 
@@ -189,7 +189,11 @@ A signal that arrives while `dev` waits for a slot ends the wait and removes its
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-Before a command starts in its scope, `dev` sets the configured CPU weight and soft memory ceiling on the project's slice, and the ceilings for all heavy work on the parent slice. It sets only values that differ, and a value that is gone from the settings returns to the default of systemd. If systemd refuses a value, `dev` reports it once and runs the command in its scope. `dev` never changes a slice that it did not create.
+Before a command starts in its scope, `dev` sets the configured CPU weight and soft memory ceiling on the project's slice, and the ceilings for all heavy work on the parent slice. It sets only values that differ, and a value that is gone from the settings returns to the default of systemd. If systemd refuses a value, `dev` reports it once and runs the command in its scope.
+
+The names `dev.slice`, `dev-*.slice` and `<host>-dev.slice` belong to `dev`, where `<host>.slice` is a slice of `nest_under`. `dev` sets its limits on a slice with such a name even if something else created it, and never changes any other slice.
+
+A command uses the settings from the time of its call. After a change of the file, a call that has waited since before it can set the older values again. They hold until the next queued call.
 
 ---
 
@@ -339,7 +343,7 @@ Rejected: a wrapper for a compiler cache such as sccache, which gained about 3%,
 | Status | Accepted |
 | Justifies | [REQ-SCOPE-FAILURE](#01MAT5N01PWZTC1XP5R9E6CY4F) |
 
-`dev` stays in the control group of its caller, and each queued command gets a scope of its own. systemd can move only a process that exists, and the command must not start before its limits hold. So `dev` starts itself again in the place of the command. That process waits until it is in the scope and then becomes the command, with the same process ID. If anything fails, `dev` kills it before it became the command and starts the command as usual. A late answer of systemd then moves nothing.
+`dev` stays in the control group of its caller, and each queued command gets a scope of its own. systemd can move only a process that exists, and the command must not start before its limits hold. So `dev` starts itself again in the place of the command. That process waits until it is in the scope and then becomes the command, with the same process ID. It finds the program by the rules of `posix_spawnp`, which starts commands without a scope. If anything fails, `dev` kills it before it became the command and starts the command as usual. A late answer of systemd then moves nothing. If `dev` is killed, the waiting process ends, and the system ends the request to systemd.
 
 Rejected: moving `dev` itself, as Berth does. `dev` runs several commands in one call, so a `light` one after a queued one would stay in the scope. If a command runs out of memory, systemd can end its whole scope, and `dev` with it. And the scope of the caller would end if `dev` was its last process.
 

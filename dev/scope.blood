@@ -14,6 +14,8 @@ namespace dev.scope
 /// The first word of the call with which `dev` starts itself in the place of a command. The next one
 /// is the file descriptor to wait on, and the command follows.
 pub const WAITING: str = "--start-in-scope"
+/// The same for a program that shall not outlive `dev`. The next word is the process ID of `dev`.
+pub const ASKING: str = "--end-with-dev"
 
 /// How long systemd may take to answer a request.
 const ANSWER_NS: u64 = 5_000_000_000
@@ -190,13 +192,14 @@ fn request(signals: dev.process.Signals, cwd: str, method: str, words: Vec<str>)
     let argv: Vec<str> = ["busctl", "--user", "--quiet", "--timeout=${ANSWER_NS / 1_000_000_000}", "--", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", method.clone()]
     for word in words { argv.push(word.clone()) }
     let called = dev.process.ask(signals, dev.process.Start { argv, env: dev.process.inherited(), path: .None, cwd: cwd.clone() }, ANSWER_NS) catch {
-        dev.process.CannotStart { errno, .. } => fail Refused { why: if errno == std.os.ENOENT { "cannot find busctl" } else { "cannot start busctl (error $errno)" } }
+        dev.process.CannotStart { errno, .. } => fail Refused { why: "cannot start dev again (error $errno)" }
         dev.process.Stopped { signal } => fail Interrupted { signal }
         std.os.Errno { code } => fail Refused { why: "cannot read what busctl says (error $code)" }
         std.sys.IoError { kind, .. } => fail Refused { why: "cannot read what busctl says: $kind" }
     }
     let .Some(answer) = called else { fail Refused { why: "systemd did not answer $method within ${ANSWER_NS / 1_000_000_000}s" } }
-    if !answer.succeeded { fail Refused { why: reason(method, answer.said) } }
+    if answer.status == 127 { fail Refused { why: "cannot find busctl" } }
+    if answer.status != 0 { fail Refused { why: reason(method, answer.said) } }
 }
 
 /// Moves the process `leader` into a new scope, and returns the path of its control group.
@@ -270,6 +273,8 @@ pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Sc
     if told.without { return .None }
     try {
         let waiting = dev.process.start_waiting(signals, command) catch {
+            // The caller finds the same and reports it.
+            dev.process.CannotStart { step: .Directory, .. } => return .None
             dev.process.CannotStart { errno, .. } => fail Refused { why: "cannot start dev again (error $errno)" }
             std.os.Errno { code } => fail Refused { why: "cannot create a pipe (error $code)" }
             _ => ?,

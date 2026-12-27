@@ -177,19 +177,21 @@ fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs {
 }
 
 /// Becomes the command in `words` if `dev` started itself in the place of one, with
-/// `dev.scope.WAITING`. Otherwise it returns `None`, or the exit status if the command cannot start.
+/// `dev.scope.WAITING` or `dev.scope.ASKING`. Otherwise it returns `None`, or the exit status if the
+/// command cannot start.
 // @mara implements ADR-SCOPE-COMMAND
 pub fn take_place(words: Vec<std.bytes.Bytes>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
-    if words.len() < 3 || words[0].view_of() != std.bytes.of_str(dev.scope.WAITING).view_of() { return .None }
-    let fd: u64 = try { std.num.parse_u64(words[1].to_str()?)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-    if fd > 1_000_000 { return .None }
-    if !dev.process.is_released(fd.to_i32()) { return .Some(1) }
+    if words.len() < 3 { return .None }
+    let waits = words[0].view_of() == std.bytes.of_str(dev.scope.WAITING).view_of()
+    if !waits && words[0].view_of() != std.bytes.of_str(dev.scope.ASKING).view_of() { return .None }
+    // A file descriptor or a process ID.
+    let number: u64 = try { std.num.parse_u64(words[1].to_str()?)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if number > std.i32.MAX.to_u64() { return .None }
+    if !(if waits { dev.process.is_released(number.to_i32()) } else { dev.process.end_with(number.to_i32()) }) { return .Some(1) }
     let argv = words.slice(2, words.len())
-    let program = std.text.from_utf8_lossy(argv[0])
     // The command has its own directory, environment and PATH already.
-    let cwd = "/proc/self/cwd"
-    let why = if locate(program, cwd, search_path(.None)) is .Some(path) { dev.process.become(path, argv) } else { dev.process.CannotStart { errno: std.os.ENOENT, step: .Program } }
-    .Some(refused(dev.process.Start { argv: [program], env: [], path: .None, cwd }, why))
+    let why = dev.process.become(argv, search_path(.None))
+    .Some(refused(dev.process.Start { argv: [std.text.from_utf8_lossy(argv[0])], env: [], path: .None, cwd: "." }, why))
 }
 
 @derive(Copy)
