@@ -1,21 +1,20 @@
 # Projects
 
-A monorepo declares its projects in the `dev.toml` at the root. A repository without them is one project.
+In a monorepo, each folder with a `dev.toml` of its own is a project. A repository without such folders is one project.
 
-```toml
-[project.server]
-path = "server"
-
-[project.web]
-path = "web"
-affected_by = ["server/helmet.json", "i18n/**"]
+```text
+dev.toml                 the tasks of the whole repository, if there are any
+server/dev.toml          the project "server"
+web/dev.toml             the project "web"
+services/mail/dev.toml   the project "services/mail"
 ```
 
-A project is a folder with tools of its own, such as a server in Go or a web app. The packages inside it stay with the package manager. Each project has a `dev.toml` in its folder, which declares its tasks as in any other repository:
+A project is a folder with tools of its own, such as a server in Go or a web app. The packages inside it stay with the package manager. Its `dev.toml` declares tasks as in any other repository:
 
 ```toml
 # web/dev.toml
 format = 1
+affected_by = ["server/helmet.json", "i18n/**"]
 
 [task.test]
 run = "pnpm test"
@@ -24,9 +23,30 @@ needs = [{ project = "server", task = "build" }]
 
 `affected_by` lists the files outside the folder that the project uses. [Task order](task-order.mara.md) comes from `needs`.
 
+A `dev.toml` can be there for another reason, such as an example or the input of a test. The one at the root names such folders:
+
+```toml
+exclude = ["tests/fixtures/**"]
+```
+
 Run everything in CI on the main branch. It finds what an affected run skipped because of a file that `affected_by` lacks. Each repository sets this up in its own CI workflow. `dev` does not enforce it.
 
 ## Requirements
+
+---
+
+<a id="01MAWCVE9ED6SDB35P2GNXK9MQ"></a>
+
+### Find the projects by their dev.toml
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-PROJECT-FOUND |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+Every folder below the root with a `dev.toml` is a project, and its path from the root is its name. Files that Git ignores and submodules do not count, nor do folders that fit a pattern in `exclude` of the root. If one project is inside another, a file belongs to the inner one.
 
 ---
 
@@ -170,7 +190,7 @@ In a repository without projects, any change affects every task. Without a chang
 A selection of affected projects keeps a project if one of these is true:
 
 - A file in its `path` changed.
-- A changed file fits one of its patterns in `affected_by`, which start at the root.
+- A changed file fits one of its patterns in `affected_by`, which start at the root of the repository.
 - One of its tasks needs a task of an affected project.
 - A file changed that is in no project and fits no `affected_by`. It affects all projects.
 
