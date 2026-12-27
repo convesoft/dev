@@ -1,0 +1,291 @@
+/// Finds and loads the projects of a repository.
+namespace dev.projects
+
+/// One project discovered below the repository root. `name` is its relative path from the root
+/// using `/`, and `root` is its absolute directory path.
+@derive(std.Eq, std.Show)
+pub struct Project { pub name: str, pub root: str }
+
+/// The repository layout found from a starting directory.
+///
+/// `root` is the absolute directory of the repository root (the Git top level, or the nearest
+/// `dev.toml` outside Git). `has_root_config` is true when `root/dev.toml` exists. `projects` are
+/// sorted by `name`. `current` is the project containing the starting directory, or `None` at the
+/// root.
+@derive(std.Eq, std.Show)
+pub struct Found {
+    pub root: str,
+    pub has_root_config: bool,
+    pub projects: Vec<Project>,
+    pub current: Option<Project>,
+}
+
+/// One loaded project in a repository.
+@derive(std.Eq, std.Show)
+pub struct Loaded { pub name: str, pub config: dev.config.Config }
+
+/// A loaded repository with its optional root configuration and all discovered projects.
+@derive(std.Eq, std.Show)
+pub struct Workspace {
+    pub root: str,
+    pub root_config: Option<dev.config.Config>,
+    pub projects: Vec<Loaded>,
+    pub current: Option<Project>,
+}
+
+/// Whether `path` exists as an entry on disk (including a symlink, even if broken, or an entry
+/// whose metadata cannot be read, so a broken or unreadable `dev.toml` is reported instead of skipped).
+fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) {
+        .Ok(_) => true,
+        .Err(e) => !(e.kind is .NotFound | .NotDir),
+    }
+}
+
+/// Whether every directory segment of `folder` below `top` is a real directory (not a symlink).
+fn is_real_folder(top: str, folder: str) -> bool needs { std.sys.Fs } {
+    let path = top.clone()
+    for part in folder.split("/") {
+        if part.is_empty() { continue }
+        path = std.path.join(path, part)
+        let .Ok(stat) = (try std.sys.Fs.stat_os(std.path.OsPath.from_str(path))) else { return false }
+        if stat.kind != .Dir { return false }
+    }
+    true
+}
+
+/// Whether `start` or an ancestor has a real Git repository marker: a `.git` file (worktree or
+/// submodule) or a `.git/HEAD` entry. An empty `.git` directory without `HEAD` (such as test
+/// fixtures) is ignored so Git is not spawned for non-Git directories.
+fn has_real_git(start: str) -> bool needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        let dot_git = std.path.join(dir, ".git")
+        if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(dot_git))) is .Ok(stat) {
+            if stat.kind != .Dir { return true }
+            if entry_exists(std.path.join(dot_git, "HEAD")) { return true }
+            return false
+        }
+        let parent = std.path.parent(dir) ?? dir
+        if parent == dir { return false }
+        dir = parent
+    }
+}
+
+/// The top directory of the Git working tree containing `here`, or `None` outside a Git working tree.
+fn git_top(here: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.checkout.Unknown } {
+    if !has_real_git(here) { return .None }
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`. Restore it on exit
+    // so extensions keep the caller's signal disposition.
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    let inside = dev.checkout.ask(here, ["rev-parse", "--is-inside-work-tree"]) catch {
+        dev.checkout.Refused { message } => fail dev.checkout.Unknown { message: "cannot find projects: $message" }
+    }
+    let text = std.text.from_utf8(inside) catch {
+        std.Malformed { .. } => fail dev.checkout.Unknown { message: "cannot find projects: Git printed text that is not valid UTF-8." }
+    }
+    if text.trim() != "true" { return .None }
+    let top = dev.checkout.path_of(here, "--show-toplevel") catch {
+        dev.checkout.Refused { message } => fail dev.checkout.Unknown { message: "cannot find projects: $message" }
+        std.Malformed { .. } => fail dev.checkout.Unknown { message: "cannot find projects: Git names a path that is not valid UTF-8." }
+    }
+    let resolved = std.sys.Fs.resolve(top) catch {
+        std.sys.IoError { path, kind } => fail dev.checkout.Unknown { message: "cannot find projects: $path: $kind." }
+    }
+    .Some(resolved)
+}
+
+/// The start of the last ASCII `needle` in `text`, or `None` if absent. Uses byte comparison so
+/// multi-byte UTF-8 sequences in `text` never trap on slice boundaries.
+fn rfind(text: str, needle: str) -> Option<u64> {
+    if needle.is_empty() || needle.len() > text.len() { return .None }
+    let i = text.len() - needle.len()
+    loop {
+        let same = for j in 0..needle.len() {
+            if text.byte(i + j) != needle.byte(j) { break false }
+        } else { true }
+        if same { return .Some(i) }
+        if i == 0 { return .None }
+        i -= 1
+    }
+}
+
+/// Checks stderr of `git ls-files` (run under `LC_ALL=C`) for Git warnings (unreadable directories
+/// or unreadable `.gitignore` files). Warnings for directories excluded by `excluded` are ignored;
+/// tracing lines such as `GIT_TRACE=1` do not start with `warning: `.
+fn check_unreadable(said: Vec<u8>, excluded: Vec<str>) fails { dev.checkout.Unknown } {
+    let dir_prefix = "warning: could not open directory '"
+    for line in std.text.from_utf8_lossy(said).lines() {
+        let trimmed = line.trim()
+        if !trimmed.starts_with("warning: ") { continue }
+        if trimmed.starts_with(dir_prefix) {
+            let rest = trimmed[dir_prefix.len()..trimmed.len()].clone()
+            if rfind(rest, "': ") is .Some(end) {
+                let dir = rest[0..end].clone()
+                if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+                if !dir.is_empty() && dev.glob.excludes(excluded, dir) { continue }
+            }
+        }
+        fail dev.checkout.Unknown { message: "cannot find projects: $trimmed" }
+    }
+}
+
+/// Whether `raw_folder` has a valid UTF-8 ancestor prefix that is already excluded by `excluded`.
+/// This allows non-UTF-8 paths inside excluded folders without failing unrelated commands.
+fn has_excluded_prefix(raw_folder: Vec<u8>, excluded: Vec<str>) -> bool {
+    if excluded.is_empty() { return false }
+    let prefix = ""
+    let start: u64 = 0
+    for i in 0..=raw_folder.len() {
+        if i < raw_folder.len() && raw_folder[i] != 47 { continue }
+        let part = std.text.from_utf8(raw_folder.slice(start, i)) catch { std.Malformed { .. } => return false }
+        start = i + 1
+        if part.is_empty() { continue }
+        prefix = if prefix.is_empty() { part } else { "$prefix/$part" }
+        if dev.glob.excludes(excluded, prefix) { return true }
+    }
+    false
+}
+
+/// Finds all non-ignored, non-submodule, non-excluded project folders below the Git root `top`.
+fn git_projects(top: str, excluded: Vec<str>) -> Vec<Project> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    let got = dev.checkout.answer_with(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/dev.toml"], [("LC_ALL", "C")]) catch {
+        dev.checkout.Refused { message } => fail dev.checkout.Unknown { message: "cannot find projects: $message" }
+    }
+    // Git warns on stderr and still exits 0 when a directory cannot be read, which could hide a project.
+    if !got.said.is_empty() { check_unreadable(got.said, excluded)? }
+    let suffix = std.bytes.of_str("/dev.toml")
+    let names: Vec<str> = []
+    for raw in dev.checkout.fields(got.out) {
+        if raw.len() <= suffix.len() || raw.slice(raw.len() - suffix.len(), raw.len()) != suffix { continue }
+        let raw_folder = raw.slice(0, raw.len() - suffix.len())
+        if has_excluded_prefix(raw_folder, excluded) { continue }
+        let folder = std.text.from_utf8(raw_folder) catch {
+            std.Malformed { .. } => fail dev.config.Invalid { message: "a project path is not valid UTF-8, which dev does not support." }
+        }
+        if folder.is_empty() || dev.glob.excludes(excluded, folder) { continue }
+        if !is_real_folder(top, folder) { continue }
+        let dir = std.path.join(top, folder)
+        if !entry_exists(std.path.join(dir, "dev.toml")) { continue }
+        if !names.contains(folder) { names.push(folder) }
+    }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    [Project { name: name.clone(), root: std.path.join(top, name) } for name in names]
+}
+
+/// The project containing `here` below `top`, choosing the deepest matching project when nested.
+fn current_in(top: str, here: str, projects: Vec<Project>) -> Option<Project> {
+    if here == top { return .None }
+    let prefix = if top == "/" { "/" } else { "$top/" }
+    if !here.starts_with(prefix) { return .None }
+    let rel = here[prefix.len()..here.len()].clone()
+    let best: Option<Project> = .None
+    for project in projects {
+        let fits = rel == project.name || rel.starts_with("${project.name}/")
+        if !fits { continue }
+        if best is .Some(earlier) && earlier.name.len() >= project.name.len() { continue }
+        best = .Some(project.clone())
+    }
+    best
+}
+
+/// Discovers the repository root and its projects from `start`.
+///
+/// Reads only `format` and `exclude` from the root `dev.toml` if present, so extensions built
+/// against an older `dev` still work with newer keys. Returns `None` if neither the root nor any
+/// project has a `dev.toml`.
+// @mara implements REQ-PROJECT-FOUND
+// @mara implements ADR-PROJECT-FILES
+pub fn discover(start: str) -> Option<Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let here = std.sys.Fs.resolve(start) catch {
+        std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    let .Some(top) = git_top(here)? else {
+        let .Some(root) = dev.config.root_of(here)? else { return .None }
+        return .Some(Found { root, has_root_config: true, projects: [], current: .None })
+    }
+    let has_root_config = entry_exists(std.path.join(top, "dev.toml"))
+    let excluded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
+    let projects = git_projects(top, excluded)?
+    if !has_root_config && projects.is_empty() { return .None }
+    let current = current_in(top, here, projects)
+    .Some(Found { root: top, has_root_config, projects, current })
+}
+
+fn missing_config(start: str) -> dev.config.Invalid needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.checkout.Unknown } {
+    let here = std.sys.Fs.resolve(start) catch {
+        std.sys.IoError { path, kind } => return dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    let top = git_top(here)? ?? "/"
+    dev.config.Invalid { message: "no dev.toml in $start or in a directory above it, up to $top. Create ${std.path.join(top, "dev.toml")}." }
+}
+
+/// Discovers and validates the root `dev.toml` and projects in the repository of `start`.
+/// When `only_current` is true and `start` is inside a project folder, only that project and the
+/// root are parsed, avoiding unrelated broken siblings.
+// @mara implements REQ-PROJECT-FOUND
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn load_scope(start: str, only_current: bool) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = discover(start)? else { fail missing_config(start)? }
+    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
+    let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
+    let projects: Vec<Loaded> = []
+    for project in found.projects {
+        if only_current {
+            if found.current is .Some(cur) && cur.name != project.name { continue }
+        }
+        projects.push(Loaded { name: project.name.clone(), config: dev.config.load_project(project.root, shared)? })
+    }
+    Workspace { root: found.root, root_config, projects, current: found.current }
+}
+
+/// Discovers and validates the root `dev.toml` and every project `dev.toml` in the repository of
+/// `start`. Root `[env]` variables are inherited by every project (with project `[env]` winning).
+// @mara implements REQ-PROJECT-FOUND
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn load(start: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    load_scope(start, false)?
+}
+
+/// Loads only the root configuration (for `[env]`) and the active configuration for `start` (the
+/// current project if inside one, otherwise the root). Avoids parsing unrelated projects.
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn load_active(start: str) -> dev.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = discover(start)? else { fail missing_config(start)? }
+    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
+    let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
+    if found.current is .Some(project) {
+        return dev.config.load_project(project.root, shared)?
+    }
+    if root_config is .Some(cfg) { return cfg }
+    fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Change into a project directory, or create ${std.path.join(found.root, "dev.toml")}." }
+}
+
+/// Loads the repository root `dev.toml` for commands that read root settings (such as `[release]`).
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn load_root(start: str) -> dev.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = discover(start)? else { fail missing_config(start)? }
+    if found.has_root_config { return dev.config.load_root(found.root)? }
+    fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Create ${std.path.join(found.root, "dev.toml")}." }
+}
+
+/// The loaded configurations of `workspace` in root-first order: `(None, root_config)` if present,
+/// followed by `(Some(name), config)` for each project (or only the current project when
+/// `only_current` is true and `workspace.current` is set).
+pub fn configs(workspace: Workspace, only_current: bool) -> Vec<(Option<str>, dev.config.Config)> {
+    let out: Vec<(Option<str>, dev.config.Config)> = []
+    if workspace.root_config is .Some(root) { out.push((.None, root.clone())) }
+    let filter: Option<str> = if only_current {
+        if workspace.current is .Some(cur) { .Some(cur.name.clone()) } else { .None }
+    } else {
+        .None
+    }
+    for project in workspace.projects {
+        if filter is .Some(only) && project.name != only { continue }
+        out.push((.Some(project.name.clone()), project.config.clone()))
+    }
+    out
+}

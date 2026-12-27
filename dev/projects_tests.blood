@@ -1,0 +1,98 @@
+namespace dev.projects
+
+fn run_git(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+    let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
+    for word in words { all.push(word.clone()) }
+    let got = dev.checkout.answer_with(dir, all, [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])?
+    std.text.from_utf8(got.out)?.trim()
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+// @mara verifies REQ-PROJECT-FOUND
+test "discover finds projects, respects gitignore, submodules and exclude, and supports extension_in" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("projects")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.sys.Fs.resolve(temp.path())?
+        let repo = std.path.join(base, "repo")
+        let sub_src = std.path.join(base, "sub_src")
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.Fs.make_dir_all(sub_src)?
+
+        // Create a repository to add as a submodule.
+        write(std.path.join(sub_src, "dev.toml"), "format = 1\n[task]\ntest = \"true\"\n")?
+        let _ = run_git(sub_src, ["init", "-q"])?
+        let _ = run_git(sub_src, ["add", "-A"])?
+        let _ = run_git(sub_src, ["commit", "-qm", "sub"])?
+
+        let _ = run_git(repo, ["init", "-q"])?
+        write(std.path.join(repo, ".gitignore"), "ignored/\n")?
+        write(std.path.join(repo, "dev.toml"), """
+            format = 1
+            exclude = ["tests/fixtures/**"]
+            [extension.npm]
+            client = "pnpm"
+        """)?
+        write(std.path.join(repo, "server/dev.toml"), "format = 1\n[task]\ntest = \"true\"\n")?
+        write(std.path.join(repo, "apps/dev.toml"), "format = 1\n[task]\nbuild = \"true\"\n")?
+        write(std.path.join(repo, "apps/web/dev.toml"), "format = 1\n[extension.npm]\npackage = []\n")?
+        write(std.path.join(repo, "ignored/dev.toml"), "not valid toml =\n")?
+        write(std.path.join(repo, "tests/fixtures/bad/dev.toml"), "not valid toml =\n")?
+        write(std.path.join(repo, "deleted/dev.toml"), "format = 1\n")?
+        // Untracked nested Git repository must not be treated as a project.
+        let nested_git = std.path.join(repo, "nested_git")
+        std.sys.Fs.make_dir_all(nested_git)?
+        let _ = run_git(nested_git, ["init", "-q"])?
+        write(std.path.join(nested_git, "dev.toml"), "not valid toml =\n")?
+
+        let _ = run_git(repo, ["add", ".gitignore", "dev.toml", "server/dev.toml", "deleted/dev.toml"])?
+        let _ = run_git(repo, ["commit", "-qm", "init"])?
+        let _ = run_git(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub_src, "vendor/sub"])?
+        // Delete a tracked project file on disk without git rm.
+        std.sys.Fs.remove(std.path.join(repo, "deleted/dev.toml"))?
+
+        let .Some(found) = discover(repo)? else { assert false; return }
+        assert found.root == repo
+        assert found.has_root_config
+        assert found.current == .None
+        assert [p.name.clone() for p in found.projects] == ["apps", "apps/web", "server"]
+
+        // Deepest matching project wins for nested projects.
+        std.sys.Fs.make_dir_all(std.path.join(repo, "apps/web/src"))?
+        let .Some(in_web) = discover(std.path.join(repo, "apps/web/src"))? else { assert false; return }
+        assert in_web.current == .Some(Project { name: "apps/web", root: std.path.join(repo, "apps/web") })
+        std.sys.Fs.make_dir_all(std.path.join(repo, "apps/shared"))?
+        let .Some(in_apps) = discover(std.path.join(repo, "apps/shared"))? else { assert false; return }
+        assert in_apps.current == .Some(Project { name: "apps", root: std.path.join(repo, "apps") })
+        // Inside an excluded folder, current is None (root scope).
+        let .Some(in_fixture) = discover(std.path.join(repo, "tests/fixtures/bad"))? else { assert false; return }
+        assert in_fixture.current == .None
+
+        // extension_in reads extension tables from any discovered directory and tolerates missing files.
+        let root_ext = dev.config.extension_in(found.root, "npm")?
+        assert root_ext.entries.len() == 1
+        assert dev.config.extension_in(std.path.join(repo, "server"), "npm")?.entries.is_empty()
+        assert dev.config.extension_in(std.path.join(repo, "nonexistent"), "npm")?.entries.is_empty()
+    }
+}
+
+// @mara verifies REQ-PROJECT-FOUND
+test "discover works without a root dev.toml and returns None when no dev.toml exists" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("projects-noroot")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let repo = std.sys.Fs.resolve(temp.path())?
+        let _ = run_git(repo, ["init", "-q"])?
+        assert discover(repo)?.is_none()
+
+        write(std.path.join(repo, "services/mail/dev.toml"), "format = 1\n[task]\ntest = \"true\"\n")?
+        let .Some(found) = discover(repo)? else { assert false; return }
+        assert !found.has_root_config
+        assert found.current == .None
+        assert [p.name.clone() for p in found.projects] == ["services/mail"]
+    }
+}

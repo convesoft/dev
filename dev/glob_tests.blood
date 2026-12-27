@@ -1,0 +1,70 @@
+namespace dev.glob
+
+// @mara verifies REQ-PROJECT-FOUND
+test "glob matches exact paths, segment wildcards and globstar" {
+    assert matches("server/helmet.json", "server/helmet.json")
+    assert !matches("server/helmet.json", "server/helmet.json2")
+    assert !matches("server/helmet.json", "other/server/helmet.json")
+
+    assert matches("examples/*", "examples/demo")
+    assert !matches("examples/*", "examples/demo/sub")
+    assert matches("*.json", "package.json")
+    assert !matches("*.json", "a/package.json")
+
+    assert matches("i18n/**", "i18n/en.json")
+    assert matches("i18n/**", "i18n/de/app.json")
+    assert !matches("i18n/**", "i18n")
+    assert !matches("i18n/**", "i18n2/en.json")
+
+    assert matches("a/**/b", "a/b")
+    assert matches("a/**/b", "a/x/b")
+    assert matches("a/**/b", "a/x/y/b")
+    assert matches("a/**/b", "a/b/b")
+    assert !matches("a/**/b", "a/x/c")
+
+    assert matches("**/b", "b")
+    assert matches("**/b", "a/b")
+    assert matches("**/b", "a/x/b")
+    assert matches("**/*.proto", "a.proto")
+    assert matches("**/*.proto", "proto/a.proto")
+    assert matches("**/*.proto", "a/b/c.proto")
+    assert matches("a/**/b/**/c", "a/b/x/b/c")
+    assert matches("**", "a")
+    assert matches("**", "a/b/c")
+    assert matches("a/**/**", "a/b")
+    assert !matches("a/**/**", "a")
+}
+
+// @mara verifies REQ-PROJECT-FOUND
+test "excludes covers folders, subtrees and trailing globstar" {
+    assert excludes(["tests/fixtures/**"], "tests/fixtures")
+    assert excludes(["tests/fixtures/**"], "tests/fixtures/sample")
+    assert excludes(["tests/fixtures/**"], "tests/fixtures/a/b")
+    assert !excludes(["tests/fixtures/**"], "tests/other")
+
+    assert excludes(["tests/fixtures"], "tests/fixtures")
+    assert excludes(["tests/fixtures"], "tests/fixtures/sample")
+    assert !excludes(["tests/fixtures"], "tests/fixtures2")
+
+    assert !excludes(["examples/*"], "examples")
+    assert excludes(["examples/*"], "examples/one")
+    assert excludes(["examples/*"], "examples/one/sub")
+
+    assert excludes(["**/fixtures"], "a/fixtures")
+    assert excludes(["**/fixtures"], "a/fixtures/sub")
+    assert excludes(["**/fixtures/**/**"], "a/fixtures")
+    assert excludes(["**/fixtures/**/**"], "a/fixtures/sub")
+}
+
+// @mara verifies REQ-PROJECT-FOUND
+test "check normalizes valid patterns and refuses invalid ones" {
+    assert check("tests/fixtures/**")? == "tests/fixtures/**"
+    assert check("tests/fixtures/")? == "tests/fixtures"
+    assert (try check("")).is_err()
+    assert (try check("/abs")).is_err()
+    assert (try check("/")).is_err()
+    assert (try check(".")).is_err()
+    assert (try check("./a")).is_err()
+    assert (try check("a/../b")).is_err()
+    assert (try check("a//b")).is_err()
+}

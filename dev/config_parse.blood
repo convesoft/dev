@@ -383,35 +383,77 @@ fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
     []
 }
 
+/// Whether a `dev.toml` is at the repository root or in a project below it.
+enum Scope { Root, Project { inherited: Vec<Variable> } }
+
+/// The patterns in `exclude` at the top level of `dev.toml`.
+fn exclude_of_value(value: toml.Value) -> Vec<str> fails { Invalid } {
+    let raw = texts_of("exclude", value)?
+    let out: Vec<str> = []
+    for pattern in raw {
+        out.push(dev.glob.check(pattern) catch { dev.glob.Invalid { problem } => fail invalid("an entry of exclude", problem) })
+    }
+    out
+}
+
+/// The patterns in `exclude` of `text`, checking only `format` and `exclude` so extensions built
+/// against an older `dev` still work with newer keys.
+fn exclude_in_text(text: str) -> Vec<str> fails { Invalid } {
+    let document = document_of(text)?
+    let .Some(value) = document.get("exclude") else { return [] }
+    exclude_of_value(value)?
+}
+
 /// The configuration that `text` declares for the repository in `root`. A message names the place in
 /// the file, but not the file.
 // @mara implements REQ-CONFIG-VALID
 // @mara implements REQ-SHARED-ENV
-fn parse(root: str, text: str) -> Config fails { Invalid } {
+priv fn parse(root: str, text: str) -> Config fails { Invalid } {
+    parse_in(root, text, .Root)?
+}
+
+/// Like `parse`, for either the root or a project inheriting root `[env]` variables.
+// @mara implements REQ-PROJECT-FOUND
+// @mara implements REQ-PROJECT-SETTINGS
+fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
     let document = document_of(text)?
-    let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+    let config = Config { root: root.clone(), exclude: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
+    let is_root = scope is .Root
+    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, env, task, setup, doctor, guard, extension" }
     for entry in entries {
         match entry.key {
             "format" => {}
+            "exclude" => {
+                if !is_root { fail invalid("exclude", "belongs only in the dev.toml at the root of the repository.") }
+                config.exclude = exclude_of_value(entry.value)?
+            }
             "env" => shared = setup_variables_of("env", entry.value)?,
             "task" => {
                 let .Table(tasks) = entry.value else { fail invalid("task", "must be a table. Write [task] or [task.name].") }
                 for task in tasks { config.tasks.push(task_of(task.key, task.value)?) }
             }
             "setup" => config.setup = .Some(setup_of(entry.value)?),
-            "release" => config.release = .Some(release_of(entry.value)?),
+            "release" => {
+                if !is_root { fail invalid("release", "belongs only in the dev.toml at the root of the repository in this version of dev.") }
+                config.release = .Some(release_of(entry.value)?)
+            }
             "doctor" => config.programs = programs_of(entry.value)?,
             "guard" => config.refused = refused_of(entry.value)?,
             "extension" => check_extensions(entry.value)?,
-            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release, guard, extension"),
+            _ => fail unknown_key("the top level", entry.key, known),
         }
     }
-    config.env = shared.clone()
+    let inherited: Vec<Variable> = match scope {
+        .Root => [],
+        .Project { inherited } => inherited.clone(),
+    }
+    let all_shared = with_shared(inherited, shared)
+    config.env = all_shared.clone()
     // Variants add to the env of their task, so they get the shared variables from it.
-    for i in 0..config.tasks.len() { config.tasks[i].settings.env = with_shared(shared, config.tasks[i].settings.env) }
-    if config.setup is .Some(setup) { config.setup = .Some(Setup { run: setup.run.clone(), cleanup: setup.cleanup.clone(), env: with_shared(shared, setup.env) }) }
+    for i in 0..config.tasks.len() { config.tasks[i].settings.env = with_shared(all_shared, config.tasks[i].settings.env) }
+    if config.setup is .Some(setup) { config.setup = .Some(Setup { run: setup.run.clone(), cleanup: setup.cleanup.clone(), env: with_shared(all_shared, setup.env) }) }
     check_needs(config)?
     config
 }
