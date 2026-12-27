@@ -50,19 +50,6 @@ steps:
 
 Add the files that the job builds or downloads to `.gitignore`. Git ignores them then, and they do not count as changes. If a later push fixes the job of an unfinished release, that release still belongs to its own commit. So run the old job again, or check out the commit that `dev` prints. For a server with GitHub Enterprise, set `GH_HOST` to its name.
 
-Later, a repository can release packages with versions of their own. This version of `dev` refuses these tables:
-
-```toml
-[release.engine]
-tag = "engine-v{version}"
-paths = ["crates/engine"]
-latest = true
-
-[release.plugin]
-tag = "plugin-v{version}"
-paths = ["crates/plugin"]
-```
-
 Later, `publish` can name a task that each project declares for itself, and `version` replaces the two scripts. This version of `dev` refuses both forms:
 
 ```toml
@@ -84,6 +71,30 @@ If no extension knows the place of the version, name the line that holds it:
 
 ```toml
 version = { file = "src/version.txt", line = 'VERSION = "{version}"' }
+```
+
+The root says what is usual for all [projects](projects.mara.md), and a project writes only what differs. This project has a version of its own:
+
+```toml
+# crates/engine/dev.toml
+[release]
+tag = "engine-v{version}"
+```
+
+This one has the version of the root, but publishes with another task:
+
+```toml
+# services/mail/dev.toml
+[release]
+publish = { task = "send" }
+```
+
+Projects with the same `tag` are one release. They share the version, the notes and the GitHub release, wherever their folders are.
+
+```sh
+dev release plan                          # every release
+dev release apply --project crates/engine # writes one version
+dev release publish                       # every version that is not published yet
 ```
 
 ## Requirements
@@ -427,23 +438,24 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag. They 
 
 <a id="01MAT5N01PXRBAM2H98NJJTCP9"></a>
 
-### Release packages with versions of their own
+### Release projects with versions of their own
 
 | Type | Requirement |
 | --- | --- |
-| ID | REQ-RELEASE-NAMED |
+| ID | REQ-RELEASE-OWN-VERSION |
 | Status | Draft |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-A repository can declare several releases as `[release.<name>]` in place of `[release]`. Each has the keys of `[release]` and `paths`. `paths` lists files and folders, relative to the directory of `dev.toml`.
+All projects with the same `tag` are one release, and a project without a `tag` belongs to the release of the root. `dev.toml` needs no names for releases and no lists of folders.
 
-- `dev release plan <name>` plans one release. `apply` and `publish` take the name in the same way. Without a name, each of them starts nothing and lists the names.
-- Only commits that changed a file in `paths` count for the version and the notes.
-- Packages that share a version are one release with several `paths`.
-- One release has `latest = true`. GitHub shows only its releases as "Latest".
+- A commit counts for a release if it changed a file of one of its projects. A file belongs to the project with the nearest folder above it, and otherwise to the root.
+- `--project` and `--root` select the releases of these projects. `dev` then names every project that shares a selected release. In the folder of a project, each command works on the release of that project.
+- At the root, `dev release plan` shows every release. If there are several, `dev release apply` starts nothing without a selection and lists them. `--version` and `--pre` need exactly one release.
+- At the root, `dev release publish` publishes every version that has no finished release, one release after another. If a task `publish` needs one of another release, that release comes first. If a release fails, those that need it are skipped, and the others go on.
+- On GitHub, only the release of the root can become the latest one. If the root has no `tag`, one project sets `latest = true`.
 
-`dev` releases no dependent package on its own. The caller names every release.
+`dev` never raises the version of a project because another one changed. The caller decides that.
 
 ---
 
@@ -476,7 +488,7 @@ A repository can declare several releases as `[release.<name>]` in place of `[re
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`publish = { task = "NAME" }` in `[release]` names the task that publishes. `dev release publish` runs it in the root and in every project that has it, in this order:
+`publish = { task = "NAME" }` in `[release]` names the task that publishes. `dev release publish` runs it in the root and in every project of the release that has it. A project can [name another task](#REQ-RELEASE-DEFAULTS). The order is:
 
 1. It runs the tasks that the named tasks need, such as `pack`. If one fails, there is no tag.
 2. It creates and pushes the tag.
@@ -486,6 +498,27 @@ A repository can declare several releases as `[release.<name>]` in place of `[re
 If one named task fails, the others finish, and there is no GitHub release yet. A rerun repeats all of them, so each one skips what is already published. If the release is finished, no task runs. If neither the root nor a project has the task, `dev` stops before any change.
 
 Every task of the release gets the version in the variable `DEV_VERSION`, and `{version}` in its `run` becomes the version. The named task runs only as part of a release. A direct call of it starts nothing and names `dev release publish`. Without this line in `[release]`, no name of a task has a special meaning. A command in `publish` works as before.
+
+---
+
+<a id="01MAWJKG3VYCV577RVT53ZTMPZ"></a>
+
+### Take the release settings of a project from the root
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-DEFAULTS |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+A project takes these keys of `[release]` from the root unless it sets them itself:
+
+- `tag`. If neither has one, it is an error.
+- `publish`, but only in the form `{ task = "NAME" }`. A command in `publish` of the root runs once, at the root.
+- `version`, if the project sets a `tag`. It then works in the folder of the project. A project that sets neither has no version to read or write.
+
+`assets` counts only in the file that declares it. If several projects of one release have a `version`, all of them must be the same. `dev release apply` writes each of them.
 
 ## Decisions
 
@@ -622,3 +655,20 @@ CI builds and tests the files on each platform and puts them where `assets` find
 | Justifies | [REQ-RELEASE-PUBLISH-TASKS](#01MAWH1DHDC43F2TE8SCJG17Y8) |
 
 A project already declares its tasks, so what it publishes is one of them, and `needs` orders the whole release. A tag cannot be taken back, so everything that can fail without publishing runs before it. Rejected: one command in `[release]` that calls every registry, because the first failure stops the rest. Rejected: a list of registries or `needs` in `[release]`, because they repeat what the projects declare. Rejected: a reserved name for the task, because nothing in `dev.toml` would show that it belongs to the release. Rejected: a mark on each task, because a project without it would be left out without a word.
+
+---
+
+<a id="01MAWJKG3V1J4SWY4AX3HAV89S"></a>
+
+### Let the tag say what is one release
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-RELEASE-TAG-GROUPS |
+| Status | Draft |
+| Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
+| Justifies | [REQ-RELEASE-DEFAULTS](#01MAWJKG3VYCV577RVT53ZTMPZ) |
+
+A tag names one version, so projects with the same tag have the same version. A wrong tag makes a release of its own, and `dev release plan` shows it before anything happens. Rejected: tables such as `[release.engine]` with a list of folders, because projects already have a folder and a name. Rejected: a shared version only for projects below one folder, because the tag already says it.
+
+No repository needs separate versions yet. The operator chose to build them with version 0.5 all the same, because projects make them small.

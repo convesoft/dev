@@ -1,43 +1,55 @@
 ---
-title: Release many packages with versions of their own
+title: Release projects with versions of their own
 status: draft
 type: feature
-priority: deferred
+parent: dev-bx7y99
+blocked_by:
+  - dev-j866ph
 related:
   - dev-kxj5m7
   - dev-bx7y99
 created_at: 2026-12-26T21:57:15Z
 ---
 
-Build this only when it is needed.
+Goal: a project of a monorepo has a version of its own, with two lines in its `dev.toml`.
 
-Trigger: a repository ships packages with different versions.
+Items: REQ-RELEASE-OWN-VERSION, REQ-RELEASE-DEFAULTS, ADR-RELEASE-TAG-GROUPS.
 
-Items: REQ-RELEASE-NAMED. It replaces two older drafts, in which groups named projects and dependents were released automatically.
+The operator put this into version 0.5 on 2026-12-27, as its last part. No repository needs it yet. ADR-BUILD-ON-DEMAND asks for one, and ADR-RELEASE-TAG-GROUPS says why this is an exception. Before the start, name a repository to try it in, or make one for the test.
 
 ## Direction
 
-The operator put this here on 2026-12-27, apart from the work on monorepos (dev-bx7y99). It needs no projects: a repository has several named releases, each with a tag, folders and commands of its own.
+Two ideas of the operator replaced the tables `[release.<name>]` with `paths`: `[release]` stands in the project, and the root holds the usual settings.
 
 ```toml
-[release.vite]
+# dev.toml at the root
+[release]
 tag = "v{version}"
-paths = ["packages/vite"]
-latest = true
-
-[release.create-vite]
-tag = "create-vite@{version}"
-paths = ["packages/create-vite"]
+version = { extension = "cargo" }
+publish = { task = "publish" }
 ```
 
-- [ ] `dev release plan NAME`, and the same for `apply` and `publish`, handle one release at a time
-- [ ] The commits that changed files in `paths` count for the version and the notes. This answers the earlier question which commits count for which package
-- [ ] Packages that share a version are one release with several paths, so `fixed` and `independent` groups are not needed
-- [ ] Only one release that the repository names becomes "Latest" on GitHub
-- [ ] `dev npm pack` packs only the packages of one release. `verify` takes names already, and `publish` takes a folder
+```toml
+# crates/engine/dev.toml
+[release]
+tag = "engine-v{version}"
+```
+
+- [ ] `tag` in a project gives it a version of its own, and projects with the same tag are one release
+- [ ] A commit counts by the folders of the projects, for the version and for the notes
+- [ ] `plan`, `apply` and `publish` accept `--project` and `--root`, and work on several releases as REQ-RELEASE-OWN-VERSION says
+- [ ] `latest = true` for a root without a tag
 - [ ] A repository with one `[release]` works as before
 
-Not included: releasing the dependents of a package automatically. Whoever releases must remember them.
+To settle when it is built:
+
+- [ ] `publish` for one selected project needs a task `publish` of another release that is not finished. Stop and name that release, or publish it too
+- [ ] `apply` for `crates/engine` also changes `Cargo.lock` at the root, which then counts as a commit for the release of the root
+- [ ] A release that stopped belongs to its commit, but `dev release publish` of a later commit must still publish the other releases
+
+`publish` can leave a tag or a package that nobody can take back, so this gets `thermo-nuclear-review`.
+
+Not included: a release of the dependents of a package without a call for it. Whoever releases must remember them.
 
 ## What others do
 
@@ -53,9 +65,4 @@ Vite and LangChain release one package at a time, named by the person who starts
 
 ## Cost
 
-Read in the code on 2026-12-27, nothing was built. `plan`, `apply` and `publish` already work on one tag pattern and see only the tags that fit it, so several releases do not disturb each other. New are the named tables, the name in the three commands, the commits filtered by `paths`, the choice of the latest release, and `dev npm pack` for one release.
-
-- [ ] A name cannot be a key of `[release]`, such as `version` or `publish`, because TOML reads `[release.version]` as that key
-- [ ] `version = { extension = "cargo" }` must know which package of the workspace it reads and writes
-
-`dev` refuses such tables today, so they can come after 1.0 without breaking a file.
+Read in the code on 2026-12-27, nothing was built. `plan`, `apply` and `publish` already work on one tag pattern and see only the tags that fit it, so several releases do not disturb each other. New are the filter for commits, several releases in one run, and the tests.

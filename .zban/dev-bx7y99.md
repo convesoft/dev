@@ -24,7 +24,8 @@ Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settin
 4. `dev npm` covers the packages of all projects, in dev-k3yzw1.
    Each project publishes with a task `publish`, in dev-j866ph. `dev cargo` for the version of mara is in dev-ndv86n.
 5. `--affected` goes away, because `--changed` and variants replace it (dev-yw30x7). The release notes show the steps for the upgrade (dev-8jzyd3). A prerelease cannot go backwards (dev-4xq0x7).
-6. Later, and only if repeated runs cost much time: skip a task that already passed.
+6. A project can have a version of its own, in dev-ttdw0d.
+7. Later, and only if repeated runs cost much time: skip a task that already passed.
 
 Not planned: reading the code to find dependencies, storing the output of builds, and installing tools such as Node or Python. These are what makes Nx complicated. Cargo, Go and Turbo have caches for builds.
 
@@ -69,4 +70,4 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 `--changed` keeps `--base`, for a pull request that builds on another branch. The operator decided this on 2026-12-27. No question about the behaviour is open.
 
-Versions for each package are in dev-ttdw0d and need no projects.
+The operator put versions for each project (dev-ttdw0d) into this version on 2026-12-27, as its last part.
