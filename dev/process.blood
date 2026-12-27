@@ -49,7 +49,7 @@ pub extern service Libc {
 const HUP: i32 = 1
 const INT: i32 = 2
 const QUIT: i32 = 3
-const KILL: i32 = 9
+pub const KILL: i32 = 9
 const TERM: i32 = 15
 pub const CHLD: i32 = 17
 const CONT: i32 = 18
@@ -305,6 +305,16 @@ pub fn ended_child() -> Option<Child> needs { std.sys.ProcSys } {
     reap(info.pid)
     .Some(Child { pid: info.pid, exit: info.exit })
 }
+
+/// Whether the child `pid` ended. It is reaped then, so do not ask again.
+pub fn has_ended(pid: i32) -> bool needs { std.sys.ProcSys } {
+    let ended = collect(pid).is_some()
+    if ended { reap(pid) }
+    ended
+}
+
+/// Waits for the end of the child `pid` and reaps it.
+pub fn wait_for(pid: i32) needs { std.sys.ProcSys } { reap(pid) }
 
 /// The parent of the process `pid`, or 0 if it is gone.
 pub fn parent_of(pid: i32) -> i32 needs { std.sys.Fs } { if read_proc(pid) is .Some(found) { found.parent } else { 0 } }

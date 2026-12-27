@@ -130,16 +130,26 @@ fn Stop.catch_up(mut stop: Stop, signals: dev.process.Signals, states: Vec<State
     while dev.process.arrived(signals) is .Some(got) { stop.pass_on(signals, got, states, newest) }
 }
 
-/// Tells the user `text`. After SIGTERM, it gives up at the deadline if nobody reads.
-fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, states: Vec<State>, text: str) needs { std.sys.ProcSys, dev.process.Libc } {
-    let bytes = std.bytes.of_str(text)
-    let from: u64 = 0
-    while from < bytes.len() {
-        let wrote = dev.output.write_soon(bytes.view_of()[from..bytes.len()])
-        from += wrote
-        if wrote > 0 { continue }
+/// Tells the user `lines` while no step runs. After SIGTERM, it gives up at the deadline if nobody reads.
+fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, board: dev.output.Board, states: Vec<State>, lines: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let .Some(herald) = board.herald(std.bytes.Bytes.from_vec(std.bytes.of_str(lines))) else {
+        std.sys.Stdio.write_err_bytes(lines) ?? ()
+        return
+    }
+    let is_last = false
+    while !dev.process.has_ended(herald) {
         stop.catch_up(signals, states, .None)
-        if stop.deadline is .Some(at) { if std.perf.now_ns() >= at { return } }
+        let ns: u64 = dev.process.IDLE_NS
+        if stop.deadline is .Some(given) {
+            // No step needs the time that they have.
+            let at = if is_last { given } else { std.num.min(given, dev.process.last_words()) }
+            is_last = true
+            stop.deadline = .Some(at)
+            let now = std.perf.now_ns()
+            if now >= at { dev.process.send(herald, dev.process.KILL) }
+            ns = std.num.max(at - std.num.min(at, now), dev.process.POLL_NS)
+        }
+        if dev.process.next_event(signals, ns) is .Some(got) { if got.signal != dev.process.CHLD { stop.pass_on(signals, got, states, .None) } }
     }
 }
 
@@ -206,14 +216,15 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             let .Some(i) = next_step(steps, states, room) else { break }
             if steps[i].weight is .LongRunning {
                 // Nothing else runs now, so it can have the terminal.
-                stop.tell(signals, states, "dev: ${names[i]}: started\n")
+                stop.tell(signals, board, states, "dev: ${names[i]}: started\n")
                 if stop.signal.is_some() { break }
                 let told = dev.scope.Told.on(board)
                 let ended = dev.execute.attempt(signals, steps[i], dev.execute.environment(steps[i].env, steps[i].cwd), mut told, .None)
                 states[i] = if ended.status == 0 { .Passed } else { .Failed { status: ended.status } }
                 if ended.stopped_by is .Some(signal) {
                     stop.signal = .Some(signal)
-                    stop.deadline = dev.process.patience(signals, stop.deadline, signal)
+                    // This can be the last of several signals, and only lines of `dev` are left.
+                    stop.deadline = .Some(dev.process.last_words())
                     stop.hit = [k == i for k in 0..steps.len()]
                 }
                 interrupted = ended.interrupted
@@ -249,7 +260,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     }
     let status = status_of(steps, states, stop)
     for i in 0..steps.len() { if !steps[i].commands.is_empty() { problems.push("dev: ${names[i]}: ${result_of(states[i])}") } }
-    stop.tell(signals, states, "${std.text.join(problems, "\n")}\n")
+    stop.tell(signals, board, states, "${std.text.join(problems, "\n")}\n")
     if interrupted { dev.process.interrupt(signals) }
     status
 }

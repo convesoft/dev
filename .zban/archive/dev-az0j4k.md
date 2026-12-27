@@ -72,3 +72,9 @@ The third review found four defects, all fixed with tests: after SIGTERM to a se
 Kept: a step starts only when the output of those that it needs is printed. Otherwise it could run although lost output makes one of them fail.
 
 Proof: `dev checks` passed with 397 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The fourth review found three defects with one-page pipes, very long names and a second signal after SIGTERM. Two had one cause: `dev` asked the system whether a write to its output has to wait, and the answer is not reliable. Now a process of its own writes the lines of `dev`, so neither the step nor the time limit depends on that answer. The third: the time limit depended on the last signal, so SIGHUP after SIGTERM took it back.
+
+Ruled out: asking with `poll` before a write, for the reason above.
+
+Proof: `dev checks` passed with 399 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.

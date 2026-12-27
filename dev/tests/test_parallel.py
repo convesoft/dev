@@ -84,7 +84,7 @@ class Parallel(DevTest):
 
         def is_full():
             seen.append(self.unread(pipe))
-            return seen[-1] > 16_384 and len(seen) > 30 and len(set(seen[-30:])) == 1
+            return seen[-1] > 1024 and len(seen) > 30 and len(set(seen[-30:])) == 1
 
         self.until(is_full, "the pipe is full")
 
@@ -548,37 +548,70 @@ needs = ["daemon"]
     # @mara verifies REQ-LONG-RUNNING
     # @mara verifies REQ-SIGNALS
     def test_unread_output_of_a_server_does_not_keep_dev_after_a_signal(self):
-        self.prepare("""format = 1
+        # The last signal does not take back that the first one was SIGTERM.
+        for numbers in ([signal.SIGTERM], [signal.SIGTERM, signal.SIGHUP]):
+            with self.subTest(numbers):
+                self.prepare("""format = 1
 [task.a]
 run = "true"
 [task.server]
-run = "sh -c 'echo $$ >pid; exec head -c 1000000 /dev/zero'"
+run = "python3 serve"
 weight = "long_running"
 needs = ["a"]
 """)
-        call = self.begin("server")
-        self.until_full(call.stdout)
-        call.send_signal(signal.SIGTERM)
-        self.assertEqual(call.wait(20), 143)
+                pathlib.Path("serve").write_text(f"""import os, signal
+missing = {{int(number) for number in {[int(number) for number in numbers]}}}
+def note(number, frame):
+    missing.discard(number); open("ended", "a").write(f"{{number}}\\n")
+    if not missing: os._exit(4)
+for number in list(missing): signal.signal(number, note)
+os.write(1, bytes(1000000))
+while True: signal.pause()""")
+                call = self.begin("server")
+                self.until_full(call.stdout)
+                for number in numbers:
+                    call.send_signal(number)
+                    self.until(lambda: str(int(number)) in self.names("ended"), "the server gets it")
+                self.assertEqual(call.wait(20), 4)
 
     # @mara verifies REQ-LONG-RUNNING
     # @mara verifies REQ-SIGNALS
     def test_signal_while_dev_announces_a_server(self):
-        self.prepare("""format = 1
+        # The line with this name does not fit into the pipe behind another one, and nobody reads.
+        name = "s" * 4050
+        self.prepare(f"""format = 1
 [task.x.variant.bad]
-run = "sh -c 'echo text; echo bad >>ended; exit 4'"
-[task.x.variant.server]
+run = "sh -c 'echo bad >>ended; exit 4'"
+[task.x.variant.{name}]
 run = "touch ready"
 weight = "long_running"
 """)
-        call = self.begin("x", "--variant", "bad,server", pipesize=4096)
-        # Such a pipe is only ready while it is empty, so `dev` waits before the next line.
+        call = self.begin("x", "--variant", f"bad,{name}", pipesize=4096)
         self.until(lambda: self.names("ended") == ["bad"], "bad ends")
         time.sleep(0.5)
         call.send_signal(signal.SIGTERM)
-        time.sleep(0.2)
-        self.assertIn("server: skipped", "\n".join(self.said(call, 143)))
+        self.assertEqual(call.wait(20), 143)
         self.assertFalse(os.path.exists("ready"))
+
+    # @mara verifies REQ-LONG-RUNNING
+    def test_lines_that_fit_into_the_pipe_need_no_reader(self):
+        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "touch ready"\nweight = "long_running"\nneeds = ["a"]\n')
+        call = self.begin("b", pipesize=4096)
+        self.assertEqual(call.wait(10), 0)
+        self.assertTrue(os.path.exists("ready"))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-SLOT-RELEASE
+    def test_unread_line_of_dev_does_not_stop_a_step(self):
+        name = "a" * 4096
+        run = "sh -c 'echo a >>started; head -c 1000000 /dev/zero; echo a >>ended'"
+        self.prepare(f'format = 1\n[task.{name}]\nrun = "{run}"\n[task.b]\nrun = "sh hold b"\n[task.all]\nneeds = ["{name}", "b"]\n')
+        self.end("b")
+        call = self.begin("all", pipesize=4096)
+        # The line about the start of the first step does not fit, and its slot is the only one.
+        self.until(lambda: self.names("ended") == ["a", "b"], "both run")
+        self.assertIn("dev: b: passed", call.communicate(timeout=10)[0])
+        self.assertEqual(call.returncode, 0)
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-GROUP-FAILURE

@@ -6,15 +6,15 @@
 /// - The process that runs the step tells the printer in the pipe `news` what happens, and at last that
 ///   the step ended. The printer then prints the block. If that process was killed instead, the commands
 ///   go on, and the printer waits for them.
-/// - Only printers write for the user, because that can take as long as a reader wants. A step can hold a
-///   slot for which that reader waits.
+/// - Steps never write for the user, because that can take as long as a reader wants. A step can hold a
+///   slot for which that reader waits. While the step runs, not even its printer may wait, because the pipe
+///   would fill. So a process of its own, the herald, writes the lines of `dev`. The system cannot say
+///   beforehand whether a write has to wait.
 /// - What a step leaves running can still hold the pipe. Without a reader, it would end at its next
 ///   message, so the printer leaves a process that reads on.
 namespace dev.output
 
 const LOCK_EX: i32 = 2
-const LOCK_NB: i32 = 4
-const LOCK_UN: i32 = 8
 const F_GETPIPE_SZ: i32 = 1032
 const F_SETFL: i32 = 4
 const EINTR: i32 = 4
@@ -23,11 +23,9 @@ const SIGPIPE: i32 = 13
 const SIGXFSZ: i32 = 25
 const IGNORE: u64 = 1
 const PART: u64 = 65_536
-/// `PIPE_BUF` of Linux.
-const AT_ONCE: u64 = 4096
 /// The byte in `news` that ends the step.
 const END: u8 = 0
-/// Time between two looks at a lock or an output that is not free, in milliseconds.
+/// Time between two looks at a herald that still writes, in milliseconds.
 const LOOK_MS: i32 = 20
 
 /// What the processes of one call share: two files in memory. The printer that writes to the output of
@@ -258,6 +256,7 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     // What the user does not know yet.
     let lines = std.bytes.Bytes.new()
     let has_ended = false
+    let herald: Option<i32> = .None
     while !has_ended && (news >= 0 || out.from >= 0 || err.from >= 0) {
         let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in [out.from, err.from, news]], if lines.is_empty() { -1 } else { LOOK_MS })
         if ready[0] { let _ = out.take(mut part, PART) }
@@ -277,13 +276,18 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
                 from = i + 1
             }
         }
-        if !lines.is_empty() && !has_ended && tell(own, lines) { lines.clear() }
+        if herald is .Some(pid) { if dev.process.has_ended(pid) { herald = .None } }
+        if !lines.is_empty() && !has_ended && herald.is_none() {
+            herald = board.herald(lines)
+            if herald.is_some() { lines.clear() }
+        }
     }
     // Everything that the step wrote is in the pipes now. What it left running can write on for ever.
     out.take_rest(mut part)
     err.take_rest(mut part)
     // The user can take longer to read than `dev` waits after SIGTERM, so this must not come later.
     if out.from >= 0 || err.from >= 0 { read_on(signals, out.from, err.from) }
+    if herald is .Some(pid) { dev.process.wait_for(pid) }
     // A step that said nothing does not wait for the reader of another one.
     if lines.is_empty() && out.len == 0 && err.len == 0 && out.lost == 0 && err.lost == 0 { return 0 }
     let status: i32 = 0
@@ -309,24 +313,20 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     status
 }
 
-/// Writes the first part of `text` for the user if that is possible within a moment. Returns how much, which
-/// is all of it if nobody can read it.
-pub fn write_soon(text: [u8]) -> u64 needs { dev.process.Libc } {
-    if !wait([std.os.PollFd { fd: dev.process.STDERR, events: std.os.POLLOUT, revents: 0 }], LOOK_MS)[0] { return 0 }
-    // A pipe that is ready has room for this much.
-    let count = std.num.min(text.len(), AT_ONCE)
-    write(dev.process.STDERR, text[0..count]) catch { std.os.Errno { .. } => return text.len() }
-    count
-}
-
-/// Writes `lines` if that is possible at once, because the step must not wait for a slow reader.
-fn tell(own: i32, lines: std.bytes.Bytes) -> bool needs { dev.process.Libc } {
-    if own >= 0 && (try dev.process.Libc.flock(own, LOCK_EX | LOCK_NB)) is .Err(_) { return false }
-    // A pipe that is ready has room for more than a few lines.
-    let ready = wait([std.os.PollFd { fd: dev.process.STDERR, events: std.os.POLLOUT, revents: 0 }], 0)[0]
-    if ready { write(dev.process.STDERR, lines.view_of()) ?? () }
-    if own >= 0 { let _: i32 = dev.process.Libc.flock(own, LOCK_UN) ?? 0 }
-    ready
+/// Starts a process that writes `lines` for the user, however long that takes, and returns its ID. It ends
+/// with its parent. `None` if the system has no process left.
+// @mara implements ADR-STEP-PROCESS
+pub fn Board.herald(b: Board, lines: std.bytes.Bytes) -> Option<i32> needs { std.sys.Fs, dev.process.Libc } {
+    let parent = dev.process.Libc.getpid()
+    let child: i32 = dev.process.Libc.fork() ?? -1
+    if child != 0 { return if child > 0 { .Some(child) } else { .None } }
+    if dev.process.end_with(parent) {
+        // The end of this process gives the lock back.
+        lock(reopen(b.turn))
+        write(dev.process.STDERR, lines.view_of()) ?? ()
+    }
+    dev.process.Libc.exit(0)
+    .None
 }
 
 fn Kept.take_rest(mut k: Kept, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
