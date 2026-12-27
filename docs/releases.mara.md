@@ -20,13 +20,35 @@ publish = "scripts/publish.sh {version}"
 assets = ["dist/*.tar.gz"]
 ```
 
-`tag` and `read_version` are required. `read_version` prints the version in the manifest. `set_version` updates manifests and lockfiles. `publish` must be safe to repeat, and a repository that only has a GitHub release needs none. `assets` lists files and patterns for the GitHub release. Each command is one command or a list, as in a task. They run like `[setup] run`: from the directory of `dev.toml`, with the shared `[env]` and without waiting in the queue.
+`tag` and `read_version` are required. `read_version` prints the version in the manifest. `set_version` updates manifests and lockfiles. `publish` must be safe to repeat, and a repository that only has a GitHub release needs none. It must leave no changes in the checkout, or running it again is refused. `assets` lists [files and patterns](#REQ-RELEASE-ASSETS) for the GitHub release, which must exist before you publish. Each command is one command or a list, as in a task. They run like `[setup] run`: from the directory of `dev.toml`, with the shared `[env]` and without waiting in the queue.
 
-This version of `dev` has only the first two of these steps:
+A release takes three steps:
 
 1. Run `dev release plan` to see the next version, the notes and every command.
 2. Run `dev release apply` and open a release pull request, where the versions are reviewed.
-3. After the merge, run `dev release publish`.
+3. After the merge, build the files in `assets`, if there are any, and run `dev release publish`. If it stops, run it again on the same commit.
+
+### In GitHub Actions
+
+`dev release publish` works in a job on the default branch. It runs on each push, because a finished release is no error:
+
+```yaml
+permissions:
+  contents: write
+concurrency: # Two runs make one release, but would run `publish` twice.
+  group: release
+  cancel-in-progress: false
+steps:
+  - uses: actions/checkout@v7
+    with:
+      fetch-depth: 0 # The notes need every commit and tag.
+  # Build or download the files in assets here.
+  - run: dev release publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+```
+
+Add the files that the job builds or downloads to `.gitignore`. Git ignores them then, and they do not count as changes. If a later push fixes the job of an unfinished release, that release still belongs to its own commit. So run the old job again, or check out the commit that `dev` prints. For a server with GitHub Enterprise, set `GH_HOST` to its name.
 
 Later, a repository with several packages can declare groups. This version of `dev` refuses them. Packages in a `fixed` group share a version. Packages in an `independent` group each get their own. In a group, the three commands may use `{project}`:
 
@@ -74,9 +96,9 @@ tag = "{project}-v{version}"
 
 `dev release plan` prints the current and the next version, the notes, and every command that writes and publishes that version. `--json` prints the same as data. The only declared command it runs is `read_version`. It changes no file and no Git reference. Without a commit since the last release, it says that there is nothing to release and succeeds, also with `--version` or `--pre`.
 
-The planned commands create a tag without a signature or a message, and push only this tag under its own name, whatever the Git configuration says.
+The planned commands push the commit as a tag without a signature or a message, and nothing else, whatever the Git configuration says. Then they fetch this tag, so the local one is always that of the remote.
 
-In text, `NOTES` stands for the notes in the command that creates the GitHub release. `--json` has them in full.
+In text, `NOTES` stands for the notes in the command that shows the GitHub release. `--json` has them in full. In both, `ID` and `UPLOAD_URL` stand for what GitHub answers to the command that creates the draft. The files do not have to exist yet, so `NAME` stands for their names, and `OWNER/REPO` for the repository if no remote on GitHub is known.
 
 ---
 
@@ -127,7 +149,7 @@ Without an earlier release, the next version is the one in the manifest. If the 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-NEVER |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -207,11 +229,13 @@ A prerelease version makes a GitHub prerelease.
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-PUBLISH |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-For each package whose manifest version is not `0.0.0` and has no finished release, `dev release publish` creates and pushes the tag, runs `publish`, and then creates the GitHub release with its notes and `assets`.
+For each package whose manifest version is not `0.0.0` and has no finished release, `dev release publish` creates and pushes the tag, runs `publish`, and then creates the GitHub release with its notes and `assets`. The notes are those of the plan, and do not depend on the tag of the version itself.
+
+Before the first change, it checks everything that can be checked: the manifest version, the login of `gh`, the tag, the commit, the files, which it opens, and that GitHub and `gh` can take the notes, which have at most 125000 characters and less than 128 KiB. It never asks for a password, so it works without a terminal and with the token of a CI job. If the release is finished, it says so and succeeds without a change, also on a later commit and in a changed checkout.
 
 ---
 
@@ -222,11 +246,13 @@ For each package whose manifest version is not `0.0.0` and has no finished relea
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-MERGED |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev release publish` stops before it changes anything if the checkout has uncommitted changes, or if the default branch of the remote does not contain the current commit. Untracked files that Git does not ignore count as changes.
+`dev release publish` stops before it changes anything if the checkout has uncommitted changes, or if the default branch of the remote does not contain the current commit. It asks the remote for that branch and does not rely on the last `git fetch`. Every line of `git status` counts as a change, such as a staged change that the working copy no longer has, or an untracked file that a build left. Files that the user told Git to ignore do not count, whether through `.gitignore`, `assume-unchanged` or `skip-worktree`.
+
+Directly before the tag, and again directly before `publish`, the current commit must still be the checked one and the checkout still clean. Otherwise the release stops there. `dev` does not watch what changes later. Replacements from `git replace` are refused, here and in submodules, because a push sends the real commits and not what the commands would see. `publish` runs without the variables that Git sets for one repository, such as `GIT_DIR` in a hook, unless `[env]` declares them.
 
 ---
 
@@ -237,11 +263,79 @@ For each package whose manifest version is not `0.0.0` and has no finished relea
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-RESUME |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-After `dev release publish` stops at any step, running it again on the same commit finishes the release.
+After `dev release publish` stops at any step, running it again on the same commit finishes the release. This also holds after a signal, after an answer that got lost, in a new clone, and for two runs at once. The rerun repeats `publish`, but neither the tag nor a finished GitHub release.
+
+If it stops, one message says which steps are done and how to continue. The exit status is that of the step that failed.
+
+A release is finished when GitHub shows it with a file for each entry of `assets`. A draft is not finished. If another program showed a release before all its files were there, a run on its commit adds the missing ones. On another commit, `dev` only names the entries without a file, because that commit can declare more of them. If the release is immutable, GitHub accepts no more files, so `dev` stops before `publish` and asks for a new version.
+
+If `gh` cannot say whether there is a release, `dev` stops. GitHub also answers that there is none if the login has no right to see it. So this answer counts only if the login can list the releases of the repository.
+
+---
+
+<a id="01MAVJZ3SNHAY5DJ5THBYMEB9G"></a>
+
+### Show a GitHub release only with all its files
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-DRAFT |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+`dev release publish` uploads the files to a draft, which only people who can write to the repository see. It shows the release after the last file arrived. A run that stops can leave a draft, which says that it can be deleted. `dev` deletes no release.
+
+---
+
+<a id="01MAVJZ3SN4FXQNT5RQZGT43SA"></a>
+
+### Publish to the repository that holds the tag
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-REPOSITORY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+The GitHub release goes to the repository of the remote that gets the tag, whatever `GH_REPO`, other remotes or the settings of `gh` say. The remote is `origin`, or the only one. Upper and lower case in its address are the same, as for GitHub. If it is not on GitHub, or if it pushes to another repository than it reads from, `dev release publish` says so before any change. Besides `github.com` and `*.ghe.com`, only the host in `GH_HOST` counts as GitHub.
+
+---
+
+<a id="01MAVJZ3SNMZ1ZDZ9PAWDSHGPN"></a>
+
+### Mark the latest release and prereleases
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-LATEST |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+A prerelease version makes a GitHub prerelease. A release becomes the latest one on GitHub only if it is no prerelease and the remote has no tag of a higher release. `dev` asks for the tags directly before it shows the release.
+
+---
+
+<a id="01MAVJZ3SNVAER06ZQND2Q17R1"></a>
+
+### Find the files of a release
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-ASSETS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+Each entry of `assets` is a path from the directory of `dev.toml`, or an absolute one. In a pattern, `*`, `?` and `[a-z]` stand for characters, but not for `/` or for a dot at the start of a name. Any other character stands for itself, such as `#`, a space or `-` at the start. A pattern that fits nothing can also be the name of a file. A pattern skips directories.
+
+`dev release publish` stops before any change if an entry has no file, if a file is empty, has 2 GiB or more or cannot be read, or if two files have the same name. It also refuses a name that GitHub would change. A name can have the letters `a-z` and `A-Z`, digits, `-` and `_`, and single dots between them.
 
 ---
 
@@ -252,11 +346,11 @@ After `dev release publish` stops at any step, running it again on the same comm
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-TAG-COMMIT |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-If the tag of an unfinished release names another commit, `dev release publish` stops before it runs `publish` and prints the commit to check out.
+If the tag of an unfinished release names another commit, `dev release publish` stops before it runs `publish` and prints the commit to check out. The remote decides which commit the tag names, also if the tag appears or moves there after the check. `publish` runs only after the tag on the remote and the local one both name the current commit. After the uploads, `dev` asks the remote again, and shows no release if the tag names another commit by then. A local tag that names another commit is an error, and so is another tag beside which Git cannot create this one, here or on the remote. `dev` never forces, moves or deletes a tag.
 
 ---
 
@@ -267,11 +361,11 @@ If the tag of an unfinished release names another commit, `dev release publish` 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-ARGUMENTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-Arguments after `--` go to the `publish` command, such as an npm dist-tag.
+Arguments after `--` go to the `publish` command, such as an npm dist-tag. They take the same place as [the arguments of a task](command-line.mara.md#REQ-ARGUMENT-PLACE), and a `{version}` in them stays. Without `publish`, they are an error.
 
 ---
 
@@ -297,11 +391,11 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag.
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-PUBLISH-DRY-RUN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release publish --dry-run` prints the steps that the same call would run, and runs none of them.
+`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of them. It changes no tag, no branch and nothing on GitHub.
 
 ---
 
@@ -419,6 +513,27 @@ Below 1.0.0, only a breaking change raises the middle number. Every other commit
 | Justifies | [REQ-RELEASE-PUBLISH](#01MAT5N01PSYKB55J1HR8EM6CE) |
 
 `gh` already holds the login of a person and takes the token of a CI job. Rejected: calling the GitHub API from `dev`, which would need its own login, TLS and retries.
+
+---
+
+<a id="01MAVJZ3SNNE4Z93NSD6TJ1940"></a>
+
+### Fill a draft of one run and show it by its ID
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-RELEASE-DRAFT |
+| Status | Accepted |
+| Justifies | [REQ-RELEASE-DRAFT](#01MAVJZ3SNHAY5DJ5THBYMEB9G) |
+| Justifies | [REQ-RELEASE-RESUME](#01MAT5N01P0RR6K87RC4FW1M9W) |
+
+Each run creates a draft of its own, uploads its files and shows it with one request, all through `gh api` and the ID of the draft. GitHub accepts only one visible release for a tag, so the first run wins, and the files of two runs or two builds never mix.
+
+Rejected: `gh release create`. It also uploads to a draft, but if a signal ends it, the draft stays. If the answer to its last request gets lost, it deletes the release that it has just shown, and a repository with immutable releases never accepts that tag again.
+
+Rejected: `gh release view`, `upload` and `edit`. They find a draft by its tag, and several drafts can have the same one. `view` can also report a failed request as a missing release.
+
+Rejected: continuing the draft of an earlier run. Its files can come from another build, and that run can still be working.
 
 ---
 

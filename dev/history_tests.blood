@@ -1,0 +1,22 @@
+namespace dev.history
+
+fn seen(text: str, tag: str) -> Option<Remote> { read_remote(std.bytes.of_str(text), tag) }
+
+// @mara verifies REQ-RELEASE-TAG-COMMIT
+test "only the exact tag of the remote counts" {
+    let start = "ref: refs/heads/a/b\tHEAD\n1\tHEAD\n9\trefs/remotes/x/HEAD\n"
+    let found = Remote { branch: "a/b", tip: "1", tagged: .None }
+    assert seen(start, "e/v1") == .Some(found.clone())
+    assert seen("${start}2\trefs/tags/x/refs/tags/e/v1\n", "e/v1") == .Some(found.clone())
+    assert seen("${start}2\trefs/tags/e/v1\n", "e/v1") == .Some(Remote { tagged: .Some("2"), ..found.clone() })
+    // A tag object leads to its commit.
+    assert seen("${start}2\trefs/tags/e/v1\n3\trefs/tags/e/v1^{}\n", "e/v1") == .Some(Remote { tagged: .Some("3"), ..found.clone() })
+    assert seen("", "v1") == .None
+    assert seen("1\tHEAD\n", "v1") == .None
+}
+
+// @mara verifies REQ-RELEASE-LATEST
+test "the versions of the remote come from its tags that fit" {
+    let found = read_versions(std.bytes.of_str("1\trefs/tags/v1.0.0\n2\trefs/tags/x\n3\trefs/tags/v0.2.0\n"), dev.version.Pattern { before: "v", after: "" })?
+    assert [version.to_str() for version in found] == ["1.0.0", "0.2.0"]
+}

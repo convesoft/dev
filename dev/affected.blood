@@ -94,21 +94,28 @@ fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     out
 }
 
-/// Whether the working tree `top` differs from the commit `base`.
-fn differs(top: str, base: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
-    if !asked(top, ["diff", "--name-only", "-z", "--ignore-submodules=none", base.clone(), "--"])?.out.is_empty() { return true }
-    // Git only warns about a directory that it cannot read. It can hold a new file, so it counts.
-    let untracked = asked(top, ["ls-files", "--others", "--exclude-standard", "-z"])?
-    if !untracked.out.is_empty() || !untracked.said.is_empty() { return true }
+/// Whether the working tree `top` differs from the commit `base`. Without one, whether `git status`
+/// has a line, which also shows a staged change that the working tree no longer has.
+fn differs(top: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    let calls: Vec<Vec<str>> = [["status", "--porcelain", "--ignore-submodules=none"]]
+    if base is .Some(commit) {
+        calls = [["diff", "--name-only", "-z", "--ignore-submodules=none", commit.clone(), "--"], ["ls-files", "--others", "--exclude-standard", "-z"]]
+    }
+    for words in calls {
+        let got = asked(top, words)?
+        // Git only warns about a directory that it cannot read. It can hold a new file, so it counts.
+        if !got.out.is_empty() || (words[0] != "diff" && !got.said.is_empty()) { return true }
+    }
     // A submodule can tell Git to ignore the submodules in it, so each one is asked itself.
-    for path in submodules(top)? { if differs(path, "HEAD")? { return true } }
+    for path in submodules(top)? { if differs(path, .None)? { return true } }
     false
 }
 
 /// Whether the working tree that holds `root` differs from the commit `base`, or has an untracked
-/// file that Git does not ignore.
+/// file that Git does not ignore. Without `base`, every line of `git status` counts.
 // @mara implements REQ-AFFECTED-CHANGES
-pub fn has_changes(root: str, base: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Unknown } {
+// @mara implements REQ-RELEASE-MERGED
+pub fn has_changes(root: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Unknown } {
     let problem = try {
         // `git ls-files` looks only below its directory, and `git diff` too if `diff.relative` is set.
         return differs(dev.checkout.path_of(root, "--show-toplevel")?, base)?
@@ -117,5 +124,5 @@ pub fn has_changes(root: str, base: str) -> bool needs { std.sys.Env, std.sys.Fs
         std.sys.IoError { path, kind } => "$path: $kind",
         std.Malformed { .. } => "Git names a path that is not valid UTF-8",
     }
-    fail Unknown { message: "cannot compare the working tree with the base commit $base: $problem" }
+    fail Unknown { message: "cannot compare the working tree with ${if base is .Some(commit) { "the base commit $commit" } else { "the current commit" }}: $problem" }
 }

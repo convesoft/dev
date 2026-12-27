@@ -24,8 +24,21 @@ assets = ["dist/*.gz", "SUMS"]
 
 
 def push(remote, tag):
-    """The planned command that pushes `tag`."""
-    return ["git", "-c", f"remote.{remote}.mirror=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--no-signed", "--no-recurse-submodules", "--", remote, f"refs/tags/{tag}:refs/tags/{tag}"]
+    """The planned command that pushes the current commit as `tag`."""
+    return ["git", "-c", f"remote.{remote}.mirror=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--no-signed", "--no-recurse-submodules", "--", remote, f"HEAD:refs/tags/{tag}"]
+
+
+def fetch(remote, tag):
+    """The planned command that takes `tag` from the remote."""
+    return ["git", "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, f"refs/tags/{tag}:refs/tags/{tag}"]
+
+
+def github(*words):
+    return ["gh", "api", "--hostname", "github.com", *words]
+
+
+def upload(path):
+    return github("--method", "POST", "-H", "Content-Type: application/octet-stream", "--input", path, "--jq", ".state", "UPLOAD_URL?name=NAME")
 
 
 def described(name, *run, after=(), cwd, env=None):
@@ -104,29 +117,37 @@ class Release(DevTest):
                 described("read_version", read, cwd=self.root, env=env, after=[0]),
             ],
             "publish": [
-                described("tag", ["git", "tag", "--no-sign", "--", "v0.2.0", "HEAD"], push("only", "v0.2.0"), cwd=self.root),
+                described("tag", push("only", "v0.2.0"), fetch("only", "v0.2.0"), cwd=self.root),
                 described("publish", ["npm", "publish", "--tag=x0.2.0"], cwd=self.root, env=env, after=[0]),
-                described("github_release", ["gh", "release", "create", "--verify-tag", "--title", "v0.2.0", "--notes", notes, "--", "v0.2.0", "dist/*.gz", "SUMS"], cwd=self.root, after=[1]),
+                described(
+                    "github_release", github(
+                        "--method", "POST", "repos/OWNER/REPO/releases", "-f", "tag_name=v0.2.0", "-f", "target_commitish=HEAD", "-f", "name=v0.2.0", "-F", "draft=true", "-F", "prerelease=false",
+                        "-f", "body=`dev release publish` has not finished this draft. It never uses a draft again, so you can delete this one if no such command is running.", "--jq", "{id, upload_url}",
+                    ), upload("dist/*.gz"), upload("SUMS"),
+                    github("--method", "PATCH", "repos/OWNER/REPO/releases/ID", "-f", "tag_name=v0.2.0", "-F", "draft=false", "-f", "make_latest=true", "-f", f"body={notes}", "--jq", ".html_url"),
+                    cwd=self.root, after=[1],
+                ),
             ],
         })
         # Only read_version ran, once, with the shared variables and in the directory of dev.toml.
         self.assertEqual(self.log.read_text(), f"read:yes:{self.root}\n")
         text = self.call("release", "plan")
         self.assertEqual((text.returncode, text.stderr), (0, ""))
-        for part in ("current version: 0.1.0\nnext version: 0.2.0\n", f"NOTES since v0.1.0:\n\n{notes}\n", "run: sh set 0.2.0\n", "run: echo 'a 0.2.0 b'\n", "run: npm publish --tag=x0.2.0\n", "--notes NOTES -- v0.2.0 'dist/*.gz' SUMS\n"):
+        for part in ("current version: 0.1.0\nnext version: 0.2.0\n", f"NOTES since v0.1.0:\n\n{notes}\n", "run: sh set 0.2.0\n", "run: echo 'a 0.2.0 b'\n", "run: npm publish --tag=x0.2.0\n", " -f body=NOTES --jq .html_url\n"):
             self.assertIn(part, text.stdout)
         self.assertEqual(self.state(), before)
 
     # @mara verifies REQ-RELEASE-PLAN
     def test_only_the_notes_of_github_are_shortened(self):
-        self.write("0.1.0", RELEASE.replace("npm publish", "npm --notes ''"))
+        self.write("0.1.0", RELEASE.replace("npm publish", "npm draft=false body="))
         git("tag", "v0.1.0")
         self.add("fix: a")
         git("tag", "v0.1.1-rc.1")
         self.assertEqual(self.plan("--pre", "rc")["notes"], "")
         text = self.call("release", "plan", "--pre", "rc").stdout
-        self.assertIn("run: npm --notes '' --tag=x0.1.1-rc.2\n", text)
-        self.assertIn("--notes NOTES --prerelease -- v0.1.1-rc.2 ", text)
+        self.assertIn("run: npm draft=false body= --tag=x0.1.1-rc.2\n", text)
+        self.assertIn("-F draft=false -f make_latest=false -f body=NOTES ", text)
+        self.assertIn(" -F prerelease=true -f 'body=`dev release publish` has not finished ", text)
 
     # @mara verifies REQ-RELEASE-PLAN
     def test_planned_tag_and_push_ignore_the_configuration(self):
@@ -224,7 +245,7 @@ class Release(DevTest):
         one, = self.add("feat!: one")
         plan = self.plan("--pre", "rc")
         self.assertEqual((plan["next"], plan["prerelease"], plan["since"]), ("0.2.0-rc.1", True, "v0.1.0"))
-        self.assertIn("--prerelease", plan["publish"][-1]["run"][0])
+        self.assertIn("prerelease=true", plan["publish"][-1]["run"][0])
         git("tag", "v0.2.0-rc.1")
         two, = self.add("fix: two")
         plan = self.plan("--pre=rc")
@@ -554,7 +575,7 @@ class Release(DevTest):
     def test_call_without_a_release_or_of_a_missing_action(self):
         self.write("0.1.0", "format = 1\n")
         self.assertIn("dev.toml declares no release", self.refused("plan"))
-        self.assertIn("cannot run release publish yet", self.refused("publish"))
+        self.assertIn("dev.toml declares no release", self.refused("publish"))
         self.assertIn("release needs an action", self.refused())
         self.write("0.1.0", RELEASE + "\n[release.group.a]\nprojects = ['a']\n")
         self.assertIn('unknown key "group"', self.refused("plan"))
@@ -562,7 +583,7 @@ class Release(DevTest):
     # @mara verifies REQ-HELP
     def test_help(self):
         os.chdir(self.base)
-        for words in (("release",), ("release", "plan"), ("release", "apply")):
+        for words in (("release",), ("release", "plan"), ("release", "apply"), ("release", "publish")):
             ran = self.call(*words, "--help")
             self.assertEqual((ran.returncode, ran.stderr), (0, ""))
             self.assertIn("Usage:\n  dev release plan ", ran.stdout)

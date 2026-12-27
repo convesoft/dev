@@ -1,0 +1,57 @@
+namespace dev.github
+
+/// The repository in `url` as `host/owner/name`, or why there is none.
+fn named(url: str, enterprise: Option<str>) -> str {
+    match (try repo_of(url, enterprise)) {
+        .Ok(repo) => "${repo.host}/${repo.owner}/${repo.name}",
+        .Err(e) => e.problem.clone(),
+    }
+}
+
+// @mara verifies REQ-RELEASE-REPOSITORY
+test "every form of a URL leads to its repository" {
+    for url in [
+        "https://github.com/o/r", "https://github.com/o/r.git/", "https://user:to:ken@github.com/o/r.git", "HTTPS://GitHub.com/o/r", "git@github.com:o/r.git",
+        "github.com:/o/r", "ssh://git@github.com/o/r.git", "ssh://git@ssh.github.com:443/o/r.git", "git://github.com/o/r",
+    ] { assert named(url, .None) == "github.com/o/r" }
+    assert named("git@github.com:o/r.js.git", .None) == "github.com/o/r.js"
+    assert named("https://one.ghe.com/o/r", .None) == "one.ghe.com/o/r"
+    assert named("https://git.example.com:8443/o/r", .Some("git.example.com")) == "git.example.com/o/r"
+}
+
+// @mara verifies REQ-RELEASE-REPOSITORY
+test "any other URL is refused without its password" {
+    for url in ["/srv/github.com/o/r", "../o/r", "file:///github.com/o/r", "./a:b/c", ""] { assert named(url, .None) == "is not on GitHub, but leads to a directory" }
+    for url in ["https://u:secret@example.com/o/r", "https://github.com.example.com/o/r", "git@work:o/r", "https://github.com@example.com/o/r"] {
+        assert named(url, .None).contains("which is not GitHub")
+        assert !named(url, .None).contains("secret")
+    }
+    for url in ["https://github.com/o", "https://github.com/o/r/x", "https://github.com/o/..", "https://github.com/o/r?x=y", "git@github.com:o/{repo}"] { assert named(url, .None) == "names no repository on github.com" }
+}
+
+/// What `read_found` makes of an answer: the ID, "none", or "unreadable".
+fn found(text: str, passed: bool) -> str {
+    match (try read_found(std.bytes.of_str(text), passed)) {
+        .Ok(answer) => if answer is .Some(release) { "${release.id}" } else { "none" },
+        .Err(_) => "unreadable",
+    }
+}
+
+// @mara verifies REQ-RELEASE-RESUME
+test "only GitHub itself can say that there is no release" {
+    let body = "{\"id\":7,\"x\":[{}],\"html_url\":\"h\",\"upload_url\":\"u{?name,label}\",\"assets\":[{\"id\":1,\"name\":\"a\",\"state\":\"starter\",\"size\":0}]}"
+    assert found("HTTP/2.0 200 OK\nX: y\r\n\r\n$body", true) == "7"
+    assert found("HTTP/2.0 404 Not Found\nX: y\r\n\r\n{}", false) == "none"
+    for text in ["", "404", "HTTP/2.0 500 x\n\r\n{}", "HTTP/2.0 403 rate limit\nX: 404 404\r\n\r\n{}", "HTTP/2.0 401 Bad credentials\n\r\n{}", "HTTP/2.0 200 OK\nX: y\r\n\r\n{\"id\":"] {
+        assert found(text, false) == "unreadable"
+        assert found(text, true) == "unreadable"
+    }
+    assert found("HTTP/2.0 200 OK\nX: y\r\n\r\n$body", false) == "unreadable"
+}
+
+// @mara verifies REQ-RELEASE-REPOSITORY
+test "the case of a repository does not matter" {
+    let repo = Repo { host: "github.com", owner: "Some", name: "Name" }
+    assert repo.is_same(Repo { host: "github.com", owner: "some", name: "naMe" })
+    assert !repo.is_same(Repo { host: "github.com", owner: "some", name: "names" })
+}

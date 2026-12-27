@@ -31,7 +31,7 @@ fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.s
     let base = dev.affected.base(config.root, from)?
     // A call that cannot run is refused without a change too.
     let steps = dev.plan.plan(config, call, .Some(base.clone()))?
-    if dev.affected.has_changes(config.root, base)? { return steps }
+    if dev.affected.has_changes(config.root, .Some(base.clone()))? { return steps }
     std.sys.Stdio.eprintln("dev: nothing changed since the commit $base, so nothing runs")
     []
 }
@@ -85,6 +85,26 @@ pub fn main() -> u8 {
                     if dry_run { return show(dev.preview.text(release.apply)) }
                     dev.release.apply(release)?
                     show("wrote version ${release.version}")
+                },
+                .ReleasePublish { args, dry_run } => {
+                    let config = declared()?
+                    match dev.publish.check(config, args)? {
+                        .Never => {
+                            std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
+                            0
+                        }
+                        .Finished { tag, url, lacks } => {
+                            std.sys.Stdio.eprintln("dev: the release $tag is finished already: $url")
+                            if !lacks.is_empty() { std.sys.Stdio.eprintln("dev: it has no file for ${dev.call.to_shell(lacks)}, which dev.toml declares now") }
+                            0
+                        }
+                        .Unfinished { work } => {
+                            let section = dev.release.section(config)?
+                            // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+                            if dry_run { return show(dev.release.show_publish(dev.publish.steps(config, section, work)?)) }
+                            show("released ${work.tag}: ${dev.publish.run(config, section, work)?}")
+                        }
+                    }
                 },
                 .Plan { call, json } => {
                     let steps = planned(call)?

@@ -58,40 +58,22 @@ fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version:
     [dev.plan.own(config.root, "set_version", with_version(declared.set_version, version), config.env), check]
 }
 
-/// The name of the step that creates the GitHub release.
-const GITHUB: str = "github_release"
+/// The version in the manifest.
+pub fn current(config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    version_in(dev.execute.output_of(reading(config, declared))?)?
+}
 
-/// What to publish, and where. The tag goes to `commit`, which can be any revision.
-@derive(std.Eq)
-struct Target { version: semver.Version, tag: str, commit: str, remote: str, notes: str }
+/// The tag at which the notes of `version` start, if there is one. `known` is without `version`.
+// @mara implements REQ-RELEASE-NOTES
+fn start_of(pattern: dev.version.Pattern, known: dev.history.History, version: semver.Version) -> Option<str> fails { dev.version.Refused } {
+    let found = if version.is_prerelease() { dev.version.highest(known.contained) } else { dev.version.last_release(known.contained) }
+    if found is .Some(start) { .Some(tag_of(pattern, start)?) } else { .None }
+}
 
-/// The steps that publish `target`, in the order of ADR-TAG-FIRST.
-///
-/// `gh` looks for the files of each pattern in `assets` itself.
-// @mara implements REQ-RELEASE-PLAN
-// @mara implements ADR-TAG-FIRST
-// @mara implements ADR-RELEASE-GH
-fn publish_steps(config: dev.config.Config, declared: dev.config.Release, target: Target) -> Vec<dev.plan.Step> {
-    let Target { version, tag, commit, remote, notes } = target.clone()
-    // The user's configuration could sign the tag, which can ask for a password. It could also push
-    // other references, or this one under another name, and send options that the remote refuses. For a
-    // mirror, Git accepts no names at all.
-    let ref = "refs/tags/$tag"
-    let push: Vec<str> = ["git", "-c", "remote.$remote.mirror=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--no-signed", "--no-recurse-submodules", "--", remote.clone(), "$ref:$ref"]
-    let tagging: Vec<dev.config.Command> = [
-        dev.config.Command { words: ["git", "tag", "--no-sign", "--", tag.clone(), commit.clone()] },
-        dev.config.Command { words: push },
-    ]
-    let steps: Vec<dev.plan.Step> = [dev.plan.own(config.root, "tag", tagging, [])]
-    if !declared.publish.is_empty() { steps.push(dev.plan.own(config.root, "publish", with_version(declared.publish, version), config.env)) }
-    let words: Vec<str> = ["gh", "release", "create", "--verify-tag", "--title", tag.clone(), "--notes", notes.clone()]
-    if version.is_prerelease() { words.push("--prerelease") }
-    words.push("--")
-    words.push(tag.clone())
-    for file in declared.assets { words.push(file.clone()) }
-    steps.push(dev.plan.own(config.root, GITHUB, [dev.config.Command { words }], []))
-    for i in 1..steps.len() { steps[i].after = [i - 1] }
-    steps
+/// The notes of `version`, which `plan` and `publish` share.
+// @mara implements REQ-RELEASE-NOTES
+pub fn notes(root: str, pattern: dev.version.Pattern, known: dev.history.History, version: semver.Version) -> str needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused, dev.history.Unknown } {
+    dev.notes.write(dev.history.commits(root, known.head, start_of(pattern, known, version)?)?)
 }
 
 /// The next release of the repository, as `want` asks for it. It runs `read_version` and asks Git,
@@ -102,27 +84,32 @@ fn publish_steps(config: dev.config.Config, declared: dev.config.Release, target
 // @mara enforces ADR-RELEASE-FACTS
 pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let declared = section(config)?
-    let current = version_in(dev.execute.output_of(reading(config, declared))?)?
+    let current = current(config, declared)?
     if dev.version.is_never(current) {
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
         return Plan { current, outcome: .Never }
     }
     if writes && declared.set_version.is_empty() { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
-    let known = dev.history.read(config.root, declared.tag)?
+    let known = dev.history.read(config.root, declared.tag, .None)?
     let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
     let commits = dev.history.commits(config.root, known.head, last)?
     if commits.is_empty() { if last is .Some(tag) { return Plan { current, outcome: .Nothing { last: tag.clone() } } } }
     let facts = dev.version.Facts { manifest: current.clone(), pattern: declared.tag.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
     let version = dev.version.next(facts, want)?
-    let since = last.clone()
-    if version.is_prerelease() {
-        if dev.version.highest(known.contained) is .Some(newest) { since = .Some(tag_of(declared.tag, newest)?) }
-    }
-    let notes = dev.notes.write(if since == last { commits } else { dev.history.commits(config.root, known.head, since)? })
+    let since = start_of(declared.tag, known, version)?
+    let notes = notes(config.root, declared.tag, known, version)?
     let tag = tag_of(declared.tag, version)?
     let apply = apply_steps(config, declared, version)
+    let remote = known.remote ?? "origin"
+    // `plan` also works before the repository has a remote on GitHub.
+    let repo = dev.publish.repository(config.root, remote) ?? dev.github.Repo { host: "github.com", owner: "OWNER", name: "REPO" }
+    // The files do not exist yet, so the patterns stand for them.
+    let files = [dev.assets.File { path: file.clone(), name: "NAME" } for file in declared.assets]
     // The release pull request makes the commit that gets the tag, so its ID is not known yet.
-    let publish = publish_steps(config, declared, Target { version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: known.remote.clone() ?? "origin", notes: notes.clone() })
+    let publish = dev.publish.steps(config, declared, dev.publish.Work {
+        version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: remote.clone(), repo, notes: notes.clone(),
+        latest: dev.publish.is_latest(version, known.there), files, args: [], tagged: false, here: .None, public: .None,
+    })?
     Plan { current, outcome: .Next { release: Release { version, tag, since, notes, apply, publish } } }
 }
 
@@ -134,23 +121,30 @@ pub fn apply(release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, s
     fail refused("set_version did not write version ${release.version}: read_version still prints $found")
 }
 
+/// What a release command says about a repository with the version 0.0.0.
+pub const NEVER: str = "this repository is not released, because the version in its manifest is 0.0.0"
+
 /// Why nothing happens, if that is so.
 pub fn idle(plan: Plan) -> Option<str> {
     match plan.outcome {
-        .Never => .Some("this repository is not released, because the version in its manifest is 0.0.0"),
+        .Never => .Some(NEVER),
         .Nothing { last } => .Some("nothing to release, because there is no commit since $last"),
         .Next { release: _ } => .None,
     }
 }
 
-/// The steps of `publish` for a person. The notes would make the command for GitHub unreadable.
-fn show_publish(steps: Vec<dev.plan.Step>) -> str {
+/// The steps of `publish` for a person. The notes would make the last command for GitHub unreadable.
+pub fn show_publish(steps: Vec<dev.plan.Step>) -> str {
     let shown = steps.clone()
     for i in 0..shown.len() {
         // A declared command can have the same words, but its step has another name.
-        if shown[i].task != GITHUB { continue }
-        let words = shown[i].commands[0].words.clone()
-        for k in 1..words.len() { if words[k - 1] == "--notes" { shown[i].commands[0].words[k] = "NOTES" } }
+        if shown[i].task != dev.publish.GITHUB { continue }
+        for j in 0..shown[i].commands.len() {
+            // Only the command that shows the release has notes. The text in a draft stays.
+            let words = shown[i].commands[j].words.clone()
+            if !words.contains("draft=false") { continue }
+            for k in 0..words.len() { if words[k].starts_with("body=") { shown[i].commands[j].words[k] = "body=NOTES" } }
+        }
     }
     dev.preview.text(shown)
 }

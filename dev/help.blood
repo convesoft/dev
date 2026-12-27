@@ -19,6 +19,7 @@ pub fn general() -> str {
       dev doctor
       dev release plan [--json] [--version VERSION | --pre LABEL]
       dev release apply [--dry-run] [--version VERSION | --pre LABEL]
+      dev release publish [--dry-run] [-- ARGUMENT...]
       dev --version
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
@@ -97,30 +98,37 @@ pub fn doctor() -> str {
 // @mara implements REQ-HELP
 pub fn release() -> str {
     """
-    Prepare the next release of this repository, as [release] in dev.toml declares it.
+    Release this repository, as [release] in dev.toml declares it.
 
-      plan   Show the version, the notes, and every command that writes and publishes the version.
-             It runs only read_version and changes nothing.
-      apply  Run set_version with the same version, and check it with read_version. Commit the result
-             yourself, for example for a pull request.
+      plan     Show the version, the notes, and every command that writes and publishes the version.
+               It runs only read_version and changes nothing.
+      apply    Run set_version with the same version, and check it with read_version. Commit the
+               result yourself, for example for a pull request.
+      publish  Release the version in the manifest: push its tag, run publish, and create the GitHub
+               release with its notes and files. If that release is finished, it changes nothing.
 
-    The version follows from the commits since the last release, and both ask the remote for its tags.
-    A breaking change is a commit with ! before the colon or a BREAKING CHANGE footer.
+    The version follows from the commits since the last release, and plan and apply ask the remote for
+    its tags. A breaking change is a commit with ! before the colon or a BREAKING CHANGE footer.
+
+    publish needs the program gh with a login or GH_TOKEN, a checkout without changes, and a commit
+    that is on the default branch of the remote. Untracked files count as changes, unless Git ignores
+    them. If publish stops, run it again on the same commit, and it continues.
 
     Usage:
       dev release plan [--json] [--version VERSION | --pre LABEL]
       dev release apply [--dry-run] [--version VERSION | --pre LABEL]
+      dev release publish [--dry-run] [-- ARGUMENT...]
 
       --version VERSION  Release this version instead
       --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1
       --json             Print the plan as JSON
-      --dry-run          Print the commands and run none of them except read_version
-
-    This version of dev cannot publish yet.
+      --dry-run          Check everything and print the commands, but run none except read_version
+      -- ARGUMENT...     Pass these arguments to the publish command
 
     Examples:
       dev release plan
       dev release apply --pre rc
+      dev release publish --dry-run
     """
 }
 

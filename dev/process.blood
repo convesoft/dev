@@ -43,7 +43,8 @@ const SI_KERNEL: i32 = 128
 const WSTOPPED: i32 = 2
 const PR_SET_CHILD_SUBREAPER: i32 = 36
 
-const STDOUT: i32 = 1
+pub const STDOUT: i32 = 1
+pub const STDERR: i32 = 2
 const MFD_CLOEXEC: u32 = 1
 const F_DUPFD_CLOEXEC: i32 = 1030
 
@@ -94,7 +95,7 @@ fn is_ignored(sig: i32) -> bool needs { std.sys.ProcSys } {
 
 /// Starts to collect signals. Call it once, before the first command.
 ///
-/// A signal then waits until `run` or `finish` reads it, so none is lost between two commands. A
+/// A signal then waits until `run` reads it, so none is lost between two commands. A
 /// signal that the caller ignores, as `nohup` does, stays ignored.
 pub fn watch() -> Signals needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { NoProcfs } {
     if read_proc(Libc.getpid()).is_none() { fail NoProcfs {} }
@@ -121,23 +122,23 @@ pub fn unwatch(signals: Signals) needs { std.sys.ProcSys } {
     let _ = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut mask, mut old)
 }
 
-/// Where the standard output of `dev` goes for a while: `file` is in memory, and `usual` is the
-/// output that `dev` was started with.
+/// Where an output of `dev` goes for a while: `file` is in memory, and `usual` is what `output` was
+/// when `dev` started.
 @derive(Copy)
-pub struct Diverted { priv file: i32, priv usual: i32 }
+pub struct Diverted { priv file: i32, priv usual: i32, priv output: i32 }
 
-/// Sends standard output, also that of the commands that `run` starts, to a file in memory.
-pub fn divert() -> Diverted needs { Libc } fails { std.os.Errno } {
+/// Sends `output`, also that of the commands that `run` starts, to a file in memory.
+pub fn divert(output: i32) -> Diverted needs { Libc } fails { std.os.Errno } {
     let file = Libc.memfd_create(c"dev", MFD_CLOEXEC)?
     // No command may inherit it. A daemon would otherwise keep the output of `dev` open.
-    let usual = Libc.fcntl(STDOUT, F_DUPFD_CLOEXEC, 3)?
-    let _ = Libc.dup2(file, STDOUT)?
-    Diverted { file, usual }
+    let usual = Libc.fcntl(output, F_DUPFD_CLOEXEC, 3)?
+    let _ = Libc.dup2(file, output)?
+    Diverted { file, usual, output }
 }
 
 /// Undoes `divert` and returns what was written.
 pub fn Diverted.end(d: Diverted) -> Vec<u8> needs { std.sys.Fs, Libc } fails { std.os.Errno, std.sys.IoError } {
-    let _ = Libc.dup2(d.usual, STDOUT)?
+    let _ = Libc.dup2(d.usual, d.output)?
     let _ = Libc.close(d.usual)?
     defer { let _ = try Libc.close(d.file) }
     std.sys.Fs.read("/proc/self/fd/${d.file}")?
@@ -511,23 +512,23 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool) -> Outcome needs 
     }
 }
 
-/// The exit status of `dev` for `outcome`. Call it last.
-///
-/// If Ctrl-C ended the command, this also ends `dev` with SIGINT. A calling shell script continues
-/// after a plain status 130.
+/// The exit status of `dev` for `outcome`.
 // @mara implements REQ-EXIT-STATUS
-pub fn finish(signals: Signals, outcome: Outcome) -> u8 needs { std.sys.ProcSys, Libc } {
+pub fn status_of(outcome: Outcome) -> u8 {
     match outcome.exit {
         .Code { code } => code,
-        .Signal { number } => {
-            if number == INT.to_u8() && (outcome.stopped_by ?? 0) == INT {
-                let mask = signals.before
-                let old = set_of(0)
-                let _ = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut mask, mut old)
-                let _ = Libc.raise(INT)
-            }
-            128 + number
-        }
+        .Signal { number } => 128 + number,
         _ => 1
     }
+}
+
+/// Whether Ctrl-C ended the command.
+pub fn is_interrupted(outcome: Outcome) -> bool { outcome.exit == (.Signal { number: INT.to_u8() }) && (outcome.stopped_by ?? 0) == INT }
+
+/// Ends `dev` with SIGINT, as Ctrl-C ended its command. A calling shell script continues after a
+/// plain status 130. Call it last.
+// @mara implements REQ-EXIT-STATUS
+pub fn interrupt(signals: Signals) needs { std.sys.ProcSys, Libc } {
+    unwatch(signals)
+    let _ = Libc.raise(INT)
 }

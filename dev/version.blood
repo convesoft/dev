@@ -164,14 +164,21 @@ fn labelled(target: semver.Version, label: str, number: u64) -> semver.Version f
     semver.Version { pre, ..target.clone() }
 }
 
-/// Refuses a version whose tag exists, or whose tag Git cannot create beside another one. Git keeps a
-/// tag like a file, so the tags `a` and `a/b` exclude each other.
+/// Refuses `tag` if Git cannot create it beside one of `names`. Git keeps a tag like a file, so the
+/// tags `a` and `a/b` exclude each other.
+pub fn check_beside(names: Vec<str>, tag: str, version: semver.Version) fails { Refused } {
+    for name in names {
+        if name.starts_with("$tag/") || tag.starts_with("$name/") { fail Refused { message: "Git cannot create the tag $tag of version $version, because the tag $name exists here or on the remote. Delete that tag, or choose another version" } }
+    }
+}
+
+/// Refuses a version whose tag exists or cannot be created.
 fn check_free(facts: Facts, version: semver.Version) fails { Refused } {
     let tag = facts.pattern.tag(version) catch { Invalid { problem } => fail Refused { message: "version $version $problem" } }
     for name in facts.names {
         if name == tag { fail Refused { message: "the tag of version $version already exists on a commit that the current one does not contain. Check out a commit that contains it, or name another version with --version" } }
-        if name.starts_with("$tag/") || tag.starts_with("$name/") { fail Refused { message: "Git cannot create the tag $tag of version $version, because the tag $name exists here or on the remote. Delete that tag, or name another version with --version" } }
     }
+    check_beside(facts.names, tag, version)?
 }
 
 /// The version to release next.

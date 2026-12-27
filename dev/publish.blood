@@ -1,0 +1,447 @@
+/// Tags, publishes and finishes a release.
+///
+/// Each step finds out from the remote and from GitHub what an earlier run did. So a run that stopped
+/// anywhere continues when the same command runs again, and two runs at once make one release.
+namespace dev.publish
+
+/// GitHub accepts this many characters as notes.
+const MOST_NOTES: u64 = 125_000
+
+/// Linux accepts this many bytes in one argument, with the NUL at its end.
+const MOST_BYTES: u64 = 131_072
+
+/// The name of the step that makes the GitHub release.
+pub const GITHUB: str = "github_release"
+
+/// An unfinished release of the current commit. The fields after `args` say what exists already:
+/// the tag on the remote, what the tag here names, and a public release that lacks files.
+pub struct Work {
+    pub version: semver.Version,
+    pub tag: str,
+    pub commit: str,
+    pub remote: str,
+    pub repo: dev.github.Repo,
+    pub notes: str,
+    pub latest: bool,
+    pub files: Vec<dev.assets.File>,
+    pub args: Vec<str>,
+    pub tagged: bool,
+    pub here: Option<str>,
+    pub public: Option<dev.github.Public>,
+}
+
+/// What `dev release publish` finds. `Never` is a repository whose manifest has the version 0.0.0.
+/// A `Finished` release can lack files for the entries in `lacks`, which a later commit declares.
+pub enum Found { Never, Finished { tag: str, url: str, lacks: Vec<str> }, Unfinished { work: Work } }
+
+/// A step stopped. `why` names it, as the start of a sentence.
+struct Halt { why: str, ended: dev.execute.Ended }
+
+fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
+
+/// Whether `version` becomes the latest release on GitHub: no version in `known` is a higher one.
+// @mara implements REQ-RELEASE-LATEST
+pub fn is_latest(version: semver.Version, known: Vec<semver.Version>) -> bool {
+    if version.is_prerelease() { return false }
+    let .Some(last) = dev.version.last_release(known) else { return true }
+    !dev.version.is_higher(last, version)
+}
+
+/// What stands for the answers of GitHub until it gives them.
+fn unknown_place() -> dev.github.Place { dev.github.Place { id: "ID", uploads: "UPLOAD_URL" } }
+
+fn tag_step(root: str, work: Work) -> dev.plan.Step {
+    let ref = "refs/tags/${work.tag}"
+    let commands: Vec<dev.config.Command> = []
+    // The push names an ID, so it cannot send anything else that a tag names meanwhile. The user's
+    // configuration could also push other references, or this one under another name, and send options
+    // that the remote refuses. For a mirror, Git accepts no names at all.
+    if !work.tagged { commands.push(dev.config.Command { words: ["git", "-c", "remote.${work.remote}.mirror=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--no-signed", "--no-recurse-submodules", "--", work.remote.clone(), "${work.here ?? work.commit}:$ref"] }) }
+    // `publish` can need the tag. It comes from the remote, which decides what the tag names.
+    if work.here.is_none() { commands.push(dev.config.Command { words: ["git", "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--", work.remote.clone(), "$ref:$ref"] }) }
+    dev.plan.own(root, "tag", commands, [])
+}
+
+/// The files that the public release does not have yet. Without one, those are all files.
+fn missing(work: Work) -> Vec<dev.assets.File> {
+    let .Some(public) = work.public else { return work.files.clone() }
+    let names = uploaded(public)
+    [file.clone() for file in work.files if !names.contains(file.name)]
+}
+
+fn uploaded(public: dev.github.Public) -> Vec<str> { [asset.name.clone() for asset in public.assets if asset.state == "uploaded"] }
+
+fn github_step(root: str, work: Work) -> dev.plan.Step {
+    let commands: Vec<dev.config.Command> = []
+    let place = if work.public is .Some(public) { public.place() } else { unknown_place() }
+    if work.public is .Some(public) {
+        for asset in public.assets { if asset.state != "uploaded" { commands.push(dev.github.remove_call(work.repo, asset)) } }
+    } else { commands.push(dev.github.draft_call(work.repo, work.tag, work.commit, work.version.is_prerelease())) }
+    for file in missing(work) { commands.push(dev.github.upload_call(work.repo, place, file.path, file.name)) }
+    if work.public.is_none() { commands.push(dev.github.show_call(work.repo, place, work.tag, work.notes, work.latest)) }
+    dev.plan.own(root, GITHUB, commands, [])
+}
+
+/// The step that runs `publish`, or `None` if `[release]` has no such command.
+// @mara implements REQ-RELEASE-ARGUMENTS
+fn publish_step(config: dev.config.Config, declared: dev.config.Release, version: semver.Version, args: Vec<str>) -> Option<dev.plan.Step> fails { dev.version.Refused } {
+    if declared.publish.is_empty() {
+        if args.is_empty() { return .None }
+        fail refused("[release] has no publish, so there is no command that takes the arguments after --")
+    }
+    // The arguments come last, so a {version} in them stays.
+    let commands = dev.plan.place(dev.release.with_version(declared.publish, version), args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
+    .Some(dev.plan.own(config.root, "publish", commands, config.env))
+}
+
+/// The steps that finish `work`, in the order of ADR-TAG-FIRST. In the commands for GitHub, `ID` and
+/// `UPLOAD_URL` stand for what it answers to the one that creates the draft.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+// @mara implements ADR-TAG-FIRST
+// @mara implements ADR-RELEASE-GH
+pub fn steps(config: dev.config.Config, declared: dev.config.Release, work: Work) -> Vec<dev.plan.Step> fails { dev.version.Refused } {
+    let all: Vec<dev.plan.Step> = []
+    let tag = tag_step(config.root, work)
+    if !tag.commands.is_empty() { all.push(tag) }
+    if publish_step(config, declared, work.version, work.args)? is .Some(step) { all.push(step) }
+    all.push(github_step(config.root, work))
+    for i in 1..all.len() { all[i].after = [i - 1] }
+    all
+}
+
+/// Where the calls of `git` and `gh` go. `options` are those of `dev.history.options`.
+struct Target { root: str, remote: str, repo: dev.github.Repo, options: Vec<str> }
+
+/// Runs `command`, a call of `git` or `gh`. After a signal it did not pass, unless it is the `last`
+/// one: then nothing is left that the signal could prevent.
+fn ask(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> dev.execute.Said needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let words: Vec<str> = [command.words[0].clone()]
+    if words[0] == "git" { for word in target.options { words.push(word.clone()) } }
+    for word in command.words[1..command.words.len()] { words.push(word.clone()) }
+    let env: Vec<dev.config.Variable> = []
+    // A program with a window can ask for a password too. An empty name also hides `core.askPass`. The other variables of `gh` could color its
+    // output or add to it.
+    for (name, value) in [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_FORCE_TTY", ""), ("CLICOLOR_FORCE", "0"), ("NO_COLOR", "1")] {
+        env.push(dev.config.Variable { name: name.clone(), value: value.clone() })
+    }
+    let said = dev.execute.run_quiet(signals, dev.plan.own(target.root, "release", [dev.config.Command { words }], env))
+    if said.ended.stopped_by is .Some(signal) { if said.ended.status == 0 && !last { said.ended.status = 128 + signal.to_u8() } }
+    said
+}
+
+/// The command of Git that `words` call, without the options before it.
+fn action_of(words: Vec<str>) -> str {
+    let at: u64 = 1
+    while words[at] == "-c" { at += 2 }
+    words[at].clone()
+}
+
+/// Why `command` did not pass.
+fn halt_of(command: dev.config.Command, said: dev.execute.Said) -> Halt {
+    let action = if command.words[0] == "git" { "git ${action_of(command.words)}" } else { "gh" }
+    let why = if said.ended.stopped_by.is_some() { "a signal stopped $action" } else if said.err.is_empty() { "$action failed with status ${said.ended.status}" } else { "$action failed: ${said.err}" }
+    Halt { why, ended: said.ended }
+}
+
+/// The same for a call that must pass. Returns its output.
+fn tell(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    let said = ask(signals, target, command, last)
+    if said.ended.status != 0 { fail halt_of(command, said) }
+    said.out
+}
+
+/// `dev` itself found a reason to stop.
+fn stuck(why: str) -> Halt { Halt { why: why.clone(), ended: dev.execute.Ended { status: 1, stopped_by: .None, interrupted: false } } }
+
+fn unreadable(what: str) -> Halt { stuck("gh printed no $what") }
+
+/// The public release of `tag`, or `None` if GitHub says that there is none.
+// @mara implements REQ-RELEASE-RESUME
+fn find(signals: dev.process.Signals, target: Target, tag: str) -> Option<dev.github.Public> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    let command = dev.github.find_call(target.repo, tag)
+    let said = ask(signals, target, command, false)
+    if said.ended.stopped_by.is_some() { fail halt_of(command, said) }
+    let passed = said.ended.status == 0
+    let found = dev.github.read_found(said.out, passed) catch { dev.github.Unreadable {} => fail if passed { unreadable("release") } else { halt_of(command, said) } }
+    if found.is_none() {
+        // A login without the right to read releases gets the same answer.
+        let _ = tell(signals, target, dev.github.list_call(target.repo), false) catch { Halt { why, ended } => fail Halt { why: "the login cannot list the releases: $why", ended } }
+    }
+    found
+}
+
+/// What the remote has now.
+fn look(signals: dev.process.Signals, target: Target, tag: str) -> dev.history.Remote needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    let command = dev.history.remote_call(target.remote, tag)
+    let .Some(found) = dev.history.read_remote(tell(signals, target, command, false)?, tag) else {
+        fail stuck("the remote ${target.remote} has no default branch")
+    }
+    found
+}
+
+/// Ends a check. Nothing has changed yet, so a failure is only a reason not to start.
+fn give_up(signals: dev.process.Signals, halt: Halt, about: str) needs { std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
+    if halt.ended.interrupted { dev.process.interrupt(signals) }
+    if halt.ended.stopped_by.is_some() { fail dev.execute.Stopped { status: halt.ended.status } }
+    fail refused("$about: ${halt.why}")
+}
+
+/// The repository to which the remote `name` leads, both for `git fetch` and for `git push`.
+// @mara implements REQ-RELEASE-REPOSITORY
+pub fn repository(root: str, name: str) -> dev.github.Repo needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+    let urls: Vec<str> = []
+    let calls: Vec<Vec<str>> = [["remote", "get-url", "--", name.clone()], ["remote", "get-url", "--push", "--all", "--", name.clone()]]
+    for words in calls {
+        let out = dev.checkout.ask(root, words) catch { dev.checkout.Refused { message } => fail refused("cannot find the address of the remote $name: $message") }
+        for url in std.text.from_utf8_lossy(out).lines() { urls.push(url.clone()) }
+    }
+    let found: Option<dev.github.Repo> = .None
+    for url in urls {
+        let repo = dev.github.repo_of(url, std.sys.Env.var("GH_HOST")) catch { dev.github.Invalid { problem } => fail refused("dev publishes only on GitHub, and the remote $name ${problem}") }
+        if found is .Some(first) && !first.is_same(repo) { fail refused("the remote $name reads from ${first.owner}/${first.name}, but pushes to ${repo.owner}/${repo.name}. Both must be the same repository") }
+        found = .Some(repo)
+    }
+    found ?? fail refused("the remote $name has no address")
+}
+
+fn taken(target: Target, tag: str, version: semver.Version, owner: str, commit: str) -> dev.version.Refused {
+    refused("the tag $tag on ${target.remote} names the commit $owner, not the current one, $commit. To finish the release $version, run: git checkout $owner && dev release publish. To release the current commit, raise the version")
+}
+
+/// Compares what the remote has with the local tag. Returns whether the tag is on the remote, and
+/// what it names here.
+// @mara implements REQ-RELEASE-TAG-COMMIT
+fn check_tag(target: Target, now: dev.history.Remote, tag: str, version: semver.Version, commit: str) -> (bool, Option<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+    if now.tagged is .Some(owner) && owner != commit { fail taken(target, tag, version, owner, commit) }
+    let local = dev.history.local_tag(target.root, tag) catch { dev.checkout.Refused { message } => fail refused("cannot read the tag $tag: $message") }
+    let .Some((object, owner)) = local else { return (now.tagged.is_some(), .None) }
+    if owner != commit {
+        let there = if now.tagged.is_some() { "on ${target.remote} it names the current one" } else { "${target.remote} does not have it" }
+        fail refused("the local tag $tag names the commit $owner, but $there. If the local tag is wrong, delete it: git tag -d $tag")
+    }
+    (now.tagged.is_some(), .Some(object))
+}
+
+/// Refuses replaced objects in the repository of `root` and in its submodules. A push sends the real
+/// ones, but the commands of `[release]` and the comparison with the commit would see the others.
+// @mara implements REQ-RELEASE-MERGED
+fn check_real(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.version.Refused } {
+    let found = replaced(dev.checkout.path_of(root, "--show-toplevel")?) catch {
+        dev.checkout.Refused { message } => fail refused("cannot look for replaced objects: $message"),
+        std.sys.IoError { path, kind } => fail refused("cannot look for replaced objects: $path: $kind"),
+        std.Malformed { .. } => fail refused("cannot look for replaced objects: Git names a path that is not valid UTF-8"),
+    }
+    if found is .Some(top) { fail refused("git replace shows other objects in $top than a push sends. Publish from a fresh clone, or delete the replacements. See: git -C ${dev.call.to_shell([top])} replace --list") }
+}
+
+/// The first working tree with replaced objects: `top` or a submodule at any depth.
+fn replaced(top: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    if !dev.checkout.ask(top, ["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"])?.is_empty() { return .Some(top.clone()) }
+    for path in dev.affected.submodules(top)? { if replaced(path)? is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// Refuses a commit that the default branch of the remote does not contain.
+// @mara implements REQ-RELEASE-MERGED
+fn check_merged(target: Target, now: dev.history.Remote, commit: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    if !dev.history.has_commit(target.root, now.tip) {
+        // This adds commits, but changes no branch and no tag.
+        let signals = dev.process.watch()?
+        defer { dev.process.unwatch(signals) }
+        let words: Vec<str> = ["git", "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", target.remote.clone(), "refs/heads/${now.branch}"]
+        if (try tell(signals, target, dev.config.Command { words }, false)) is .Err(halt) { give_up(signals, halt, "cannot read the branch ${now.branch} of ${target.remote}")? }
+    }
+    let merged = dev.history.contains(target.root, now.tip, commit) catch { dev.checkout.Refused { message } => fail refused("cannot compare the current commit with the branch ${now.branch} of ${target.remote}: $message") }
+    if !merged { fail refused("the branch ${now.branch} of ${target.remote} does not contain the current commit, $commit. Merge it first") }
+}
+
+/// Refuses notes that `gh` or GitHub would refuse only after the tag exists.
+fn check_notes(notes: str) fails { dev.version.Refused } {
+    let count: u64 = 0
+    for _ in notes.chars() { count += 1 }
+    if count > MOST_NOTES { fail refused("the notes have $count characters, and GitHub accepts $MOST_NOTES") }
+    if "body=$notes".len() >= MOST_BYTES { fail refused("the notes have ${notes.len()} bytes, which is more than gh can take in one argument") }
+}
+
+/// Checks everything that can stop a release and needs no change, and finds out what is left to do.
+/// `args` go to the `publish` command.
+// @mara implements REQ-RELEASE-PUBLISH
+// @mara implements REQ-RELEASE-RESUME
+// @mara implements REQ-RELEASE-MERGED
+// @mara implements REQ-RELEASE-NEVER
+// @mara enforces ADR-RELEASE-FACTS
+pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.affected.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let declared = dev.release.section(config)?
+    // `run` stops if the current commit is another one by then, so the version must not come from an earlier one.
+    let head = try dev.history.head(config.root)
+    if head.is_ok() { check_real(config.root)? }
+    let version = dev.release.current(config, declared)?
+    if dev.version.is_never(version) { return .Never }
+    if version.has_build() { fail refused("the version $version in the manifest has build metadata, which a release cannot have") }
+    if dev.version.is_never(dev.version.core(version)) { fail refused("the version $version in the manifest is a prerelease of 0.0.0, which is never released") }
+    let _ = publish_step(config, declared, version, args)?
+    let tag = dev.release.tag_of(declared.tag, version)?
+    let remote = (dev.affected.known_remote(config.root) catch {
+        dev.checkout.Refused { message } => fail refused("cannot find the remote: $message"),
+        std.Malformed { .. } => fail refused("a remote has a name that is not valid UTF-8"),
+    }) ?? fail refused("the repository has no remote, so there is nowhere to publish")
+    let target = Target { root: config.root.clone(), remote: remote.clone(), repo: repository(config.root, remote)?, options: dev.history.options(config.root) }
+    let commit = head?
+    let signals = dev.process.watch()?
+    let looked = try {
+        // This also shows that `gh` is there, has a login and sees the repository. A repository that
+        // got another name answers with the new one.
+        let named = std.text.from_utf8_lossy(tell(signals, target, dev.github.name_call(target.repo), false)?).trim().split("/")
+        if named.len() != 2 { fail unreadable("name of a repository") }
+        target.repo.owner = named[0].clone()
+        target.repo.name = named[1].clone()
+        let public = find(signals, target, tag)?
+        if public is .Some(release) {
+            let lacks = dev.assets.lacking(declared.assets, uploaded(release))
+            let seen: Option<dev.history.Remote> = if lacks.is_empty() { .None } else { .Some(look(signals, target, tag)?) }
+            (public.clone(), lacks, seen)
+        } else {
+            let none: Vec<str> = []
+            let seen: Option<dev.history.Remote> = .Some(look(signals, target, tag)?)
+            (public.clone(), none, seen)
+        }
+    }
+    if looked is .Err(halt) { give_up(signals, halt, "cannot find out what ${target.repo.owner}/${target.repo.name} on ${target.repo.host} has")? }
+    dev.process.unwatch(signals)
+    let .Ok((public, lacks, seen)) = looked else { return .Never }
+    if public is .Some(release) {
+        // A later commit can declare more files than the release had to have.
+        let own = if seen is .Some(now) { now.tagged == .Some(commit.clone()) } else { false }
+        if !own { return .Finished { tag, url: release.html_url.clone(), lacks } }
+        if release.immutable { fail refused("the release $tag has no file for ${dev.call.to_shell(lacks)}, and GitHub accepts no more files, because it is immutable: ${release.html_url}. Release a new version instead") }
+    }
+    let .Some(now) = seen else { return .Never }
+    let (tagged, here) = check_tag(target, now, tag, version, commit)?
+    if dev.affected.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
+    let known = dev.history.read(config.root, declared.tag, .Some(tag.clone()))?
+    dev.version.check_beside(known.names, tag, version)?
+    check_merged(target, now, commit)?
+    let notes = dev.release.notes(config.root, declared.tag, known, version)?
+    check_notes(notes)?
+    let files = dev.assets.find(config.root, declared.assets)?
+    let latest = is_latest(version, known.there)
+    .Unfinished { work: Work { version, tag, commit, remote, repo: target.repo.clone(), notes, latest, files, args: args.clone(), tagged, here, public } }
+}
+
+/// Stops if the checkout is not the one that `check` saw. A tag and a published package cannot be
+/// taken back, so this comes directly before each.
+// @mara implements REQ-RELEASE-MERGED
+fn check_same(target: Target, work: Work) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Halt } {
+    let changed = try {
+        let head = dev.history.head(target.root)?
+        if head != work.commit { fail stuck("the checkout is now at the commit $head") }
+        dev.affected.has_changes(target.root, .None)?
+    } catch {
+        dev.history.Unknown { message } => fail stuck(message),
+        dev.affected.Unknown { message } => fail stuck(message),
+        Halt { why, ended } => fail Halt { why, ended },
+    }
+    if changed { fail stuck("the checkout has uncommitted changes now. See: git status") }
+}
+
+/// Makes the tag on the remote and here. Whatever the calls of Git say, both must name the commit
+/// afterwards. So it does not matter if another run was faster, or if only an answer got lost.
+// @mara implements REQ-RELEASE-TAG-COMMIT
+fn reserve(signals: dev.process.Signals, target: Target, work: Work, mut done: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
+    let failed: Option<Halt> = .None
+    for command in tag_step(target.root, work).commands {
+        let .Err(halt) = (try tell(signals, target, command, false)) else { continue }
+        if halt.ended.stopped_by.is_some() { fail halt }
+        if failed.is_none() { failed = .Some(halt) }
+    }
+    let now = look(signals, target, work.tag) catch { Halt { why, ended } => fail if ended.stopped_by.is_some() { Halt { why, ended } } else { failed ?? Halt { why, ended } } }
+    let (tagged, here) = check_tag(target, now, work.tag, work.version, work.commit)?
+    if tagged { done.push("${work.remote} has the tag ${work.tag}") }
+    if !tagged || here.is_none() { fail failed ?? stuck("the tag ${work.tag} is gone again") }
+}
+
+/// Uploads what is missing and shows the release. Returns its address.
+///
+/// Each run fills a draft of its own and knows it by its ID. So nobody sees a release that lacks
+/// files, and the files of two runs never mix.
+// @mara implements REQ-RELEASE-DRAFT
+// @mara implements REQ-RELEASE-TAG-COMMIT
+// @mara implements ADR-RELEASE-DRAFT
+fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    let place = if work.public is .Some(public) {
+        for asset in public.assets { if asset.state != "uploaded" { let _ = tell(signals, target, dev.github.remove_call(target.repo, asset), false)? } }
+        public.place()
+    } else {
+        let made = tell(signals, target, dev.github.draft_call(target.repo, work.tag, work.commit, work.version.is_prerelease()), false)?
+        dev.github.read_draft(made) catch { dev.github.Unreadable {} => fail unreadable("draft") }
+    }
+    for file in missing(work) {
+        let state = std.text.from_utf8_lossy(tell(signals, target, dev.github.upload_call(target.repo, place, file.path, file.name), false)?).trim()
+        if state != "uploaded" { fail unreadable("confirmation that ${file.name} was uploaded") }
+    }
+    // A higher version can have come out since the checks.
+    let tags = tell(signals, target, dev.history.versions_call(target.remote), false)?
+    let known = dev.history.read_versions(tags, pattern) catch { dev.checkout.Refused { message } => fail stuck(message) }
+    // The uploads can take minutes. GitHub shows a release with whatever its tag names by now.
+    if look(signals, target, work.tag)?.tagged != .Some(work.commit.clone()) { fail stuck("the tag ${work.tag} on ${target.remote} does not name the commit ${work.commit} any more") }
+    if work.public is .Some(public) { return public.html_url.clone() }
+    std.text.from_utf8_lossy(tell(signals, target, dev.github.show_call(target.repo, place, work.tag, work.notes, is_latest(work.version, known)), true)?).trim()
+}
+
+/// The address of the release of `work` if it is finished by now.
+fn finished(signals: dev.process.Signals, target: Target, mut work: Work, declared: dev.config.Release) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    work.public = find(signals, target, work.tag)?
+    let .Some(public) = work.public else { return .None }
+    if dev.assets.lacking(declared.assets, uploaded(public)).is_empty() { .Some(public.html_url.clone()) } else { .None }
+}
+
+/// Runs the steps that are left of `work`, and adds to `done` what is certain. Returns the address of
+/// the release.
+fn go_on(signals: dev.process.Signals, config: dev.config.Config, declared: dev.config.Release, target: Target, mut work: Work, mut done: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
+    check_same(target, work)?
+    reserve(signals, target, work, mut done)?
+    if publish_step(config, declared, work.version, work.args)? is .Some(step) {
+        check_same(target, work)?
+        let ended = dev.execute.run_loud(signals, step)
+        if ended.stopped_by is .Some(signal) {
+            if ended.status == 0 { ended.status = 128 + signal.to_u8() }
+            fail Halt { why: "a signal stopped publish", ended }
+        }
+        if ended.status != 0 { fail Halt { why: "publish failed with status ${ended.status}", ended } }
+        done.push("publish succeeded")
+    }
+    // Another run can have finished meanwhile.
+    if finished(signals, target, mut work, declared)? is .Some(url) { return url }
+    let halt = match try complete(signals, target, declared.tag, work) {
+        .Ok(url) => return url.clone(),
+        .Err(halt) => halt,
+    }
+    if halt.ended.stopped_by.is_some() { fail halt }
+    // GitHub refuses a second release of a tag. It can also have done what a lost answer was about.
+    let now = finished(signals, target, mut work, declared) catch { Halt { why, ended } => fail if ended.stopped_by.is_some() { Halt { why, ended } } else { halt } }
+    now ?? fail halt
+}
+
+/// Finishes `work` and returns the address of the release. If a step stops, it says what is done.
+// @mara implements REQ-RELEASE-PUBLISH
+// @mara implements REQ-RELEASE-RESUME
+pub fn run(config: dev.config.Config, declared: dev.config.Release, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    let target = Target { root: config.root.clone(), remote: work.remote.clone(), repo: work.repo.clone(), options: dev.history.options(config.root) }
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let done: Vec<str> = []
+    let left = work.clone()
+    go_on(signals, config, declared, target, mut left, mut done) catch {
+        dev.version.Refused { message } => fail refused(message),
+        Halt { why, ended } => {
+            let again: Vec<str> = ["dev", "release", "publish"]
+            if !work.args.is_empty() { again.push("--") }
+            for arg in work.args { again.push(arg.clone()) }
+            let state = if done.is_empty() { "Nothing is certain to be done" } else { "Done: ${std.text.join(done, ", ")}" }
+            std.sys.Stdio.eprintln("dev: the release ${work.version} is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: ${dev.call.to_shell(again)}")
+            if ended.interrupted { dev.process.interrupt(signals) }
+            fail dev.execute.Stopped { status: ended.status }
+        }
+    }
+}

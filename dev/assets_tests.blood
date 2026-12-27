@@ -1,0 +1,22 @@
+namespace dev.assets
+
+// @mara verifies REQ-RELEASE-ASSETS
+test "a pattern fits as in a shell" {
+    for (pattern, name) in [("*", "a"), ("*", ""), ("*.gz", ".gz"), ("a*b*c", "abxbc"), ("?", "ä"), ("a-[0-9].gz", "a-7.gz"), ("[!a]", "b"), ("[^a]", "b"), ("[]]", "]"), ("[a-]", "-"), ("[", "["), ("a[b", "a[b")] { assert fits(pattern, name) }
+    for (pattern, name) in [("*.gz", "a.gz.sig"), ("?", ""), ("a", "ab"), ("ab", "a"), ("[a-c]", "d"), ("[!a]", "a"), ("a*b", "a"), ("", "a")] { assert !fits(pattern, name) }
+}
+
+// @mara verifies REQ-RELEASE-RESUME
+test "an entry lacks a file unless a stored name fits it" {
+    assert lacking(["dist/*.gz", "SUMS"], ["a.gz", "SUMS"]).is_empty()
+    assert lacking(["dist/*.gz", "SUMS"], ["a.zip"]) == ["dist/*.gz", "SUMS"]
+    assert lacking(["my file.gz", "a#*.gz"], ["my.file.gz", "a.x.gz"]) == ["my file.gz", "a#*.gz"]
+    assert lacking(["a.gz"], []) == ["a.gz"]
+    assert lacking([], []).is_empty()
+}
+
+// @mara verifies REQ-RELEASE-ASSETS
+test "only a name that GitHub keeps is accepted" {
+    for name in ["a", "dev-0.1.0-linux-x86_64.tar.gz", "-x", "SHA256SUMS"] { assert is_kept(name) }
+    for name in ["", ".a", "a.", "a..b", "a b", "a+b", "a@b", "a#b", "ä", "a~b", "a*", "a:b"] { assert !is_kept(name) }
+}

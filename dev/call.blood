@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -83,8 +83,8 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
 // @mara implements REQ-RELEASE-OVERRIDE
 fn parse_release(words: Vec<str>) -> Request fails { Usage } {
     let action = if words.len() > 1 { words[1].clone() } else { "" }
-    if action == "publish" { fail Usage { message: "this version of dev cannot run release publish yet. To see what it will run: dev release plan" } }
-    if action != "plan" && action != "apply" { fail Usage { message: "release needs an action. Call: dev release plan, or dev release apply" } }
+    if action == "publish" { return parse_publish(words)? }
+    if action != "plan" && action != "apply" { fail Usage { message: "release needs an action. Call: dev release plan, dev release apply, or dev release publish" } }
     // The only flag without a value: how `plan` prints, or that `apply` only prints.
     let plain = if action == "plan" { "--json" } else { "--dry-run" }
     let want: Option<dev.version.Want> = .None
@@ -115,6 +115,18 @@ fn parse_release(words: Vec<str>) -> Request fails { Usage } {
     }
     let chosen = want ?? .Next
     if action == "plan" { .ReleasePlan { want: chosen, json: has_plain } } else { .ReleaseApply { want: chosen, dry_run: has_plain } }
+}
+
+/// Reads the words of `dev release publish`. Everything after `--` goes to the `publish` command.
+// @mara implements REQ-RELEASE-ARGUMENTS
+fn parse_publish(words: Vec<str>) -> Request fails { Usage } {
+    let dry_run = false
+    for i in 2..words.len() {
+        if words[i] == "--" { return .ReleasePublish { args: words.slice(i + 1, words.len()), dry_run } }
+        if words[i] != "--dry-run" { fail Usage { message: "release publish does not accept ${to_shell([words[i].clone()])}. It accepts --dry-run, and passes on what stands after --. It releases the version in the manifest" } }
+        dry_run = true
+    }
+    .ReleasePublish { args: [], dry_run }
 }
 
 /// Whether `flag` stands before `--`.

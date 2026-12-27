@@ -1,0 +1,164 @@
+/// Names a repository on GitHub, writes the calls of `gh` that publish a release there, and reads
+/// their answers. It starts no program.
+///
+/// `gh release` finds a draft by its tag, and two drafts can have the same one. It can also take a
+/// failed request for a missing release. So `dev` uses `gh api`, which needs the ID of a draft.
+namespace dev.github
+
+/// A repository on `host`.
+@derive(std.Eq, std.Show)
+pub struct Repo { pub host: str, pub owner: str, pub name: str }
+
+/// Whether both name one repository. GitHub ignores the case of its names.
+pub fn Repo.is_same(a: Repo, b: Repo) -> bool { std.text.ascii_lower_str("${a.host}/${a.owner}/${a.name}") == std.text.ascii_lower_str("${b.host}/${b.owner}/${b.name}") }
+
+/// Why a URL does not lead to GitHub, as the end of a sentence about it.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub problem: str }
+
+/// `gh` printed something that is no answer of GitHub.
+@derive(Copy)
+pub struct Unreadable {}
+
+/// A file of a release on GitHub. After an upload that stopped, its state is not `uploaded`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Asset { pub id: u64, pub name: str, pub state: str }
+
+/// A release that everyone can see. If it is `immutable`, GitHub accepts no more files for it. An
+/// older GitHub Enterprise does not say so.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Public { pub id: u64, pub html_url: str, pub upload_url: str, pub assets: Vec<Asset>, pub immutable: bool = false }
+
+/// Where the files of a release go: `id` names it, and `uploads` is the address for its files.
+@derive(std.Eq, std.Show)
+pub struct Place { pub id: str, pub uploads: str }
+
+@derive(std.Json)
+struct Created { id: u64, upload_url: str }
+
+/// What the release says while files are missing. Only people who can write to the repository see it.
+const UNFINISHED: str = "`dev release publish` has not finished this draft. It never uses a draft again, so you can delete this one if no such command is running."
+
+fn is_name(text: str) -> bool {
+    for c in text.chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !letter && c != '-' && c != '_' && c != '.' { return false }
+    }
+    !text.is_empty() && text != "." && text != ".."
+}
+
+/// `text` without a user before the last `@`.
+fn after_at(text: str) -> str {
+    let parts = text.split("@")
+    parts[parts.len() - 1].clone()
+}
+
+/// The host and the path in `url`, which can have the short form of SSH. `None` for a local path.
+fn parts_of(url: str) -> Option<(str, str)> {
+    if (try url.find("://")) is .Ok(at) {
+        if url.starts_with("file:") { return .None }
+        let rest = url[at + 3..url.len()].clone()
+        let end = rest.find("/") catch { NotFound { .. } => return .None }
+        let host = after_at(rest[0..end].clone()).split(":")
+        return .Some((host[0].clone(), rest[end..rest.len()].clone()))
+    }
+    let colon = url.find(":") catch { NotFound { .. } => return .None }
+    let host = url[0..colon].clone()
+    if host.contains("/") { return .None }
+    .Some((after_at(host), url[colon + 1..url.len()].clone()))
+}
+
+/// The repository to which `url` leads. `enterprise` is the host in `GH_HOST`, if it is set.
+///
+/// `gh` could send a token for one host to any other, so an unknown one is refused without a request.
+/// The message never repeats `url`, because it can hold a password.
+// @mara implements REQ-RELEASE-REPOSITORY
+pub fn repo_of(url: str, enterprise: Option<str>) -> Repo fails { Invalid } {
+    let .Some((named, path)) = parts_of(url) else { fail Invalid { problem: "is not on GitHub, but leads to a directory" } }
+    let host = std.text.ascii_lower_str(named)
+    if host is "ssh.github.com" | "www.github.com" { host = "github.com" }
+    if host != "github.com" && !host.ends_with(".ghe.com") && host != std.text.ascii_lower_str(enterprise ?? "") {
+        fail Invalid { problem: "is on the host $host, which is not GitHub. For a server with GitHub Enterprise, set GH_HOST to its name" }
+    }
+    let words = [word.clone() for word in path.split("/") if !word.is_empty()]
+    if words.len() == 2 {
+        let name = words[1].clone()
+        if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+        if is_name(words[0]) && is_name(name) { return Repo { host, owner: words[0].clone(), name } }
+    }
+    fail Invalid { problem: "names no repository on $host" }
+}
+
+fn call(repo: Repo, words: Vec<str>) -> dev.config.Command {
+    let all: Vec<str> = ["gh", "api", "--hostname", repo.host.clone()]
+    for word in words { all.push(word.clone()) }
+    dev.config.Command { words: all }
+}
+
+fn encoded(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+fn releases(repo: Repo) -> str { "repos/${repo.owner}/${repo.name}/releases" }
+
+/// Prints the name that the repository has now. It fails without a login.
+pub fn name_call(repo: Repo) -> dev.config.Command { call(repo, ["repos/${repo.owner}/${repo.name}", "--jq", ".full_name"]) }
+
+/// Asks for the public release of `tag`. GitHub never names a draft here.
+pub fn find_call(repo: Repo, tag: str) -> dev.config.Command { call(repo, ["--include", "${releases(repo)}/tags/${encoded(tag)}"]) }
+
+/// Passes only if the login may read the releases. GitHub also answers 404 if a right is missing.
+pub fn list_call(repo: Repo) -> dev.config.Command { call(repo, ["${releases(repo)}?per_page=1", "--jq", "length"]) }
+
+/// Creates a draft for `tag`. If the tag were gone, GitHub would create it on `commit`.
+pub fn draft_call(repo: Repo, tag: str, commit: str, prerelease: bool) -> dev.config.Command {
+    call(repo, [
+        "--method", "POST", releases(repo), "-f", "tag_name=$tag", "-f", "target_commitish=$commit", "-f", "name=$tag",
+        "-F", "draft=true", "-F", "prerelease=$prerelease", "-f", "body=$UNFINISHED", "--jq", "{id, upload_url}",
+    ])
+}
+
+/// Uploads the file at `path` as `name`. The path is absolute, so it is no option.
+pub fn upload_call(repo: Repo, place: Place, path: str, name: str) -> dev.config.Command {
+    call(repo, ["--method", "POST", "-H", "Content-Type: application/octet-stream", "--input", path.clone(), "--jq", ".state", "${place.uploads}?name=${encoded(name)}"])
+}
+
+/// Deletes what an upload that stopped left in a public release.
+pub fn remove_call(repo: Repo, asset: Asset) -> dev.config.Command { call(repo, ["--method", "DELETE", "${releases(repo)}/assets/${asset.id}"]) }
+
+/// Shows the draft to everyone. GitHub refuses this if `tag` has a public release already.
+pub fn show_call(repo: Repo, place: Place, tag: str, notes: str, latest: bool) -> dev.config.Command {
+    call(repo, [
+        "--method", "PATCH", "${releases(repo)}/${place.id}", "-f", "tag_name=$tag", "-F", "draft=false",
+        "-f", "make_latest=$latest", "-f", "body=$notes", "--jq", ".html_url",
+    ])
+}
+
+/// The address in `template`, such as `https://uploads.github.com/x{?name,label}`.
+fn address(template: str) -> str { template.split("{")[0].clone() }
+
+/// Reads the answer to `draft_call`.
+pub fn read_draft(out: Vec<u8>) -> Place fails { Unreadable } {
+    let made: Created = std.json.decode(std.text.from_utf8_lossy(out)) catch { std.json.Bad { .. } => fail Unreadable {} }
+    Place { id: "${made.id}", uploads: address(made.upload_url) }
+}
+
+pub fn Public.place(p: Public) -> Place { Place { id: "${p.id}", uploads: address(p.upload_url) } }
+
+/// Reads the answer to `find_call`: `None` only if GitHub itself answered 404. That means that there is
+/// no such release if `list_call` passes.
+// @mara implements REQ-RELEASE-RESUME
+pub fn read_found(out: Vec<u8>, passed: bool) -> Option<Public> fails { Unreadable } {
+    let text = std.text.from_utf8_lossy(out)
+    // The first line is like `HTTP/2.0 404 Not Found`, and an empty one ends the headers.
+    let first = text.lines()
+    let words = if first.is_empty() { [] } else { first[0].split(" ") }
+    if words.len() < 2 || !words[0].starts_with("HTTP/") { fail Unreadable {} }
+    if !passed && words[1] == "404" { return .None }
+    if !passed || words[1] != "200" { fail Unreadable {} }
+    let start = text.find("\n\r\n") catch { NotFound { .. } => fail Unreadable {} }
+    let found: Public = std.json.decode(text[start + 3..text.len()]) catch { std.json.Bad { .. } => fail Unreadable {} }
+    .Some(found)
+}
