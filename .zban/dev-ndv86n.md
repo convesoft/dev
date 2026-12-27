@@ -1,10 +1,8 @@
 ---
 title: "Add dev cargo: version, publish and init"
-status: draft
+status: in-progress
 type: feature
 parent: dev-bx7y99
-blocked_by:
-  - dev-j866ph
 created_at: 2026-12-27T19:53:29Z
 ---
 

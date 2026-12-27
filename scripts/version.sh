@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the version of `dev` and `dev-npm`, or writes VERSION into the source instead.
+# Prints the version of `dev`, `dev-npm` and `dev-cargo`, or writes VERSION into the source instead.
 # Usage: scripts/version.sh [VERSION]
 set -euo pipefail
 CDPATH='' cd -- "$(dirname -- "$0")/.."

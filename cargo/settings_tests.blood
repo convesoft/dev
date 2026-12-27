@@ -1,0 +1,43 @@
+namespace cargo
+
+fn settings_result(text: str) -> Result<Settings, dev.config.Invalid> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/repo/dev.toml", text)?
+    try settings_of("/repo/a")
+}
+
+// @mara verifies REQ-CARGO-SETTINGS
+test "dev.toml names the Cargo publishing workflow and environment" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.make_dir_all("/repo/a")?
+        assert settings_of("/repo/a")? == Settings { folder: "/repo/a", workflow: .None, environment: .None }
+        assert settings_result("format = 1")? == .Ok(Settings { folder: "/repo", workflow: .None, environment: .None })
+        assert settings_result("format = 1\n[extension.other]\nworkflow = 3")? == .Ok(Settings { folder: "/repo", workflow: .None, environment: .None })
+        assert settings_result("format = 1\n[extension.cargo]")? == .Ok(Settings { folder: "/repo", workflow: .None, environment: .None })
+        assert settings_result("format = 1\n[extension.cargo]\nworkflow = \"release.yml\"\nenvironment = \"release\"")? == .Ok(Settings { folder: "/repo", workflow: .Some("release.yml"), environment: .Some("release") })
+        assert settings_result("format = 1\n[extension.cargo]\nworkflow = \"publish.yaml\"")? == .Ok(Settings { folder: "/repo", workflow: .Some("publish.yaml"), environment: .None })
+        // A later dev can know more keys outside [extension.cargo].
+        assert settings_result("format = 1\n[later]\na = 1\n[extension.cargo]\nworkflow = \"release.yml\"")? == .Ok(Settings { folder: "/repo", workflow: .Some("release.yml"), environment: .None })
+    }
+}
+
+// @mara verifies REQ-CARGO-SETTINGS
+test "invalid Cargo settings fail with the place and problem" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let at = "/repo/dev.toml: extension.cargo"
+        for workflow in ["\"release\"", "\".github/workflows/release.yml\"", "\"a\\\\b.yml\"", "\"a\\nb.yml\"", "\"-y.yml\"", "\" a.yml\"", "3"] {
+            let err = settings_result("format = 1\n[extension.cargo]\nworkflow = $workflow")?
+            assert err is .Err(problem) && problem.message.starts_with("$at.workflow must be the name of a file in .github/workflows")
+        }
+        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "\"release \"", "\"\\u00a0\"", "\"\\ufeffrelease\"", "true"] {
+            let err = settings_result("format = 1\n[extension.cargo]\nenvironment = $environment")?
+            assert err is .Err(problem) && problem.message.starts_with("$at.environment must be the name of an environment")
+        }
+        assert settings_result("format = 1\n[extension.cargo]\nregistry = \"custom\"")? == .Err(dev.config.Invalid { message: "$at has the unknown key \"registry\". This version of dev-cargo knows: workflow, environment." })
+        let bad_table = settings_result("format = 1\nextension.cargo = \"x\"")?
+        assert bad_table is .Err(problem) && problem.message.contains("extension.cargo must be a table")
+        let bad_fmt = settings_result("format = 2")?
+        assert bad_fmt is .Err(problem) && problem.message.contains("reads only format 1")
+    }
+}

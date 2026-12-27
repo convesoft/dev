@@ -1,0 +1,673 @@
+/// Reads and writes versions in `Cargo.toml` and `Cargo.lock` without changing formatting or hitting the network.
+namespace cargo
+
+/// A byte-range replacement in a UTF-8 TOML file.
+struct SpanEdit { start: u64, end: u64, replacement: str }
+
+/// A pending atomic write to a file on disk (target resolved through symlinks, preserving permissions).
+struct PendingWrite { target: str, original: str, content: str, mode: u32 }
+
+/// A staged temporary file ready to be renamed onto `target`.
+struct StagedWrite { tmp: str, target: str, original: str, mode: u32 }
+
+/// Whether `text` is a valid semantic version without build metadata.
+pub fn is_valid_version(text: str) -> bool {
+    let found = dev.version.read(text) catch { dev.version.TooHigh {} => return false }
+    if found is .Some(version) { !version.has_build() } else { false }
+}
+
+/// Whether `value` is a table with `workspace = true`.
+fn is_workspace_inherited(value: toml.Value) -> bool {
+    toml_field(value, "workspace") is .Some(.Bool { v: true })
+}
+
+/// Reads the version of the package or workspace in `cwd`.
+// @mara implements REQ-CARGO-VERSION
+pub fn read_version(cwd: str) -> str needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let ws = discover(cwd)?
+    Machine.check_stopped()?
+    let root_text = read_regular_file(ws.cwd_manifest)?
+    let root_toml = parse_toml(ws.cwd_manifest, root_text)?
+    if !ws.is_workspace {
+        if ws.crates.is_empty() { fail failure("${ws.cwd_manifest} declares no package.") }
+        let version = ws.crates[0].version.clone()
+        if !is_valid_version(version) { fail failure("${ws.cwd_manifest} has an invalid version: $version") }
+        return version
+    }
+    let ws_pkg_ver: Option<str> = match toml_field(root_toml, "workspace") {
+        .Some(ws_table) => match toml_field(ws_table, "package") {
+            .Some(pkg_table) => match toml_field(pkg_table, "version") {
+                .Some(.Str { v }) => .Some(v),
+                _ => .None,
+            }
+            .None => .None,
+        }
+        .None => .None,
+    }
+    let root_pkg_ver: Option<str> = match toml_field(root_toml, "package") {
+        .Some(pkg_table) => match toml_field(pkg_table, "version") {
+            .Some(.Str { v }) => .Some(v),
+            _ => .None,
+        }
+        .None => .None,
+    }
+    if ws_pkg_ver is .Some(wv) {
+        if root_pkg_ver is .Some(rv) && rv != wv {
+            fail failure("${ws.cwd_manifest} has conflicting versions: workspace.package.version is $wv, package.version is $rv.")
+        }
+        if !is_valid_version(wv) { fail failure("${ws.cwd_manifest} has an invalid workspace.package.version: $wv") }
+        for c in ws.crates {
+            if c.version != wv {
+                fail failure("Workspace crates have different versions (workspace.package.version is $wv, ${c.name} is ${c.version}). Align them first.")
+            }
+        }
+        return wv
+    }
+    if ws.crates.is_empty() { fail failure("${ws.cwd_manifest} has no workspace.package.version and no member crates.") }
+    let first = ws.crates[0].version.clone()
+    for c in ws.crates {
+        if c.version != first {
+            fail failure("Workspace crates have different versions (${ws.crates[0].name} is $first, ${c.name} is ${c.version}). Set [workspace.package].version or align them first.")
+        }
+    }
+    if !is_valid_version(first) { fail failure("Workspace has an invalid version: $first") }
+    first
+}
+
+/// Replaces the version inside a Cargo dependency version requirement while keeping its comparator prefix
+/// (`=`, `^`, `~`, `>=`, and any spaces between the prefix and digits). Returns `None` for compound ranges
+/// or wildcards (`*`, `,`, `<`) so the caller can check compatibility.
+pub fn rewrite_dep_req(old_req: str, new_version: str) -> Option<str> {
+    let trimmed = old_req.trim()
+    if trimmed.is_empty() || trimmed.contains(",") || trimmed.contains("*") || trimmed.contains("<") { return .None }
+    let i: u64 = 0
+    while i < old_req.len() && (old_req.byte(i) == ' ' || old_req.byte(i) == '\t') { i += 1 }
+    if i < old_req.len() {
+        let b = old_req.byte(i)
+        if b == '=' || b == '^' || b == '~' {
+            i += 1
+        } else if b == '>' {
+            i += 1
+            if i < old_req.len() && old_req.byte(i) == '=' { i += 1 } else { return .None }
+        }
+    }
+    while i < old_req.len() && (old_req.byte(i) == ' ' || old_req.byte(i) == '\t') { i += 1 }
+    let rest = old_req[i..old_req.len()].trim()
+    if rest.is_empty() { return .None }
+    let first = rest.byte(0)
+    if first < '0' || first > '9' { return .None }
+    let prefix = old_req[0..i].clone()
+    .Some("$prefix$new_version")
+}
+
+/// Computes the replacement requirement for a workspace dependency, or fails if a compound/wildcard
+/// requirement would stop matching `new_version`.
+fn resolved_dep_req(req: ManifestEdit, dep_key: str, old_req: str) -> Option<str> fails { Failure } {
+    if rewrite_dep_req(old_req, req.new_version) is .Some(updated) {
+        return .Some(updated)
+    }
+    let parsed_ver = semver.Version.parse(req.new_version) catch {
+        semver.Error { .. } => fail failure("Not a version: ${req.new_version}")
+    }
+    let parsed_req = semver.VersionReq.parse(old_req) catch {
+        semver.Error { .. } => fail failure("${req.path}: dependency $dep_key has version requirement \"$old_req\", which cannot be updated for ${req.new_version}.")
+    }
+    if parsed_req.matches(parsed_ver) { return .None }
+    fail failure("${req.path}: dependency $dep_key has version requirement \"$old_req\", which does not match ${req.new_version}. Update it manually.")
+}
+
+/// Formats `value` preserving single-quoted TOML literal strings when the original token at `span` used them.
+fn format_preserving_quotes(source: str, span: toml.Span, value: str) -> str {
+    let raw = source[span.start..span.end]
+    if raw.len() >= 2 && raw.starts_with("'") && raw.ends_with("'") && !raw.starts_with("'''") {
+        let can_literal = !value.contains("'")
+        for c in value.chars() { if c < ' ' || c == 0x7f { can_literal = false } }
+        if can_literal { return "'$value'" }
+    }
+    toml.format_toml_string(value)
+}
+
+/// Appends a replacement edit only when the existing string value differs from `new_value`.
+fn push_string_edit(mut edits: Vec<SpanEdit>, source: str, span: toml.Span, old_value: str, new_value: str) {
+    if old_value == new_value { return }
+    edits.push(SpanEdit { start: span.start, end: span.end, replacement: format_preserving_quotes(source, span, new_value) })
+}
+
+/// Applies non-overlapping `edits` to `text` by splicing from the end toward the start.
+fn apply_edits(text: str, edits: Vec<SpanEdit>) -> str fails { Failure } {
+    if edits.is_empty() { return text.clone() }
+    let sorted = edits.clone()
+    sorted.sort_by { a, b =>
+        if a.start > b.start { Ordering.Less } else if a.start < b.start { Ordering.Greater } else { Ordering.Equal }
+    }
+    let out = text.clone()
+    let prev_start = text.len()
+    for edit in sorted {
+        if edit.end > prev_start || edit.start > edit.end { fail failure("Internal error: overlapping TOML edits.") }
+        let before = out[0..edit.start].clone()
+        let after = out[edit.end..out.len()].clone()
+        out = "$before${edit.replacement}$after"
+        prev_start = edit.start
+    }
+    out
+}
+
+/// The full logical key path of `entry` inside `section`.
+fn entry_path(section: toml.CstSection, entry: toml.CstEntry) -> Vec<str> {
+    let keys: Vec<str> = []
+    for part in section.addr { keys.push(part.key.clone()) }
+    for seg in entry.keys { keys.push(seg.name.clone()) }
+    keys
+}
+
+/// Whether `keys` is a Cargo dependency table prefix (`dependencies`, `dev-dependencies`, `build-dependencies`,
+/// `workspace.dependencies`, or `target.<cfg>.(dependencies|dev-dependencies|build-dependencies)`).
+/// Returns the index right after the dependency table name, or `None`.
+fn dep_table_end(keys: Vec<str>) -> Option<u64> {
+    if keys.is_empty() { return .None }
+    if keys[0] is "dependencies" | "dev-dependencies" | "build-dependencies" | "dev_dependencies" | "build_dependencies" { return .Some(1) }
+    if keys.len() >= 2 && ((keys[0] == "workspace" && keys[1] == "dependencies") || keys[0] == "patch") { return .Some(2) }
+    if keys.len() >= 3 && keys[0] == "target" && (keys[2] is "dependencies" | "dev-dependencies" | "build-dependencies" | "dev_dependencies" | "build_dependencies") { return .Some(3) }
+    .None
+}
+
+/// Looks up a nested TOML value by key path.
+fn toml_at(root: toml.Value, path: Vec<str>) -> Option<toml.Value> {
+    let cur = root.clone()
+    for key in path {
+        let .Some(next) = toml_field(cur, key) else { return .None }
+        cur = next
+    }
+    .Some(cur)
+}
+
+/// Collects `registry -> (crate_name -> old_version)` from `[patch.<registry>]` in a workspace root manifest
+/// whose `path` resolves to one of the target crates in `member_dirs`.
+fn collect_patched_crates(root_toml: toml.Value, root_dir: str, member_dirs: Map<str, str>, updated_crates: Map<str, str>) -> Map<str, Map<str, str>> needs { std.sys.Fs } {
+    let patched: Map<str, Map<str, str>> = Map.new()
+    let .Some(.Table { entries: registries }) = toml_field(root_toml, "patch") else { return patched }
+    for reg_entry in registries {
+        let .Table { entries: deps } = reg_entry.value else { continue }
+        let names: Map<str, str> = Map.new()
+        for dep_entry in deps {
+            let .Some(.Str { v: rel_path }) = toml_field(dep_entry.value, "path") else { continue }
+            let dep_name = match toml_field(dep_entry.value, "package") {
+                .Some(.Str { v }) => v,
+                _ => dep_entry.key.clone(),
+            }
+            if matches_member_dir(root_dir, rel_path, dep_name, member_dirs) {
+                if updated_crates.lookup(dep_name) is .Some(old_ver) {
+                    names.insert(dep_name, old_ver)
+                }
+            }
+        }
+        if names.len() > 0 { patched.insert(reg_entry.key.clone(), names) }
+    }
+    patched
+}
+
+/// Checks whether `rel_path` relative to `manifest_dir` (checking both Cargo's logical path,
+/// logically folded `..` before symlink resolution, and canonical path) points to target crate
+/// `dep_name` in `member_dirs`.
+fn matches_member_dir(manifest_dir: str, rel_path: str, dep_name: str, member_dirs: Map<str, str>) -> bool needs { std.sys.Fs } {
+    for base in [manifest_dir.clone(), canonical_path(manifest_dir)] {
+        let joined = std.path.join(base, rel_path)
+        let norm = std.path.normalize(joined)
+        for candidate in [canonical_path(norm), canonical_path(joined), norm] {
+            match member_dirs.lookup(candidate) {
+                .Some(crate_name) if crate_name == dep_name => return true,
+                _ => (),
+            }
+        }
+    }
+    false
+}
+
+/// Whether `dep_name` with requirement `old_req` is actually overridden by a local workspace patch
+/// for `registry` (Cargo only applies `[patch]` when the patched crate's version matches `old_req`).
+fn matches_patched_dep(patched_crates: Map<str, Map<str, str>>, registry: str, dep_name: str, old_req: str) -> bool {
+    let .Some(names) = patched_crates.lookup(registry) else { return false }
+    let .Some(old_ver_str) = names.lookup(dep_name) else { return false }
+    let .Ok(old_ver) = (try semver.Version.parse(old_ver_str)) else { return false }
+    let .Ok(req) = (try semver.VersionReq.parse(old_req)) else { return false }
+    req.matches(old_ver)
+}
+
+/// Checks whether the dependency `dep_val` (under key `dep_key` in manifest at `manifest_dir`)
+/// refers to one of the target crates in `member_dirs` (either by `path` or via a matching
+/// `[patch.<registry>]` entry), and returns the current `version` string if `Cargo.toml` names one.
+fn workspace_dep_version(dep_val: toml.Value, dep_key: str, manifest_dir: str, member_dirs: Map<str, str>, patched_crates: Map<str, Map<str, str>>) -> Option<str> needs { std.sys.Fs } {
+    if dep_val is .Str { v: old_ver } {
+        return if matches_patched_dep(patched_crates, "crates-io", dep_key, old_ver) { .Some(old_ver.clone()) } else { .None }
+    }
+    if is_workspace_inherited(dep_val) { return .None }
+    let .Some(.Str { v: old_ver }) = toml_field(dep_val, "version") else { return .None }
+    let dep_name = match toml_field(dep_val, "package") {
+        .Some(.Str { v }) => v,
+        _ => dep_key.clone(),
+    }
+    if toml_field(dep_val, "path") is .Some(.Str { v: rel_path }) {
+        return if matches_member_dir(manifest_dir, rel_path, dep_name, member_dirs) { .Some(old_ver) } else { .None }
+    }
+    if toml_field(dep_val, "git").is_some() { return .None }
+    let registry = match toml_field(dep_val, "registry") {
+        .Some(.Str { v }) => v,
+        _ => "crates-io",
+    }
+    if matches_patched_dep(patched_crates, registry, dep_name, old_ver) { .Some(old_ver) } else { .None }
+}
+
+/// Walks a CST value (including nested inline tables like `package = { version = "0.1.0" }` or
+/// `workspace = { package = { version = "0.1.0" }, dependencies = { a = { path = "...", version = "0.1.0" } } }`)
+/// and collects all version span edits.
+fn collect_value_edits(req: ManifestEdit, parsed: toml.Value, keys: Vec<str>, val: toml.CstValue, mut edits: Vec<SpanEdit>) needs { std.sys.Fs } fails { Failure } {
+    // 1. Direct scalar for package.version or workspace.package.version
+    if req.update_package && keys.len() == 2 && keys[0] == "package" && keys[1] == "version" {
+        if val is .Scalar { span } {
+            let old = match toml_at(parsed, keys) { .Some(.Str { v }) => v, _ => "" }
+            push_string_edit(mut edits, req.text, span, old, req.new_version)
+        }
+        return
+    }
+    if req.update_workspace_package && keys.len() == 3 && keys[0] == "workspace" && keys[1] == "package" && keys[2] == "version" {
+        if val is .Scalar { span } {
+            let old = match toml_at(parsed, keys) { .Some(.Str { v }) => v, _ => "" }
+            push_string_edit(mut edits, req.text, span, old, req.new_version)
+        }
+        return
+    }
+    // 2. Direct scalar for a dependency's `version` field or a bare version string patched locally
+    if dep_table_end(keys) is .Some(dep_start) {
+        if keys.len() == dep_start + 1 && val is .Scalar { span } {
+            let dep_key = keys[dep_start].clone()
+            let .Some(dep_val) = toml_at(parsed, keys) else { return }
+            let .Some(old_ver) = workspace_dep_version(dep_val, dep_key, req.manifest_dir, req.member_dirs, req.patched_crates) else { return }
+            if resolved_dep_req(req, dep_key, old_ver)? is .Some(updated) {
+                push_string_edit(mut edits, req.text, span, old_ver, updated)
+            }
+            return
+        }
+        if keys.len() == dep_start + 2 && keys[dep_start + 1] == "version" {
+            if val is .Scalar { span } {
+                let dep_key = keys[dep_start].clone()
+                let dep_path = keys.slice(0, dep_start + 1)
+                let .Some(dep_val) = toml_at(parsed, dep_path) else { return }
+                let .Some(old_ver) = workspace_dep_version(dep_val, dep_key, req.manifest_dir, req.member_dirs, req.patched_crates) else { return }
+                if resolved_dep_req(req, dep_key, old_ver)? is .Some(updated) {
+                    push_string_edit(mut edits, req.text, span, old_ver, updated)
+                }
+            }
+            return
+        }
+    }
+    // 3. Recurse into inline tables (covers inline package, workspace, dependencies, and target tables)
+    if val is .InlineTable { table } {
+        for inline_entry in table.entries {
+            let child_keys = keys.clone()
+            for seg in inline_entry.keys { child_keys.push(seg.name.clone()) }
+            collect_value_edits(req, parsed, child_keys, inline_entry.value, mut edits)?
+        }
+    }
+}
+
+/// Inputs for editing one `Cargo.toml` file.
+pub struct ManifestEdit { pub path: str, pub text: str, pub new_version: str, pub manifest_dir: str, pub member_dirs: Map<str, str>, pub patched_crates: Map<str, Map<str, str>>, pub update_workspace_package: bool, pub update_package: bool }
+
+/// Computes the updated text of one `Cargo.toml` file, preserving all comments, whitespace and unrelated entries.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements ADR-CARGO-TOML-EDIT
+pub fn edit_cargo_toml(req: ManifestEdit) -> str needs { std.sys.Fs } fails { Failure } {
+    let parsed = parse_toml(req.path, req.text)?
+    let cst = toml.parse_cst_bytes_with(std.bytes.of_str(req.text), toml.Spec.V1_1) catch { toml.Error { .. } => fail failure("Cannot parse ${req.path} as TOML.") }
+    let edits: Vec<SpanEdit> = []
+    for section in cst.sections {
+        for item in section.items {
+            let .Entry { entry } = item else { continue }
+            let keys = entry_path(section, entry)
+            collect_value_edits(req, parsed, keys, entry.value, mut edits)?
+        }
+    }
+    let updated_text = apply_edits(req.text, edits)?
+    let reparsed = parse_toml(req.path, updated_text)?
+    // Structural self-check: if we expected to update a version field, confirm it now equals `new_version`.
+    if req.update_package {
+        let got = toml_at(reparsed, ["package", "version"])
+        if !(got is .Some(.Str { v }) && v == req.new_version) {
+            fail failure("Failed to update package.version in ${req.path}.")
+        }
+    }
+    if req.update_workspace_package {
+        let got = toml_at(reparsed, ["workspace", "package", "version"])
+        if !(got is .Some(.Str { v }) && v == req.new_version) {
+            fail failure("Failed to update workspace.package.version in ${req.path}.")
+        }
+    }
+    updated_text
+}
+
+/// Computes the updated text of `Cargo.lock` for the crates in `updated_crates` (`name -> old_version`),
+/// preserving comments, formatting and all external or unrelated local path entries.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements ADR-CARGO-TOML-EDIT
+pub fn edit_cargo_lock(path: str, text: str, updated_crates: Map<str, str>, new_version: str) -> str fails { Failure } {
+    let parsed = parse_toml(path, text)?
+    let cst = toml.parse_cst_bytes_with(std.bytes.of_str(text), toml.Spec.V1_1) catch { toml.Error { .. } => fail failure("Cannot parse $path as TOML.") }
+    let packages: Vec<toml.Value> = match toml_field(parsed, "package") {
+        .Some(.Array { items }) => items,
+        _ => [],
+    }
+    // Check that bumping will not collide with an unrelated sourceless package already at (name, new_version).
+    for pkg in packages {
+        if toml_field(pkg, "source").is_some() { continue }
+        let pkg_name = match toml_field(pkg, "name") { .Some(.Str { v }) => v, _ => "" }
+        let pkg_ver = match toml_field(pkg, "version") { .Some(.Str { v }) => v, _ => "" }
+        if updated_crates.lookup(pkg_name) is .Some(old_ver) && old_ver != new_version && pkg_ver == new_version {
+            fail failure("$path already has another local package $pkg_name $new_version; bumping $pkg_name from $old_ver would duplicate it.")
+        }
+    }
+    let edits: Vec<SpanEdit> = []
+    let matched_crates: Set<str> = Set.new()
+    for section in cst.sections {
+        if !(section.kind is .ArrayTable) || section.addr.len() != 1 || section.addr[0].key != "package" { continue }
+        let .Some(pkg_index) = section.addr[0].aot_index else { continue }
+        if pkg_index >= packages.len() { continue }
+        let pkg = packages[pkg_index].clone()
+        let has_source = toml_field(pkg, "source").is_some()
+        let pkg_name = match toml_field(pkg, "name") {
+            .Some(.Str { v }) => v,
+            _ => "",
+        }
+        let pkg_ver = match toml_field(pkg, "version") {
+            .Some(.Str { v }) => v,
+            _ => "",
+        }
+        // Match BOTH name AND previous version on sourceless packages so excluded local path deps stay untouched.
+        let is_updated_member = !has_source && match updated_crates.lookup(pkg_name) {
+            .Some(old_ver) => old_ver == pkg_ver,
+            .None => false,
+        }
+        if is_updated_member { let _ = matched_crates.insert(pkg_name.clone()) }
+        for item in section.items {
+            let .Entry { entry } = item else { continue }
+            if entry.keys.len() != 1 { continue }
+            let key = entry.keys[0].name.clone()
+            if is_updated_member && key == "version" {
+                if entry.value is .Scalar { span } {
+                    push_string_edit(mut edits, text, span, pkg_ver, new_version)
+                }
+            } else if key == "dependencies" {
+                if entry.value is .Array { arr } {
+                    let .Some(.Array { items: dep_vals }) = toml_field(pkg, "dependencies") else { continue }
+                    for i in 0..arr.items.len() {
+                        if i >= dep_vals.len() { continue }
+                        let .Str { v: dep_str } = dep_vals[i].clone() else { continue }
+                        // Cargo writes `"name version"` (without a `(source)` suffix) only for disambiguated local workspace deps.
+                        if dep_str.contains("(") { continue }
+                        let parts = dep_str.split(" ")
+                        if parts.len() != 2 { continue }
+                        if updated_crates.lookup(parts[0]) is .Some(old_ver) && old_ver == parts[1] {
+                            if arr.items[i].value is .Scalar { span } {
+                                push_string_edit(mut edits, text, span, dep_str, "${parts[0]} $new_version")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fail cleanly if Cargo.lock is stale and lacks a matching local entry for any crate being versioned.
+    for name in updated_crates.keys_view() {
+        if !matched_crates.contains(name) {
+            let old_ver = updated_crates.lookup(name) ?? ""
+            fail failure("$path is out of date: no local package $name $old_ver found. Run `cargo update --workspace` first.")
+        }
+    }
+    let updated_text = apply_edits(text, edits)?
+    let _ = parse_toml(path, updated_text)?
+    updated_text
+}
+
+/// Returns the POSIX permission bits (`0o777`) of `path`, or `0o644` on virtual filesystems.
+fn file_mode(path: str) -> u32 needs { std.sys.Fs } fails { Failure } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot inspect $path: $kind.")
+    }
+    let bits = (stat.mode & 0o777u16).to_u32()
+    if bits == 0 { 0o644 } else { bits }
+}
+
+/// Writes `content` to a new exclusive file `tmp` with exact permission bits `mode`.
+fn create_staged_file(tmp: str, content: str, mode: u32) needs { std.sys.Fs, dev.process.Libc } fails { Failure } {
+    let usual = dev.process.Libc.umask(0)
+    defer { let _ = dev.process.Libc.umask(usual) }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, mode) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot write $tmp: $kind.")
+    }
+    let bytes = std.bytes.of_str(content)
+    std.sys.Fs.write_all(fd, bytes) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.remove(tmp) ?? ()
+            fail failure("Cannot write $tmp: $kind.")
+        }
+    }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove(tmp) ?? ()
+            fail failure("Cannot close $tmp: $kind.")
+        }
+    }
+}
+
+/// Cleans up all staged temporary files.
+fn cleanup_staged(staged: Vec<StagedWrite>) needs { std.sys.Fs } {
+    for item in staged { std.sys.Fs.remove(item.tmp) ?? () }
+}
+
+/// Stages all writes first (preserving symlink targets and permissions), checks for pending signals
+/// before modifying any target file, then renames all staged files with rollback on error.
+fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc, Machine } fails { Failure, Stopped } {
+    Machine.check_stopped()?
+    if writes.is_empty() { return }
+    let pid = dev.process.Libc.getpid()
+    let staged: Vec<StagedWrite> = []
+    // Phase 1: stage every temporary file before touching any real target.
+    for i in 0..writes.len() {
+        Machine.check_stopped() catch {
+            Stopped { ended } => {
+                cleanup_staged(staged)
+                fail Stopped { ended }
+            }
+        }
+        let w = writes[i].clone()
+        let dir = std.path.parent(w.target) ?? "."
+        let tmp = std.path.join(dir, ".dev-cargo.tmp.$pid.$i")
+        create_staged_file(tmp, w.content, w.mode) catch {
+            Failure { message } => {
+                cleanup_staged(staged)
+                fail failure(message)
+            }
+        }
+        staged.push(StagedWrite { tmp, target: w.target, original: w.original, mode: w.mode })
+    }
+    // Check for cancellation one final time before renaming any target file.
+    Machine.check_stopped() catch {
+        Stopped { ended } => {
+            cleanup_staged(staged)
+            fail Stopped { ended }
+        }
+    }
+    // Phase 2: atomically rename each staged file into place; roll back earlier targets on failure.
+    let applied: Vec<StagedWrite> = []
+    for i in 0..staged.len() {
+        let item = staged[i].clone()
+        std.sys.Fs.rename(item.tmp, item.target) catch {
+            std.sys.IoError { kind, .. } => {
+                for j in i..staged.len() { std.sys.Fs.remove(staged[j].tmp) ?? () }
+                for k in 0..applied.len() {
+                    let prev = applied[k].clone()
+                    let back_dir = std.path.parent(prev.target) ?? "."
+                    let back_tmp = std.path.join(back_dir, ".dev-cargo.rollback.$pid.$k")
+                    let ok = try {
+                        create_staged_file(back_tmp, prev.original, prev.mode)?
+                        std.sys.Fs.rename(back_tmp, prev.target) catch {
+                            std.sys.IoError { .. } => {
+                                std.sys.Fs.remove(back_tmp) ?? ()
+                                fail failure("")
+                            }
+                        }
+                        true
+                    } catch { Failure { .. } => false }
+                    let _ = ok
+                }
+                fail failure("Cannot replace ${item.target}: $kind.")
+            }
+        }
+        applied.push(item)
+    }
+    Machine.check_stopped()?
+}
+
+/// Validates that a workspace member manifest explicitly declares a string `package.version` or
+/// `version.workspace = true` (when `workspace_has_version`), and returns whether its own
+/// `package.version` must be updated.
+fn check_member_version_field(member_path: str, member_toml: toml.Value, workspace_has_version: bool) -> bool fails { Failure } {
+    let .Some(pkg_table) = toml_field(member_toml, "package") else {
+        fail failure("$member_path has no [package] table.")
+    }
+    match toml_field(pkg_table, "version") {
+        .Some(.Str { .. }) => true,
+        .Some(ver_val) => {
+            if is_workspace_inherited(ver_val) {
+                if !workspace_has_version { fail failure("$member_path inherits package.version from the workspace, but workspace.package.version is missing.") }
+                false
+            } else {
+                fail failure("$member_path: package.version must be a string or { workspace = true }.")
+            }
+        }
+        .None => fail failure("$member_path has no package.version. Add version or version.workspace = true."),
+    }
+}
+
+/// Writes `new_version` to `Cargo.toml`, internal workspace dependencies, and `Cargo.lock` (if present).
+// @mara implements REQ-CARGO-VERSION
+// @mara implements ADR-CARGO-TOML-EDIT
+pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process.Libc, Machine } fails { Failure, Stopped } {
+    let ws = discover(cwd)?
+    Machine.check_stopped()?
+    let root_text = read_regular_file(ws.cwd_manifest)?
+    let root_toml = parse_toml(ws.cwd_manifest, root_text)?
+    if !ws.is_workspace {
+        if ws.crates.is_empty() { fail failure("${ws.cwd_manifest} declares no package.") }
+        match toml_field(root_toml, "package") {
+            .Some(pkg_table) => match toml_field(pkg_table, "version") {
+                .Some(ver_val) => {
+                    if is_workspace_inherited(ver_val) {
+                        fail failure("${ws.cwd_manifest} inherits its version from the workspace at ${ws.root}. Run dev-cargo version there.")
+                    }
+                    if !(ver_val is .Str { .. }) { fail failure("${ws.cwd_manifest}: package.version must be a string.") }
+                }
+                .None => fail failure("${ws.cwd_manifest} has no package.version."),
+            }
+            .None => fail failure("${ws.cwd_manifest} has no [package] table."),
+        }
+    }
+    // Map canonical target crate directory -> crate name for path-based workspace dependency detection.
+    let member_dirs: Map<str, str> = Map.new()
+    let updated_crates: Map<str, str> = Map.new()
+    let target_manifests: Set<str> = Set.new()
+    for c in ws.crates {
+        member_dirs.insert(canonical_path(c.dir), c.name.clone())
+        updated_crates.insert(c.name.clone(), c.version.clone())
+        let _ = target_manifests.insert(canonical_path(c.manifest_path))
+    }
+    let writes: Vec<PendingWrite> = []
+    let seen: Set<str> = Set.new()
+
+    // Collect `[patch.<registry>]` local workspace overrides from the enclosing workspace root manifest.
+    let ws_root_manifest = std.path.join(ws.root, "Cargo.toml")
+    let ws_root_target = canonical_path(ws_root_manifest)
+    let cwd_target = canonical_path(ws.cwd_manifest)
+    let patched_crates: Map<str, Map<str, str>> = if ws_root_target == cwd_target {
+        collect_patched_crates(root_toml, std.path.parent(ws.cwd_manifest) ?? cwd, member_dirs, updated_crates)
+    } else if std.sys.Fs.exists(ws_root_manifest) ?? false {
+        let ws_root_parsed = parse_toml(ws_root_manifest, read_regular_file(ws_root_manifest)?)?
+        collect_patched_crates(ws_root_parsed, ws.root, member_dirs, updated_crates)
+    } else {
+        Map.new()
+    }
+
+    // 1. Current directory's Cargo.toml (virtual workspace, workspace+package, or single package)
+    let has_ws_pkg_ver = ws.is_workspace && match toml_field(root_toml, "workspace") {
+        .Some(ws_table) => match toml_field(ws_table, "package") {
+            .Some(pkg_table) => toml_field(pkg_table, "version") is .Some(.Str { .. }),
+            .None => false,
+        }
+        .None => false,
+    }
+    let has_root_pkg_ver = match toml_field(root_toml, "package") {
+        .Some(pkg_table) => {
+            if toml_field(pkg_table, "version") is .Some(.Str { .. }) {
+                true
+            } else if ws.is_workspace {
+                check_member_version_field(ws.cwd_manifest, root_toml, has_ws_pkg_ver)?
+            } else {
+                false
+            }
+        }
+        .None => false,
+    }
+    let root_dir = std.path.parent(ws.cwd_manifest) ?? cwd
+    let updated_root = edit_cargo_toml(ManifestEdit { path: ws.cwd_manifest.clone(), text: root_text.clone(), new_version: new_version.clone(), manifest_dir: root_dir, member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: has_ws_pkg_ver, update_package: has_root_pkg_ver })?
+    let _ = seen.insert(cwd_target.clone())
+    if updated_root != root_text {
+        writes.push(PendingWrite { target: cwd_target, original: root_text, content: updated_root, mode: file_mode(ws.cwd_manifest)? })
+    }
+
+    // 2. If invoked in a single member inside a parent workspace, also update [workspace.dependencies]
+    // in the workspace root manifest if it references the bumped crate by path + version.
+    if !seen.contains(ws_root_target) && (std.sys.Fs.exists(ws_root_manifest) ?? false) {
+        let _ = seen.insert(ws_root_target.clone())
+        let ws_text = read_regular_file(ws_root_manifest)?
+        let updated_ws = edit_cargo_toml(ManifestEdit { path: ws_root_manifest.clone(), text: ws_text.clone(), new_version: new_version.clone(), manifest_dir: ws.root.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: false })?
+        if updated_ws != ws_text {
+            writes.push(PendingWrite { target: ws_root_target, original: ws_text, content: updated_ws, mode: file_mode(ws_root_manifest)? })
+        }
+    }
+
+    // 3. All workspace members: target crates get their package.version updated (validated),
+    // and dependent siblings get their internal path/patched dependency versions kept in sync.
+    for c in ws.all_members {
+        let member_target = canonical_path(c.manifest_path)
+        if seen.contains(member_target) { continue }
+        let _ = seen.insert(member_target.clone())
+        let member_text = read_regular_file(c.manifest_path)?
+        let member_toml = parse_toml(c.manifest_path, member_text)?
+        let is_target = target_manifests.contains(member_target)
+        let has_pkg_ver = if is_target {
+            check_member_version_field(c.manifest_path, member_toml, has_ws_pkg_ver)?
+        } else {
+            false
+        }
+        // Preserve Cargo's logical directory (`c.dir`) so relative paths from symlinked members resolve as Cargo does.
+        let updated_member = edit_cargo_toml(ManifestEdit { path: c.manifest_path.clone(), text: member_text.clone(), new_version: new_version.clone(), manifest_dir: c.dir.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: has_pkg_ver })?
+        if updated_member != member_text {
+            writes.push(PendingWrite { target: member_target, original: member_text, content: updated_member, mode: file_mode(c.manifest_path)? })
+        }
+    }
+    if !has_ws_pkg_ver && !has_root_pkg_ver && ws.crates.is_empty() {
+        fail failure("${ws.cwd_manifest} has no package or workspace.package.version to update.")
+    }
+
+    // 4. Cargo.lock if present in the workspace root (resolving through symlinks)
+    let lock_path = std.path.join(ws.root, "Cargo.lock")
+    if std.sys.Fs.exists(lock_path) ?? false {
+        let lock_text = read_regular_file(lock_path)?
+        let updated_lock = edit_cargo_lock(lock_path, lock_text, updated_crates, new_version)?
+        if updated_lock != lock_text {
+            writes.push(PendingWrite { target: canonical_path(lock_path), original: lock_text, content: updated_lock, mode: file_mode(lock_path)? })
+        }
+    }
+
+    commit_writes(writes)?
+}

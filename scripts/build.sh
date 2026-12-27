@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the programs of a release as DIRECTORY/dev and DIRECTORY/dev-npm, with their licences and
-# those of what they contain. They are static, so they run on every Linux with the kind of processor that this machine has: x86-64
-# or ARM64. This needs musl-dev and lld.
+# Builds the programs of a release as DIRECTORY/dev, DIRECTORY/dev-npm and DIRECTORY/dev-cargo, with
+# their licences and those of what they contain. They are static, so they run on every Linux with the
+# kind of processor that this machine has: x86-64 or ARM64. This needs musl-dev and lld.
 # Usage: scripts/build.sh DIRECTORY
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
@@ -19,7 +19,7 @@ mkdir -p "$1"
 directory="$(realpath -- "$1")"
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 
-for name in dev dev-npm THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
+for name in dev dev-npm dev-cargo THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
 	if [ -d "$directory/$name" ]; then
 		echo "$directory/$name is a directory. Remove it, or name another directory." >&2
 		exit 1
@@ -30,22 +30,24 @@ trap 'rm -rf "$new"' EXIT
 blood pkg fetch
 BLOOD_CPU="$cpu" blood build dev.main --release --target "$target" -o "$new/dev"
 BLOOD_CPU="$cpu" blood build npm.main --release --target "$target" -o "$new/dev-npm"
-chmod 755 "$new/dev" "$new/dev-npm"
+BLOOD_CPU="$cpu" blood build cargo.main --release --target "$target" -o "$new/dev-cargo"
+chmod 755 "$new/dev" "$new/dev-npm" "$new/dev-cargo"
 
 blood="$(dirname "$(readlink -f "$(command -v blood)")")"
 {
-	echo "dev and dev-npm contain parts of the standard library and packages of Blood. Their licences follow."
+	echo "dev, dev-npm and dev-cargo contain parts of the standard library and packages of Blood. Their licences follow."
 	for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
 		echo
 		cat "$blood/$file"
 	done
-	printf '\ndev and dev-npm contain musl, the C library. Its licences follow.\n\n'
+	printf '\ndev, dev-npm and dev-cargo contain musl, the C library. Its licences follow.\n\n'
 	cat /usr/share/doc/musl-dev/copyright
 } >"$new/THIRD-PARTY-NOTICES.txt"
 cp LICENSE-APACHE LICENSE-MIT "$new"
 "$new/dev" --version
 "$new/dev-npm" --version
+"$new/dev-cargo" --version
 # A rename replaces a file in one step. The programs come last, so they never lack their licences.
-for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT dev dev-npm; do
+for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT dev dev-npm dev-cargo; do
 	mv -fT "$new/$name" "$directory/$name"
 done

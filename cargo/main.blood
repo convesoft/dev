@@ -1,0 +1,122 @@
+/// The command line of `dev-cargo`, which versions and publishes Rust crates.
+namespace cargo
+
+const HELP: str = """
+    Usage:
+      dev-cargo version [VERSION]
+
+    version  Prints the version of the Cargo package or workspace in the current directory, or writes
+             VERSION to Cargo.toml, workspace dependencies and Cargo.lock.
+
+    Options:
+      --help     Shows this text
+      --version  Shows the version
+
+    Settings in dev.toml. version needs none:
+      [extension.cargo]
+      workflow = "release.yml" # the file in .github/workflows that publishes
+      environment = "release"  # its environment on GitHub, if it has one
+    """
+
+/// What the caller asks for.
+@derive(std.Eq, std.Show)
+pub enum Request { Help, SelfVersion, Version { set: Option<str> } }
+
+/// The call is wrong. `message` says why.
+@derive(std.Eq, std.Show)
+pub struct Usage { pub message: str }
+
+fn usage(message: str) -> Usage { Usage { message: message.clone() } }
+
+/// Reads the words after `dev-cargo`. Options can stand anywhere before `--`.
+pub fn parse(words: Vec<str>) -> Request fails { Usage } {
+    let help = false
+    let self_version = false
+    let rest: Vec<str> = []
+    let options = true
+    for word in words {
+        if !options || !word.starts_with("-") || word == "-" {
+            rest.push(word.clone())
+            continue
+        }
+        match word {
+            "--" => options = false,
+            "--help" => help = true,
+            "--version" => self_version = true,
+            _ => fail usage("Not an option: $word"),
+        }
+    }
+    if help { return .Help }
+    if self_version { return .SelfVersion }
+    if rest.is_empty() { fail usage("A command is missing.") }
+    let given = rest.slice(1, rest.len())
+    match rest[0] {
+        "version" => {
+            if given.len() > 1 { fail usage("version takes at most one VERSION.") }
+            if given.len() == 1 {
+                if !is_valid_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+                return .Version { set: .Some(given[0].clone()) }
+            }
+            .Version { set: .None }
+        }
+        _ => fail usage("Not a command: ${rest[0]}"),
+    }
+}
+
+/// Does what `request` asks for with the settings in `dev.toml`.
+// @mara implements ADR-CARGO-EXTENSION
+fn answer(request: Request) needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+    let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
+    match request {
+        .Help => print(HELP.trim())?,
+        .SelfVersion => print("dev-cargo ${dev.help.VERSION}")?,
+        .Version { set } => {
+            // Validate `[extension.cargo]` in dev.toml if present, even though version needs no keys there.
+            let _ = settings_of(cwd)?
+            match set {
+                .None => print(read_version(cwd)?)?,
+                .Some(version) => write_version(cwd, version)?,
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys, dev.process.Libc } {
+        let request = try {
+            let words: Vec<str> = []
+            for word in std.os.args_bytes() { words.push(word.to_str() catch { std.Malformed { .. } => fail usage("Argument ${words.len() + 1} is not valid UTF-8.") }) }
+            parse(words)?
+        } catch {
+            Usage { message } => {
+                std.sys.Stdio.eprintln("dev-cargo: $message\nRun `dev-cargo --help` to see how to use it.")
+                return 2
+            }
+        }
+        let signals = dev.process.watch() catch {
+            dev.process.NoProcfs {} => {
+                std.sys.Stdio.eprintln("dev-cargo: Cannot read /proc, which dev-cargo needs to stop what a program leaves running.")
+                return 1
+            }
+        }
+        provide { Machine.Live(signals) } {
+            try {
+                answer(request)?
+                0
+            } catch {
+                Failure { message } => {
+                    std.sys.Stdio.eprintln("dev-cargo: $message")
+                    1
+                }
+                dev.config.Invalid { message } => {
+                    std.sys.Stdio.eprintln("dev-cargo: $message")
+                    2
+                }
+                Stopped { ended } => {
+                    if ended.interrupted { dev.process.interrupt(signals) }
+                    ended.status
+                }
+            }
+        }
+    }
+}

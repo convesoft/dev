@@ -1,0 +1,16 @@
+namespace cargo
+
+test "options stand anywhere before --" {
+    assert parse(["version"])? == Request.Version { set: .None }
+    assert parse(["version", "1.2.3"])? == Request.Version { set: .Some("1.2.3") }
+    assert parse(["version", "1.2.3-rc.1"])? == Request.Version { set: .Some("1.2.3-rc.1") }
+    assert parse(["version", "--help", "wrong"])? == .Help
+    assert parse(["--version"])? == .SelfVersion
+    assert (try parse([])) == .Err(usage("A command is missing."))
+    assert (try parse(["other"])) == .Err(usage("Not a command: other"))
+    assert (try parse(["version", "-n"])) == .Err(usage("Not an option: -n"))
+    assert (try parse(["version", "1.2.3", "extra"])) == .Err(usage("version takes at most one VERSION."))
+    for bad in ["1.2", "v1.2.3", "1.2.3+build", "01.2.3", "1.2.3-", "99999999999999999999.0.0"] {
+        assert (try parse(["version", bad.clone()])) == .Err(usage("Not a version: $bad"))
+    }
+}

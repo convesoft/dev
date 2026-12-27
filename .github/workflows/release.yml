@@ -118,9 +118,11 @@ jobs:
           version="$(scripts/version.sh)"
           python3 dev/tests/npm_tarball_registry.py dist/npm \
             npm install --global --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
-            --allow-scripts=@convesoft/dev,@convesoft/dev-npm "@convesoft/dev@$version" "@convesoft/dev-npm@$version"
+            --allow-scripts=@convesoft/dev,@convesoft/dev-npm,@convesoft/dev-cargo \
+            "@convesoft/dev@$version" "@convesoft/dev-npm@$version" "@convesoft/dev-cargo@$version"
           [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
           [ "$("$RUNNER_TEMP/npm/bin/dev-npm" --version)" = "dev-npm $version" ]
+          [ "$("$RUNNER_TEMP/npm/bin/dev-cargo" --version)" = "dev-cargo $version" ]
       - uses: ./.github/actions/tools
         with:
           cache: "false"
@@ -162,7 +164,7 @@ jobs:
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     needs: [install, rehearse]
     runs-on: ubuntu-24.04
-    timeout-minutes: 105 # dev-npm waits up to 30 minutes for the packages of each platform, twice, and then for the others.
+    timeout-minutes: 150 # dev-npm waits up to 30 minutes for the packages of each platform, three times, and then for the others.
     environment: release
     permissions:
       contents: write # The tag and the GitHub release
@@ -204,7 +206,7 @@ jobs:
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75 # dev-npm waits up to 30 minutes for each package.
+    timeout-minutes: 105 # dev-npm waits up to 30 minutes for each package.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

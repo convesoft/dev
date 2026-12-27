@@ -1,0 +1,80 @@
+/// Runs programs that `dev-cargo` needs, and collects signals so nothing keeps running after one.
+namespace cargo
+
+/// What stops the program. `message` says why, ready to print after the name of the program.
+@derive(std.Eq, std.Show)
+pub struct Failure { pub message: str }
+
+fn failure(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// A signal arrived, so nothing more may start.
+@derive(Copy)
+pub struct Stopped { pub ended: dev.execute.Ended }
+
+/// How a program ended, and what it wrote.
+pub struct Answer { pub status: u8, pub out: Vec<u8>, pub err: str }
+
+/// Starts the programs that this one needs, and waits. A signal ends each of these calls.
+pub service Machine {
+    /// Runs `words` and captures stdout and stderr.
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// Fails with `Stopped` if a termination signal is pending.
+    fn check_stopped() fails { Stopped };
+}
+
+fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
+}
+
+/// The end of this program after `signal`, as if the signal had ended it.
+fn stopped(signal: i32) -> Stopped { Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
+
+/// Runs `words` in the caller's directory and returns its exit status.
+fn run_words(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    let env = dev.process.inherited()
+    let told = dev.scope.Told.nothing()
+    let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: "." }, false, .None, .None, mut told) catch {
+        dev.process.CannotStart { errno, .. } => fail failure(if errno == std.os.ENOENT { "Cannot run ${words[0]}: it is not on the PATH, or the interpreter in its first line does not exist." } else { "Cannot run ${words[0]} (error $errno)." })
+    }
+    if outcome.stopped_by is .Some(signal) { fail stopped(signal) }
+    dev.process.status_of(outcome)
+}
+
+enum Ran { Done { status: u8 }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
+
+/// Runs `words` and captures stdout and stderr in files in memory.
+fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    try {
+        let out = dev.process.divert(dev.process.STDOUT)?
+        let err = dev.process.divert(dev.process.STDERR) catch {
+            std.os.Errno { code } => {
+                let _ = out.end()?
+                fail std.os.Errno { code }
+            }
+        }
+        let ran = try { Ran.Done { status: run_words(signals, words)? } } catch {
+            Failure { message } => Ran.Failed { message },
+            Stopped { ended } => Ran.Stopped { ended },
+        }
+        let said = err.end()?
+        let written = out.end()?
+        match ran {
+            .Done { status } => Answer { status, out: written, err: std.text.from_utf8_lossy(said).trim() },
+            .Failed { message } => fail failure(message),
+            .Stopped { ended } => fail Stopped { ended },
+        }
+    } catch {
+        std.os.Errno { code } => fail failure("Cannot read the output of ${words[0]} (error $code)."),
+        std.sys.IoError { kind, .. } => fail failure("Cannot read the output of ${words[0]}: $kind."),
+        Failure { message } => fail failure(message),
+        Stopped { ended } => fail Stopped { ended },
+    }
+}
+
+/// The machine itself. `signals` come from `dev.process.watch`.
+pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
+    fn check_stopped() fails { Stopped } {
+        if dev.process.pause(signals, 0) is .Some(signal) { fail stopped(signal) }
+    }
+}

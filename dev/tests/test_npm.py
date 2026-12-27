@@ -23,7 +23,7 @@ REGISTRY = ROOT / "dev/tests/npm_tarball_registry.py"
 TARGETS = {"x64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 OWN, OTHER = ("arm64", "x64") if platform.machine() == "aarch64" else ("x64", "arm64")
 FOLDERS = {"x64": "linux-x64", "arm64": "linux-arm64"}
-COMMANDS = ("dev", "dev-npm")
+COMMANDS = ("dev", "dev-npm", "dev-cargo")
 # The packages of one command, in the order in which they are published.
 NAMES = ["@convesoft/dev-linux-x64", "@convesoft/dev-linux-arm64", "@convesoft/dev"]
 
@@ -226,7 +226,7 @@ class Packages(NpmTest):
     def setUp(self):
         super().setUp()
         self.source = self.folder / "R&D files"
-        for name in ("docs", "scripts", "npm/package"):
+        for name in ("docs", "scripts", "npm/package", "cargo/package"):
             shutil.copytree(ROOT / name, self.source / name)
         (self.source / "dev").mkdir()
         for name in ("dev.toml", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "dev/help.blood"):
@@ -234,7 +234,7 @@ class Packages(NpmTest):
         git("init", "-q", cwd=self.source)
         git("remote", "add", "origin", "git@github.com:convesoft/dev.git", cwd=self.source)
         (self.folder / "bin").mkdir()
-        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"])):
+        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"]), ("dev-cargo", os.environ["DEV_CARGO"])):
             (self.folder / "bin" / command).symlink_to(program)
         self.environment["PATH"] = f"{self.folder / 'bin'}:{self.environment['PATH']}"
 
@@ -264,7 +264,7 @@ class Packages(NpmTest):
         """Packs what is built as the release `version`."""
         self.assertEqual(self.run_script(self.source / "scripts/version.sh", version).returncode, 0)
         settings = (ROOT / "dev.toml").read_text()
-        self.assertEqual(settings.count('launcher = "direct"'), 2)
+        self.assertEqual(settings.count('launcher = "direct"'), 3)
         (self.source / "dev.toml").write_text(settings.replace('"direct"', f'"{launcher}"'))
         return self.run_script("scripts/pack-release.sh", cwd=self.source, **options)
 
@@ -276,12 +276,12 @@ class Packages(NpmTest):
     def pack_real(self, launcher="direct"):
         """Packs the programs under test, with others for the other processor."""
         self.version = subprocess.check_output([self.dev, "--version"], text=True).split()[1]
-        self.build(self.version, {"dev": self.dev, "dev-npm": os.environ["DEV_NPM"]})
+        self.build(self.version, {"dev": self.dev, "dev-npm": os.environ["DEV_NPM"], "dev-cargo": os.environ["DEV_CARGO"]})
         return self.packed(self.version, launcher)
 
     def install(self, prefix="prefix"):
-        """Installs both commands as the job `install` of release.yml does. Returns the command `dev`."""
-        names = ("@convesoft/dev", "@convesoft/dev-npm")
+        """Installs all commands as the job `install` of release.yml does. Returns the command `dev`."""
+        names = ("@convesoft/dev", "@convesoft/dev-npm", "@convesoft/dev-cargo")
         words = ["npm", "install", "--global", "--no-audit", "--no-fund", "--prefix", self.folder / prefix, f"--allow-scripts={','.join(names)}", *names]
         ran = self.run_script(sys.executable, REGISTRY, self.source / "dist/npm", *words)
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -316,13 +316,13 @@ class Packages(NpmTest):
                 self.assertEqual((manifest["name"], manifest["version"], manifest["license"]), (name, "1.2.3", "MIT OR Apache-2.0"))
                 self.assertEqual(manifest["repository"]["url"], "git+https://github.com/convesoft/dev.git")
                 self.assertNotIn("dependencies", manifest)
-                command = "dev-npm" if name.startswith("@convesoft/dev-npm") else "dev"
+                command = "dev-cargo" if name.startswith("@convesoft/dev-cargo") else "dev-npm" if name.startswith("@convesoft/dev-npm") else "dev"
                 if name == f"@convesoft/{command}":
                     pages = {f"docs/{page}": 0o644 for page in [*os.listdir(ROOT / "docs"), "VERSION"]} if command == "dev" else {}
                     self.assertEqual(modes, {**common, **pages, "README.md": 0o644, "install.sh": 0o644, f"bin/{command}": 0o755})
                     if pages:
                         self.assertEqual(tar.extractfile("package/docs/VERSION").read(), b"dev 1.2.3\n")
-                    readme = ROOT / ("README.md" if command == "dev" else "npm/package/README.md")
+                    readme = ROOT / ("README.md" if command == "dev" else "npm/package/README.md" if command == "dev-npm" else "cargo/package/README.md")
                     self.assertEqual(tar.extractfile("package/README.md").read(), readme.read_bytes())
                     self.assertEqual(manifest["bin"], {command: f"bin/{command}"})
                     self.assertEqual(manifest["optionalDependencies"], {other: "1.2.3" for other in self.names(command)[:2]})
@@ -347,7 +347,7 @@ class Packages(NpmTest):
         self.packed(env={**self.environment, "CDPATH": self.misleading_cdpath()}, umask=0o077)
         # A `dev` near the checkout would take these docs for its own.
         self.assertFalse((self.source / "docs/VERSION").exists())
-        self.assertEqual(len(list((self.source / "dist/npm").iterdir())), 6)
+        self.assertEqual(len(list((self.source / "dist/npm").iterdir())), 9)
         release = self.source / "dist/release"
         names = [f"dev-1.2.3-linux-{cpu}.tar.gz" for cpu in ("arm64", "x86_64")]
         self.assertEqual(sorted(os.listdir(release)), ["SHA256SUMS", *names])
@@ -372,7 +372,7 @@ class Packages(NpmTest):
         """Nothing stands between the caller and the program, because the command is the program."""
         self.pack_real()
         installed = self.install()
-        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"])):
+        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"]), ("dev-cargo", os.environ["DEV_CARGO"])):
             with self.subTest(command):
                 self.assertEqual(installed.with_name(command).read_bytes(), pathlib.Path(program).read_bytes())
                 ran = self.run_script(installed.with_name(command), "--version")
