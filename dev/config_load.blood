@@ -51,6 +51,39 @@ pub fn root_of(start: str) -> Option<str> needs { std.sys.Fs } fails { Invalid }
     .Some(root)
 }
 
+/// Loads and validates `root/dev.toml` as the repository root.
+pub fn load_root(root: str) -> Config needs { std.sys.Fs } fails { Invalid } {
+    let text = read_file(root)?
+    parse_with(root, text, true, []) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+}
+
+/// Loads and validates `root/dev.toml` as a project below the repository root, inheriting
+/// `inherited` variables from the root `[env]`.
+pub fn load_project(root: str, inherited: Vec<Variable>) -> Config needs { std.sys.Fs } fails { Invalid } {
+    let text = read_file(root)?
+    parse_with(root, text, false, inherited) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+}
+
+/// Reads only `format` and `exclude` from `root/dev.toml`.
+pub fn exclude_of(root: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let text = read_file(root)?
+    exclude_in_text(text) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+}
+
+/// The keys and values of `[extension.NAME]` in `dir/dev.toml`, for the program `dev-NAME`.
+/// Empty if `dir/dev.toml` does not exist or has no such table.
+// @mara implements REQ-EXTENSION-SETTINGS
+pub fn extension_in(dir: str, name: str) -> Extension needs { std.sys.Fs } fails { Invalid } {
+    let file = file_in(dir)
+    if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(file))) is .Err(e) && e.kind is .NotFound | .NotDir {
+        return Extension { label: "", entries: [] }
+    }
+    let text = read_file(dir)?
+    let label = "$file: extension.$name"
+    let entries = table_of(text, name) catch { Invalid { message } => fail Invalid { message: "$file: $message" } }
+    Extension { label, entries }
+}
+
 /// The keys and values of `[extension.NAME]` in the nearest `dev.toml`, for the program `dev-NAME`.
 /// They are empty without that table or without a file.
 ///
@@ -59,8 +92,5 @@ pub fn root_of(start: str) -> Option<str> needs { std.sys.Fs } fails { Invalid }
 // @mara implements REQ-EXTENSION-SETTINGS
 pub fn extension_settings(start: str, name: str) -> Extension needs { std.sys.Fs } fails { Invalid } {
     let .Some(root) = root_of(start)? else { return Extension { label: "", entries: [] } }
-    let text = read_file(root)?
-    let label = "${file_in(root)}: extension.$name"
-    let entries = table_of(text, name) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
-    Extension { label, entries }
+    extension_in(root, name)?
 }

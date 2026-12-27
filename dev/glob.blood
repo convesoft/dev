@@ -1,0 +1,96 @@
+/// Matches repository-relative path globs with `*`, `?`, `[a-z]` and `**`.
+namespace dev.glob
+
+/// Checks that `pattern` is a valid repository-relative path or glob pattern, and returns its
+/// normalized form (without a trailing `/`).
+pub fn check(at: str, pattern: str) -> str fails { dev.config.Invalid } {
+    if pattern.is_empty() {
+        fail dev.config.Invalid { message: "$at is empty. Write a path or pattern relative to the repository root, such as \"tests/fixtures/**\"." }
+    }
+    if pattern.contains("\0") {
+        fail dev.config.Invalid { message: "$at contains a NUL character. Remove it." }
+    }
+    if pattern.starts_with("/") {
+        fail dev.config.Invalid { message: "$at starts with \"/\". Write a path relative to the repository root, without a leading \"/\"." }
+    }
+    let clean = if pattern.ends_with("/") { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }
+    if clean.is_empty() {
+        fail dev.config.Invalid { message: "$at names the repository root itself. Write a path below it, such as \"tests/fixtures/**\"." }
+    }
+    for part in clean.split("/") {
+        if part.is_empty() {
+            fail dev.config.Invalid { message: "$at has an empty path segment in \"$pattern\". Remove the extra \"/\"." }
+        }
+        if part == ".." {
+            fail dev.config.Invalid { message: "$at contains \"..\" in \"$pattern\". Stay inside the repository root." }
+        }
+        if part == "." {
+            fail dev.config.Invalid { message: "$at contains \".\" in \"$pattern\". Write the path directly from the repository root." }
+        }
+    }
+    clean
+}
+
+/// Splits a normalized relative path into segments, collapsing adjacent `**` in a pattern.
+fn segments(text: str, collapse: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("/") {
+        if part.is_empty() { continue }
+        if collapse && part == "**" && !out.is_empty() && out[out.len() - 1] == "**" { continue }
+        out.push(part.clone())
+    }
+    out
+}
+
+/// Whether the repository-relative `path` fits `pattern`.
+///
+/// `*`, `?` and `[a-z]` match within one segment. `**` as a segment of its own matches zero or more
+/// segments, except a trailing `/**` which requires at least one segment after the prefix.
+pub fn matches(pattern: str, path: str) -> bool {
+    let p = segments(pattern, true)
+    let s = segments(path, false)
+    if p.is_empty() || s.is_empty() { return false }
+    let trailing = p.len() > 1 && p[p.len() - 1] == "**"
+    let pi: u64 = 0
+    let si: u64 = 0
+    let star_p: Option<u64> = .None
+    let star_s: u64 = 0
+    while si < s.len() {
+        if pi < p.len() && p[pi] == "**" {
+            if trailing && pi == p.len() - 1 { return true }
+            star_p = .Some(pi + 1)
+            star_s = si
+            pi += 1
+            continue
+        }
+        if pi < p.len() && dev.assets.fits(p[pi], s[si]) {
+            pi += 1
+            si += 1
+        } else if star_p is .Some(back) {
+            star_s += 1
+            si = star_s
+            pi = back
+        } else {
+            return false
+        }
+    }
+    pi == p.len()
+}
+
+/// Whether the project folder `folder` (relative to the repository root) is excluded by `patterns`.
+///
+/// A folder is excluded if it or any of its ancestor folders fits a pattern (including a trailing
+/// `/**` whose prefix fits the folder itself).
+pub fn excludes(patterns: Vec<str>, folder: str) -> bool {
+    let parts = segments(folder, false)
+    if parts.is_empty() { return false }
+    let prefix = ""
+    for i in 0..parts.len() {
+        prefix = if i == 0 { parts[0].clone() } else { "$prefix/${parts[i]}" }
+        for pattern in patterns {
+            if matches(pattern, prefix) { return true }
+            if pattern.ends_with("/**") && matches(pattern[0..pattern.len() - 3], prefix) { return true }
+        }
+    }
+    false
+}

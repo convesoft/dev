@@ -63,7 +63,7 @@ Run everything in CI on the main branch. It finds what an affected run skipped b
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-FOUND |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -138,7 +138,7 @@ A project declares its tasks in the `dev.toml` in its `path`. A task without `cw
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-SETTINGS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -263,7 +263,7 @@ The folder of the root is the whole repository, so any change keeps the tasks of
 | Type | Decision |
 | --- | --- |
 | ID | ADR-PROJECT-FILES |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-PROJECT-FOUND](#01MAWCVE9ED6SDB35P2GNXK9MQ) |
 
 The `dev.toml` in a folder already says that the folder has tasks of its own. So nothing at the root repeats it, and a new project needs one new file. Rejected: a list of the projects at the root, and all tasks in one file at the root. Rejected: reading manifests or code to find projects, as Nx does with plugins, because `dev` knows no languages.

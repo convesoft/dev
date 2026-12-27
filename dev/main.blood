@@ -19,12 +19,16 @@ fn show(text: str) -> u8 needs { std.sys.Stdio } {
     0
 }
 
-fn declared() -> dev.config.Config needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, std.sys.IoError } {
-    dev.config.load(std.sys.cwd()?)?
+fn workspace() -> dev.projects.Workspace needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, std.sys.IoError } {
+    dev.projects.load(std.sys.cwd()?)?
+}
+
+fn declared() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, std.sys.IoError } {
+    dev.projects.active_config(workspace()?)?
 }
 
 /// The steps of `call`.
-fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, dev.plan.Refused, std.sys.IoError } {
+fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.plan.Refused, std.sys.IoError } {
     dev.plan.plan(declared()?, call)?
 }
 
@@ -48,32 +52,88 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
                 .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
                 .Version => show("dev ${dev.help.VERSION}"),
-                .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
+                .List { json } => show(if json { dev.list.json(workspace()?) } else { dev.list.text(workspace()?) }),
                 .Status { json } => show(dev.status.show(json)?),
                 .Exec { words, exclusive } => dev.execute.run(dev.plan.exec(std.sys.cwd()?, words, exclusive))?,
                 .Setup { undo } => {
-                    let config = declared()?
+                    let cwd = std.sys.cwd()?
+                    let ws = dev.projects.load(cwd) catch {
+                        dev.config.Invalid { message } => {
+                            if message.starts_with("cannot find projects:") { let _ = dev.checkout.main_checkout(cwd)? }
+                            fail dev.config.Invalid { message }
+                        }
+                    }
                     // @mara implements REQ-SETUP
                     // @mara implements REQ-CLEANUP
-                    let setup = config.setup ?? dev.config.Setup { run: [], cleanup: [], env: [] }
-                    let commands = if undo { setup.cleanup.clone() } else { setup.run.clone() }
-                    if commands.is_empty() {
+                    // @mara implements REQ-PROJECT-SETTINGS
+                    let main_checkout = dev.checkout.main_checkout(ws.root)?
+                    let targets: Vec<dev.projects.Loaded> = if ws.current is .Some(name) {
+                        [project.clone() for project in ws.projects if project.name == name]
+                    } else {
+                        ws.projects.clone()
+                    }
+                    let steps: Vec<dev.plan.Step> = []
+                    if !undo {
+                        if ws.root_config is .Some(root) {
+                            if root.setup is .Some(setup) && !setup.run.is_empty() {
+                                for step in dev.plan.setup(root.root, "setup", setup.run, setup.env, main_checkout) { steps.push(step.clone()) }
+                            }
+                        }
+                        for project in targets {
+                            if project.config.setup is .Some(setup) && !setup.run.is_empty() {
+                                for step in dev.plan.setup(project.config.root, "setup", setup.run, setup.env, main_checkout) { steps.push(step.clone()) }
+                            }
+                        }
+                    } else {
+                        let i = targets.len()
+                        while i > 0 {
+                            i -= 1
+                            if targets[i].config.setup is .Some(setup) && !setup.cleanup.is_empty() {
+                                for step in dev.plan.setup(targets[i].config.root, "cleanup", setup.cleanup, setup.env, main_checkout) { steps.push(step.clone()) }
+                            }
+                        }
+                        if ws.root_config is .Some(root) {
+                            if root.setup is .Some(setup) && !setup.cleanup.is_empty() {
+                                for step in dev.plan.setup(root.root, "cleanup", setup.cleanup, setup.env, main_checkout) { steps.push(step.clone()) }
+                            }
+                        }
+                    }
+                    if steps.is_empty() {
                         std.sys.Stdio.eprintln(if undo { "dev: nothing to clean up, because dev.toml has no cleanup in [setup]" } else { "dev: nothing to set up, because dev.toml has no run in [setup]" })
                         return 0
                     }
-                    dev.execute.run(dev.plan.setup(config.root, if undo { "cleanup" } else { "setup" }, commands, setup.env, dev.checkout.main_checkout(config.root)?))?
+                    for step in steps {
+                        let status = dev.execute.run([step.clone()])?
+                        if status != 0 { return status }
+                    }
+                    0
                 },
                 .Doctor => {
-                    let config = declared()?
+                    let ws = workspace()?
                     // @mara implements REQ-DOCTOR
+                    // @mara implements REQ-PROJECT-SETTINGS
                     let machine = try dev.machine.load()
                     let added: Vec<dev.config.Variable> = if machine is .Ok(.Some(settings)) { settings.env.clone() } else { [] }
-                    let missing = dev.execute.missing(config.programs, config.env, added, config.root)
-                    for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
+                    let has_programs = false
+                    let failed = machine.is_err()
+                    if ws.root_config is .Some(root) {
+                        has_programs = has_programs || !root.programs.is_empty()
+                        for program in dev.execute.missing(root.programs, root.env, added, root.root) {
+                            failed = true
+                            std.sys.Stdio.eprintln("dev: cannot find the program $program")
+                        }
+                    }
+                    for project in ws.projects {
+                        has_programs = has_programs || !project.config.programs.is_empty()
+                        for program in dev.execute.missing(project.config.programs, project.config.env, added, project.config.root) {
+                            failed = true
+                            std.sys.Stdio.eprintln("dev: ${project.name}: cannot find the program $program")
+                        }
+                    }
                     if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
-                    let failed = !missing.is_empty() || machine.is_err()
                     let shown: Vec<str> = []
-                    if !failed { shown.push(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" }) }
+                    let valid = if ws.projects.is_empty() { "dev.toml is valid" } else { "every dev.toml is valid" }
+                    if !failed { shown.push(if !has_programs { valid } else { "$valid, and every program in [doctor] is there" }) }
                     if machine is .Ok(settings) {
                         let advice = dev.limits.advise(settings)
                         for warning in advice.warnings { std.sys.Stdio.eprintln("dev: $warning") }
