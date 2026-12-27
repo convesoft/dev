@@ -8,7 +8,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 ## Commands
 
-`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI does that on each pull request and on `main`, on x86-64 and on ARM64.
+`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI runs them with an installed `dev` on each pull request and on `main`, on x86-64 and on ARM64. `.github/tools/package-lock.json` pins that `dev`, `mara` and `zban`. After a release of `dev`, raise it there: `npm install --prefix .github/tools --package-lock-only --save-exact @convesoft/dev@VERSION @convesoft/dev-npm@VERSION`.
 
 | Command | Script | Time | Checks |
 | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins.
 
-`dev build` builds the static program of a release in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=dist/dev scripts/test.sh` tests it, as CI does.
+`dev build` builds the static program of a release in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests it, as CI does.
 
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
 
