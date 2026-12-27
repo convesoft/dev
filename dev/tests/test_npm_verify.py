@@ -168,31 +168,42 @@ class Verify(DevTest):
         self.registry.broken = True
         return self.verify(version, name, status=1)[1]
 
+    def check_failures(self, *messages):
+        """Verifies the packages in the registry, of which only the last one works."""
+        *names, good = self.registry.manifests
+        out, err = self.verify("1.2.3", *names, good, status=1)
+        # The others are still checked.
+        self.assertEqual(out, f"ok {good}@1.2.3: Node can import it\n")
+        for message in messages:
+            self.assertIn(message, err)
+        self.assertTrue(err.endswith(f"dev-npm: {len(names)} of {len(names) + 1} packages failed: {' '.join(f'{name}@1.2.3' for name in names)}\n"), err)
+
+    # These are two tests, because npm needs a while for each package on a slow machine.
     # @mara verifies REQ-NPM-VERIFY
-    def test_every_failure_is_named(self):
-        self.registry.put("newer", "1.2.3", inside={"version": "1.2.4"})
+    def test_every_failure_of_a_command_is_named(self):
         self.registry.put("wrong", "1.2.3", files={"a": prints("wrong 1.2.30")}, bin={"wrong": "a"})
         self.registry.put("silent", "1.2.3", files={"a": "#!/bin/sh\n"}, bin={"silent": "a"})
         self.registry.put("fails", "1.2.3", files={"a": prints("1.2.3") + "echo reason >&2\nexit 3\n"}, bin={"fine": "b", "fails": "a"}, inside={"bin": {"fails": "a"}})
-        self.put_library("library", "throw new Error('no luck')")
-        self.registry.put("script", "1.2.3", scripts={"postinstall": "echo script broke; exit 4"})
         self.put_library("good", "")
-        names = ["newer", "wrong", "silent", "fails", "library", "script"]
-        out, err = self.verify("1.2.3", *names, "good", status=1)
-        # The others are still checked.
-        self.assertEqual(out, "ok good@1.2.3: Node can import it\n")
-        for message in (
-            'FAILED newer@1.2.3: the installed package.json has the version "1.2.4".\n',
+        self.check_failures(
             "FAILED wrong@1.2.3: wrong --version does not print 1.2.3, but:\nwrong 1.2.30\n",
             "FAILED silent@1.2.3: silent --version does not print 1.2.3. It wrote nothing.\n",
             "FAILED fails@1.2.3: fails --version ended with status 3:\n1.2.3\nreason\n",
+        )
+
+    # @mara verifies REQ-NPM-VERIFY
+    def test_every_failure_of_an_installation_is_named(self):
+        self.registry.put("newer", "1.2.3", inside={"version": "1.2.4"})
+        self.put_library("library", "throw new Error('no luck')")
+        self.registry.put("script", "1.2.3", scripts={"postinstall": "echo script broke; exit 4"})
+        self.put_library("good", "")
+        self.check_failures(
+            'FAILED newer@1.2.3: the installed package.json has the version "1.2.4".\n',
             "FAILED library@1.2.3: node ended with status 1:\n",
             "Error: no luck",
             "FAILED script@1.2.3: npm rebuild ended with status 4:\n",
             "script broke",
-        ):
-            self.assertIn(message, err)
-        self.assertTrue(err.endswith(f"dev-npm: 6 of 7 packages failed: {' '.join(f'{name}@1.2.3' for name in names)}\n"), err)
+        )
 
     # @mara verifies REQ-NPM-VERIFY
     def test_refusal_of_the_registry_is_reported(self):
