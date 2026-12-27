@@ -319,7 +319,9 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, call: i32
         last = err.print(dev.process.STDERR, mut part)?
     } catch { std.os.Errno { code } => failed = code }
     try {
-        let end = out.print(dev.process.STDOUT, mut part)?
+        // The caller can have opened the same file twice, as in `>log 2>log`. Each then has a position of its
+        // own, so what `dev` writes to one would overwrite what went to the other.
+        let end = out.print(if l.together { dev.process.STDERR } else { dev.process.STDOUT }, mut part)?
         if l.together { last = end }
     } catch { std.os.Errno { code } => failed = code }
     if last != '\n' { write(dev.process.STDERR, std.bytes.of_str("\n")) catch { std.os.Errno { code } => failed = code } }

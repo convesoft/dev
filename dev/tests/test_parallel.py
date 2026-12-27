@@ -374,6 +374,23 @@ needs = ["build", "next", "other"]
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STREAMS
+    def test_outputs_to_the_same_file_keep_everything(self):
+        self.prepare("""format = 1
+[task.a]
+run = "sh -c 'echo one; echo two >&2; echo three'"
+[task.b]
+run = "echo four"
+needs = ["a"]
+""")
+        expected = "dev: a: started\ndev: a: output:\none\ntwo\nthree\ndev: b: started\ndev: b: output:\nfour\ndev: a: passed\ndev: b: passed\n"
+        for redirection in (">log 2>&1", ">log 2>log", ">>log 2>>log"):
+            with self.subTest(redirection):
+                pathlib.Path("log").unlink(missing_ok=True)
+                ran = subprocess.run(["sh", "-c", f'"$0" b {redirection}', self.dev], env=self.environment, timeout=30)
+                self.assertEqual((ran.returncode, scoped(pathlib.Path("log").read_text())), (0, expected))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STREAMS
     def test_input_is_empty_except_for_a_server(self):
         self.prepare("""format = 1
 [task.a]
