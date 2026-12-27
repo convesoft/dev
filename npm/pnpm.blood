@@ -118,7 +118,8 @@ fn is_same_repository(before: std.json.Value, after: std.json.Value) -> bool {
     let branch = if end + 5 < address.len() { address[end + 5..address.len()].clone() } else { "" }
     let short = match host { "github.com" => "github:", "gitlab.com" => "gitlab:", "bitbucket.org" => "bitbucket:", "gist.github.com" => "gist:", _ => return false }
     if !(std.text.ascii_lower_str(from).contains(host) || from.starts_with(short) || (host == "github.com" && !from.contains(":"))) { return false }
-    if !(if branch.is_empty() { !from.contains("#") } else { from.ends_with("#$branch") || from.contains("/tree/$branch") }) { return false }
+    // pnpm writes `%2F` in the name of a branch as `/`.
+    if !(if from.contains("%") { true } else if branch.is_empty() { !from.contains("#") } else { from.ends_with("#$branch") || from.contains("/tree/$branch") }) { return false }
     // The whole path, and not a part of another name.
     let parts = from.split(address[slash + 1..end])
     for i in 1..parts.len() {

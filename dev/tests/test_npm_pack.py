@@ -252,8 +252,9 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
+        self.write("packages/tool/dist/types/index.d.ts", "")
         for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}},
-            {"browser": {"./dist/index.js": "./dist/index", "util": False, "fs": "other"}, "unpkg": "dist/index.js", "typesVersions": {"<5.0": {"*": ["ts4/*", "dist/*"], "one": ["dist/index"]}, "*": {}}},
+            {"browser": {"./dist/index.js": "./dist/index", "util": False, "fs": "other"}, "unpkg": "dist/index.js", "typesVersions": {"<5.0": {"*": ["ts4/*", "dist/*"], "one": ["dist/index"], "two": ["dist/types/index.js"]}, "*": {}}},
         ):
             with self.subTest(fields):
                 self.library(**fields)

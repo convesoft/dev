@@ -410,6 +410,8 @@ fn holds_named(stage: Stage, key: str, one: str) -> bool {
     if path is "" | "package.json" || stage.files.contains(path) { return true }
     if key is "main" | "module" { for end in [".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { if stage.files.contains("$path$end") { return true } } }
     // Only bundlers, unpkg.com and TypeScript read these fields, and they add an ending such as `.jsx` or `.d.ts`.
+    // For `a.js`, TypeScript reads `a.d.ts`.
+    if key == "typesVersions" { for end in [".js", ".mjs", ".cjs", ".jsx"] { if path.ends_with(end) { path = path[0..path.len() - end.len()].clone() } } }
     let is_open = key is "browser" | "unpkg" | "typesVersions" | "es2015" | "esnext" | "umd:main"
     if is_open || key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { if known.starts_with("$path/") || (is_open && known.starts_with("$path.")) { return true } } }
     false
