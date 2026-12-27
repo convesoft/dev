@@ -1,0 +1,100 @@
+namespace npm
+
+// @mara verifies REQ-NPM-VERIFY
+test "a program that takes too long ends, also with what it started" {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
+        let signals = dev.process.watch()?
+        defer dev.process.unwatch(signals)
+        provide { Machine.Live(signals) } {
+            let start = std.perf.now_ns()
+            // The shell waits for a child, which keeps the output open.
+            assert Machine.ask_in("/", ["sh", "-c", "sleep 30 & wait"], [], .Some(SECOND / 5))?.is_none()
+            assert std.perf.now_ns() - start < 9 * SECOND
+            // One that ends in time is not late, and gets its folder and its variables.
+            let ended = Machine.ask_in("/proc", ["sh", "-c", "pwd; echo $$MORE; exit 3"], ["MORE=yes"], .Some(30 * SECOND))?
+            let .Some(answer) = ended else { fail failure("late") }
+            assert answer.status == 3
+            assert output_of(answer) == "/proc\nyes"
+        }
+    }
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "a command that hangs is named" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Machine.Fake } {
+        // This machine lets no program end in time.
+        let said = try { try_out(Site { client: .Npm, folder: "/t" }, "tool --version", ["tool"])? } catch { Failure { message } => message, Stopped { .. } => "stopped" }
+        assert said == "tool --version did not end within a minute."
+    }
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "the wait for a version ends after 30 minutes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+        let site = Site { client: .Npm, folder: "/t" }
+        Registry.put("tool", "1.0.0", "a", "latest")
+        let said = try {
+            wait_until_shown(site, "tool", "1.2.3", std.sys.Clock.now() + LONGEST_WAIT)?
+            "shown"
+        } catch { Failure { message } => message, Stopped { .. } => "stopped" }
+        assert said == "npm does not show tool@1.2.3 yet. Run this again later."
+        let total: u64 = 0
+        for pause in Registry.pauses() { total += pause }
+        assert total == 1800
+        assert std.sys.Stdio.Capture.stdout_text()? == "waiting until npm shows tool@1.2.3\n"
+        // An error is no missing version.
+        Registry.break_for("tool", 9)
+        let error = try {
+            wait_until_shown(site, "tool", "1.2.3", std.sys.Clock.now() + LONGEST_WAIT)?
+            "shown"
+        } catch { Failure { message } => message, Stopped { .. } => "stopped" }
+        assert error == "Cannot read tool on npm: it answered with 503."
+    }
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "the version has to be a whole word" {
+    for text in ["1.2.3", "tool 1.2.3\n", "tool v1.2.3 (linux)", "tool/1.2.3 x64", "This is 1.2.3."] { assert has_version(text, "1.2.3") }
+    for text in ["", "11.2.3", "1.2.34", "1.2.3-rc.1", "1.2.3+a", "1.2.3.4", "x1.2.3", "1.2"] { assert !has_version(text, "1.2.3") }
+    assert has_version("tool 1.2.3-rc.1", "1.2.3-rc.1")
+}
+
+fn json(text: str) -> std.json.Value { std.json.decode(text) ?? .Null }
+
+// @mara verifies REQ-NPM-VERIFY
+test "npm names the commands of a package" {
+    assert commands_of("@me/tool", json("{\"bin\": \"a.js\"}")) == ["tool"]
+    assert commands_of("tool", json("{\"bin\": {\"a\": \"a.js\", \"@me/b\": \"b.js\"}}")) == ["a", "b"]
+    for none in ["{}", "{\"bin\": {}}", "{\"bin\": \"\"}"] { assert commands_of("tool", json(none)).is_empty() }
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "only a package with an entry point for Node is loaded" {
+    for text in ["{\"main\": \"a.js\"}", "{\"exports\": \"./a.js\"}", "{\"exports\": {\".\": {\"import\": \"./a.js\"}}}", "{\"exports\": {\"types\": \"./a.d.ts\", \"default\": \"./a.js\"}}", "{\"exports\": [null, \"./a.js\"]}"] { assert has_entry(json(text), []) }
+    for text in ["{}", "{\"main\": \"\"}", "{\"types\": \"a.d.ts\"}", "{\"exports\": {\"./a\": \"./a.js\"}, \"main\": \"a.js\"}", "{\"exports\": {\".\": {\"types\": \"./a.d.ts\"}}}", "{\"exports\": {}}"] { assert !has_entry(json(text), ["a.js"]) }
+    assert has_entry(json("{}"), ["package.json", "index.js"])
+}
+
+// The texts are those of npm 10.9, 11.21 and 12.2, and of pnpm 12.1 and 12.31.
+// @mara verifies REQ-NPM-VERIFY
+test "only the missing version of the package itself is asked again" {
+    let npm = "npm error code ETARGET\nnpm error notarget No matching version found for @me/tool@1.2.3.\nnpm error notarget In most cases"
+    let old = "  × adding a new package\n  ╰─▶ Failed to resolve dependency tree: No matching version found for @me/\n      tool@1.2.3 while fetching it from https://registry.npmjs.org/"
+    for text in [npm, old] {
+        assert is_not_there(text, "@me/tool", "1.2.3")
+        assert !is_not_there(text, "@me/tool", "1.2.4")
+        assert !is_not_there(text, "other", "1.2.3")
+    }
+    assert !is_not_there("npm error 403 Forbidden @me/tool@1.2.3.", "@me/tool", "1.2.3")
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "each call names the registry, and only one runs install scripts" {
+    let npm = install_calls(Site { client: .Npm, folder: "/t" }, "@me/tool", "1.2.3")
+    assert npm.len() == 2
+    assert npm[0].slice(0, 4) == ["npm", "install", "@me/tool@1.2.3", "--ignore-scripts"]
+    assert npm[1].slice(0, 4) == ["npm", "rebuild", "@me/tool@1.2.3", "--ignore-scripts=false"]
+    for words in npm { for option in ["--registry=$REGISTRY", "--@me:registry=$REGISTRY", "--userconfig=/t/npmrc", "--globalconfig=/t/globalrc", "--prefix=/t/project", "--cache=/t/cache"] { assert words.contains(option) } }
+    let pnpm = install_calls(Site { client: .Pnpm, folder: "/t" }, "@me/tool", "1.2.3")
+    assert pnpm == [["pnpm", "add", "@me/tool@1.2.3", "--registry=$REGISTRY", "--config.@me:registry=$REGISTRY", "--dir=/t/project"]]
+}

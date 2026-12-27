@@ -134,9 +134,9 @@ dev exec --exclusive cargo bench
    gh workflow run release.yml -R convesoft/dev --ref main
    ```
 
-4. Start it again with `-f dry_run=false`. After the same steps, it runs `dev release publish` with the `dev` that `.github/tools` pins, which creates the tag, publishes to npm and then creates the GitHub release.
+4. Start it again with `-f dry_run=false`. After the same steps, it runs `dev release publish` with the `dev` that `.github/tools` pins, which creates the tag, publishes to npm and then creates the GitHub release. Then it installs both commands from npm on both processors and starts them. If that job fails, the release exists, but does not work for users.
 
-If the last job stops, use "Re-run failed jobs" on that run within 30 days. It continues with the same files, which GitHub deletes after that. A new run builds new ones, and the release stops if npm has other content for that version. Then raise the version.
+If the job `publish` stops, use "Re-run failed jobs" on that run within 30 days. It continues with the same files, which GitHub deletes after that. A new run builds new ones, and the release stops if npm has other content for that version. Then raise the version.
 
 ## License
 

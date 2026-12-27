@@ -2,9 +2,10 @@
 namespace npm
 
 /// What `dev.toml` says about npm. `folder` is that of the file, or where the program started without one.
-/// `packages` holds the names of all packages, each main package after those of its platforms.
+/// `packages` holds the names of all packages, each main package after those of its platforms. `mains`
+/// holds only the main ones.
 @derive(std.Eq, std.Show)
-pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub packages: Vec<str> }
+pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub packages: Vec<str>, pub mains: Vec<str> }
 
 fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { message: "$at $problem" } }
 
@@ -16,13 +17,16 @@ fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at
 pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
     let found = dev.config.extension_settings(start, "npm")?
     let at = found.label
-    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, packages: [] }
+    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, packages: [], mains: [] }
     for entry in found.entries {
         match entry.key {
             "client" => settings.client = client_of("$at.client", entry.value)?,
             "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
             "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
-            "package" => settings.packages = packages_of("$at.package", entry.value)?,
+            "package" => {
+                settings.packages = packages_of("$at.package", entry.value)?
+                settings.mains = mains_of("$at.package", entry.value)?
+            }
             _ => fail unknown_key(at, entry.key, "client, workflow, environment, package"),
         }
     }
@@ -64,6 +68,18 @@ fn packages_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invali
         for name in names_of(at, item)? {
             if all.contains(name) { fail invalid(at, "leads to the package $name twice.") }
             all.push(name.clone())
+        }
+    }
+    all
+}
+
+/// The names of the main packages in the list `value`.
+fn mains_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+    let all: Vec<str> = []
+    if value is .Array(items) {
+        for item in items {
+            let names = names_of(at, item)?
+            all.push(names[names.len() - 1].clone())
         }
     }
     all

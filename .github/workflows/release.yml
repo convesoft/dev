@@ -190,3 +190,35 @@ jobs:
       - run: dev release publish
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Installs the release from npm as a user does. The tag and the release exist by now, and stay if this
+  # fails. It uses the program of this release, because the pinned one can lack the command.
+  verify:
+    name: Verify on npm (${{ matrix.platform }})
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75 # dev-npm waits up to 30 minutes for each package.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-${{ matrix.platform }}
+          path: dist/verify
+      - run: |
+          chmod +x dist/verify/dev-npm
+          dist/verify/dev-npm verify "$(scripts/version.sh)" @convesoft/dev @convesoft/dev-npm

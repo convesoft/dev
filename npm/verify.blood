@@ -1,0 +1,258 @@
+/// Checks a published version: installs it from npm, and starts what it brings.
+namespace npm
+
+/// The longest time for a command with `--version`, or for Node to load a package.
+const LONGEST_RUN: u64 = 60 * SECOND
+
+/// The temporary folder of one check, and what asks and installs there.
+struct Site { client: Client, folder: str }
+
+fn Site.project(s: Site) -> str { "${s.folder}/project" }
+
+/// The options that keep a call of the client apart from the settings and the login of the user. npm finds
+/// its global settings from its prefix, so that file has an option of its own.
+// @mara implements REQ-NPM-VERIFY
+fn site_options(site: Site) -> Vec<str> {
+    if site.client is .Npm { ["$OWN_LOGIN${site.folder}/npmrc", "--globalconfig=${site.folder}/globalrc", "--prefix=${site.project()}", "--logs-max=0"] } else { ["--dir=${site.project()}"] }
+}
+
+/// The variables that do the same for pnpm. It ignores an option for the file with the login. Before it knew
+/// `PNPM_CONFIG_HOME`, it can still send a login that `pnpm login` saved.
+// @mara implements REQ-NPM-VERIFY
+fn site_variables(site: Site) -> Vec<str> {
+    if site.client is .Npm { [] } else { ["PNPM_CONFIG_NPMRC_AUTH_FILE=${site.folder}/npmrc", "PNPM_CONFIG_HOME=${site.folder}/config"] }
+}
+
+/// Runs a call of the client in the project, for as long as it takes.
+fn ask_at(site: Site, words: Vec<str>) -> Answer needs { Machine } fails { Failure, Stopped } { Machine.ask_in(site.project(), words, site_variables(site), .None)? ?? fail failure("${words[0]} did not end.") }
+
+/// Writes the empty project. Its settings outrank those of the user, and let only the package `name` run
+/// install scripts.
+// @mara implements REQ-NPM-VERIFY
+fn write_project(site: Site, name: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.make_dir_all(site.project())?
+        std.sys.write_text("${site.project()}/package.json", "{\"private\": true, \"allowScripts\": {\"$name\": true}}\n")?
+        if site.client is .Pnpm { std.sys.write_text("${site.project()}/pnpm-workspace.yaml", pnpm_settings(site.folder, name))? }
+    } catch { std.sys.IoError { path, kind } => fail failure("Cannot write $path: $kind.") }
+}
+
+/// The settings of the project for pnpm. By default, pnpm refuses a version of the last day, and fails if a
+/// dependency has an install script that nobody allowed.
+fn pnpm_settings(folder: str, name: str) -> str {
+    let lines: Vec<str> = ["allowBuilds:", "  \"$name\": true", "dangerouslyAllowAllBuilds: false", "strictDepBuilds: false", "ignoreScripts: false", "minimumReleaseAge: 0", "trustPolicy: \"off\"", "offline: false", "preferOffline: false", "optional: true", "nodeLinker: isolated", "updateNotifier: false"]
+    for place in ["store", "cache"] { lines.push("${place}Dir: \"$folder/$place\"") }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// The calls that install `name` in `version`, one after the other.
+///
+/// npm before version 12 lets every package run its install scripts. So it installs without them, and
+/// `npm rebuild` then runs those of this one package.
+// @mara implements REQ-NPM-VERIFY
+fn install_calls(site: Site, name: str, version: str) -> Vec<Vec<str>> {
+    let common = registry_options(site.client, name)
+    for option in site_options(site) { common.push(option.clone()) }
+    let starts: Vec<Vec<str>> = if site.client is .Npm {
+        for option in ["--cache=${site.folder}/cache", "--update-notifier=false", "--no-audit", "--no-fund"] { common.push(option.clone()) }
+        [["npm", "install", "$name@$version", "--ignore-scripts"], ["npm", "rebuild", "$name@$version", "--ignore-scripts=false"]]
+    } else { [["pnpm", "add", "$name@$version"]] }
+    let calls: Vec<Vec<str>> = []
+    for start in starts {
+        let words = start.clone()
+        for option in common { words.push(option.clone()) }
+        calls.push(words)
+    }
+    calls
+}
+
+/// All that a program wrote.
+fn output_of(answer: Answer) -> str {
+    let out = std.text.from_utf8_lossy(answer.out).trim()
+    if out.is_empty() { answer.err.clone() } else if answer.err.is_empty() { out } else { "$out\n${answer.err}" }
+}
+
+/// Whether the client did not find `name` in `version`. npm can show a version to one question and not yet to
+/// the next. pnpm breaks lines anywhere, so blanks do not count.
+// @mara implements REQ-NPM-VERIFY
+fn is_not_there(output: str, name: str, version: str) -> bool {
+    let text = ""
+    for part in output.lines() { text.push(part.replace(" ", "")) }
+    // What follows must not belong to the version.
+    text.contains("Nomatchingversionfoundfor$name@$version.") || text.contains("Nomatchingversionfoundfor$name@${version}while")
+}
+
+/// Installs `name`. Returns `false` if npm does not hand out the version yet.
+// @mara implements REQ-NPM-VERIFY
+fn install(site: Site, name: str, version: str) -> bool needs { Machine } fails { Failure, Stopped } {
+    for words in install_calls(site, name, version) {
+        let answer = ask_at(site, words)?
+        if answer.status == 0 { continue }
+        if is_not_there(output_of(answer), name, version) { return false }
+        fail failure("${words[0]} ${words[1]} ended with status ${answer.status}:\n${output_of(answer)}")
+    }
+    true
+}
+
+/// The answer to a question of `view`, asked without the settings and the login of the user.
+fn look_at(site: Site, name: str, version: str, field: str) -> Found needs { Machine } fails { Failure, Stopped } {
+    let words = view_call(site.client, name, version, field)
+    for option in site_options(site) { words.push(option.clone()) }
+    answer_to(site.client, name, words, .Some(Site { client: site.client, folder: site.folder.clone() })) { answer => try read_answer(answer) }?
+}
+
+/// Waits until npm shows `name` in `version`, at the latest until `end`.
+// @mara implements REQ-NPM-VERIFY
+fn wait_until_shown(site: Site, name: str, version: str, end: u64) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let is_first = true
+    while look_at(site, name, version, "version")? is .NoPackage | .NoVersion {
+        if std.sys.Clock.now() >= end { fail failure("npm does not show $name@$version yet. Run this again later.") }
+        if is_first { print("waiting until npm shows $name@$version")? }
+        is_first = false
+        Machine.pause(BETWEEN)?
+    }
+}
+
+/// The dependencies of `name` on exactly the same version, so on packages of the same release. A client
+/// leaves out an optional one that npm does not show yet, without a word.
+// @mara implements REQ-NPM-VERIFY
+fn siblings_of(site: Site, name: str, version: str) -> Vec<str> needs { Machine } fails { Failure, Stopped } {
+    let all: Vec<str> = []
+    for field in ["dependencies", "optionalDependencies"] {
+        if look_at(site, name, version, field)? is .Value { value: .Object { keys, values } } {
+            for i in 0..keys.len() { if values.get(i) is .Str { value: wanted } && wanted == version && is_name(keys.get(i)) && !all.contains(keys.get(i)) { all.push(keys.get(i).clone()) } }
+        }
+    }
+    all
+}
+
+/// The names of the commands that npm makes for `manifest`. It uses the last part of each name.
+// @mara implements REQ-NPM-VERIFY
+fn commands_of(name: str, manifest: std.json.Value) -> Vec<str> {
+    let all: Vec<str> = []
+    match manifest.get("bin") ?? .Null {
+        .Str { value: file } => if !file.is_empty() { all.push(last_part(name)) },
+        .Object { keys, .. } => for i in 0..keys.len() { all.push(last_part(keys.get(i))) },
+        _ => {}
+    }
+    all
+}
+
+fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether `target` in the `exports` of a package can lead Node to a file. TypeScript alone reads `types`.
+fn leads_to_file(target: std.json.Value) -> bool {
+    match target {
+        .Str { .. } => true,
+        .List { items } => {
+            for i in 0..items.len() { if leads_to_file(items.get(i)) { return true } }
+            false
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if keys.get(i) != "types" && leads_to_file(values.get(i)) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Whether `import` of the package itself can find a file. `files` are those beside its `package.json`.
+// @mara implements REQ-NPM-VERIFY
+fn has_entry(manifest: std.json.Value, files: Vec<str>) -> bool {
+    let exports = manifest.get("exports") ?? .Null
+    if exports is .Object { keys, .. } && keys.len() > 0 && keys.get(0).starts_with(".") { return leads_to_file(exports.get(".") ?? .Null) }
+    if exports != .Null { return leads_to_file(exports) }
+    if !text_in(manifest, "main").is_empty() { return true }
+    files.contains("index.js") || files.contains("index.json") || files.contains("index.node")
+}
+
+/// Whether `text` has `version` as a whole word, or after a `v`. In `1.2.3-rc.1`, there is no 1.2.3.
+// @mara implements REQ-NPM-VERIFY
+fn has_version(text: str, version: str) -> bool {
+    let word = ""
+    for c in "$text ".chars() {
+        let belongs = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '+' || c == '_'
+        if belongs {
+            word.push(std.text.from_utf8_lossy([c.to_u8()]))
+            continue
+        }
+        while word.ends_with(".") { word = word[0..word.len() - 1].clone() }
+        if word == version || word == "v$version" { return true }
+        word = ""
+    }
+    false
+}
+
+/// Runs `words` in the project, and returns what they wrote. `what` names them in a message.
+// @mara implements REQ-NPM-VERIFY
+fn try_out(site: Site, what: str, words: Vec<str>) -> str needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask_in(site.project(), words, [], .Some(LONGEST_RUN))? ?? fail failure("$what did not end within a minute.")
+    let output = output_of(answer)
+    if answer.status != 0 { fail failure("$what ended with status ${answer.status}${if output.is_empty() { " and wrote nothing." } else { ":\n$output" }}") }
+    output
+}
+
+/// Tries what the installed package `name` brings, and says what that was.
+// @mara implements REQ-NPM-VERIFY
+fn try_package(site: Site, name: str, version: str) -> str needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let folder = "${site.project()}/node_modules/$name"
+    let text = std.sys.Fs.read_text(std.path.join(folder, "package.json")) catch { _ => fail failure("it was installed without a readable package.json.") }
+    let manifest: std.json.Value = std.json.decode(text) catch { std.json.Bad { .. } => fail failure("its package.json is not valid JSON.") }
+    let found = text_in(manifest, "version")
+    if found != version { fail failure("the installed package.json has the version \"$found\".") }
+    let commands = commands_of(name, manifest)
+    if !commands.is_empty() {
+        for command in commands {
+            let output = try_out(site, "$command --version", ["${site.project()}/node_modules/.bin/$command", "--version"])?
+            if !has_version(output, version) { fail failure("$command --version does not print $version${if output.is_empty() { ". It wrote nothing." } else { ", but:\n$output" }}") }
+        }
+        let calls = ["$command --version" for command in commands]
+        return "${std.text.join(calls, ", ")} printed the version"
+    }
+    let files = [entry.name.clone() for entry in std.sys.Fs.list(folder) ?? []]
+    if !has_entry(manifest, files) { return "installed. It has no command and no entry point for Node, so nothing ran" }
+    // A package can keep Node busy, so this ends it.
+    let _ = try_out(site, "node", ["node", "--input-type=module", "--eval", "await import(\"$name\"); process.exit(0)"])?
+    "Node can import it"
+}
+
+/// Checks the package `name` in a temporary folder of its own, and says what it checked.
+// @mara implements REQ-NPM-VERIFY
+fn verify_one(client: Client, name: str, version: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
+    let temporary = private_folder()?
+    defer std.r#test.TempDir.close_quiet(move temporary)
+    let site = Site { client, folder: temporary.path().clone() }
+    write_project(site, name)?
+    let end = std.sys.Clock.now() + LONGEST_WAIT
+    wait_until_shown(site, name, version, end)?
+    for sibling in siblings_of(site, name, version)? { wait_until_shown(site, sibling, version, end)? }
+    while !install(site, name, version)? {
+        if std.sys.Clock.now() >= end { fail failure("npm does not hand out $name@$version yet. Run this again later.") }
+        Machine.pause(BETWEEN)?
+    }
+    try_package(site, name, version)?
+}
+
+/// Checks `version` of the packages `names`, or of each main package in `settings`.
+// @mara implements REQ-NPM-VERIFY
+pub fn verify(settings: Settings, version: str, names: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
+    let wanted = if names.is_empty() { settings.mains.clone() } else { names.clone() }
+    if wanted.is_empty() { fail failure("dev.toml names no package. Name them after the version, or add [[extension.npm.package]] with name = \"@me/tool\".") }
+    check_client(settings.client)?
+    let failed: Vec<str> = []
+    for name in wanted {
+        let result = verify_one(settings.client, name, version) catch {
+            Failure { message } => {
+                std.sys.Stdio.eprintln("FAILED $name@$version: $message")
+                failed.push("$name@$version")
+                continue
+            }
+            _ => ?,
+        }
+        print("ok $name@$version: $result")?
+    }
+    if !failed.is_empty() { fail failure("${failed.len()} of ${wanted.len()} packages failed: ${std.text.join(failed, " ")}") }
+}
