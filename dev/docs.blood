@@ -1,0 +1,37 @@
+/// Finds the documentation that was installed with this program.
+namespace dev.docs
+
+/// The `dev/docs` of this version in a folder above `program`. Packages of one scope lie beside each
+/// other, and `dev` is the one with the documentation. A plain `docs` could be that of a project.
+fn above(program: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = program.clone()
+    loop {
+        folder = std.path.parent(folder) catch { NotFound {} => return .None }
+        let docs = std.path.join(folder, "dev/docs")
+        let version = std.sys.Fs.read_text(std.path.join(docs, "VERSION")) ?? ""
+        if version.trim() == "dev ${dev.help.VERSION}" { return .Some(docs) }
+    }
+}
+
+/// The folder with the documentation of this version, or its web page. `programs` holds the paths of
+/// this program. One that is not absolute says nothing.
+// @mara implements REQ-HELP-DOCS
+fn place(programs: Vec<str>) -> str needs { std.sys.Fs } {
+    for program in programs {
+        if program.starts_with("/") && above(program) is .Some(docs) { return docs }
+    }
+    "https://github.com/convesoft/dev/tree/v${dev.help.VERSION}/docs"
+}
+
+/// Where the documentation of this version is. The launcher of the npm package starts the program by
+/// a path beside its own package, and a link in that path can lead elsewhere. So the path in `argv[0]`
+/// counts too.
+// @mara implements REQ-NPM-DOCS
+pub fn find() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let programs: Vec<str> = []
+    if (try std.sys.Process.self_path()) is .Ok(path) { programs.push(path.clone()) }
+    if std.sys.Env.arg0_bytes() is .Some(name) {
+        if (try name.to_str()) is .Ok(path) { programs.push(path.clone()) }
+    }
+    place(programs)
+}

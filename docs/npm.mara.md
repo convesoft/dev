@@ -6,7 +6,7 @@
 | --- | --- |
 | `@convesoft/dev-linux-x64` | The static program for x86-64 |
 | `@convesoft/dev-linux-arm64` | The static program for ARM64 |
-| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it |
+| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it, and `docs/` |
 | `@convesoft/dev-npm` | `npm/dev-npm.mjs`, which publishes the tarballs of any repository |
 
 With `@convesoft/dev`, npm installs only the platform package that fits the machine.
@@ -19,7 +19,7 @@ node npm/dev-npm.mjs publish 0.3.0 dist/npm --dry-run    # shows what it would p
 node npm/dev-npm.mjs publish 0.3.0 dist/npm              # publishes it
 ```
 
-As the `publish` command of `[release]`, this is `node npm/dev-npm.mjs publish {version} dist/npm`. It runs from the checkout, because this repository cannot install its own unpublished version. Another repository runs the package `@convesoft/dev-npm` in a fixed version, as [npm/dev-npm.md](../npm/dev-npm.md) shows.
+As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. It runs the installed `@convesoft/dev-npm` in the version that `.github/tools` pins, as in any other repository. The README of that package, `npm/dev-npm.md`, shows how.
 
 The program drops the settings of npm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. The program asks the registry with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
 
@@ -41,6 +41,21 @@ npm accepts a Trusted Publisher only for a package that exists. So the first ver
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
 `scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, the main package, which depends optionally on exactly this version of both, and `@convesoft/dev-npm`, which depends on nothing. Each package has both licences, and each program has its third-party notices. The version is the one that the program for this machine prints. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of the program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
+
+---
+
+<a id="01MAW63AC3T08CC12D9BAJYSD5"></a>
+
+### Ship the documentation with the command
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-DOCS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`@convesoft/dev` holds every file of `docs/`, and `docs/VERSION` with what `dev --version` prints. Packing fails if one is missing from the tarball. `dev --help` finds them in the folders that npm and pnpm make.
 
 ---
 
@@ -113,6 +128,28 @@ Rejected:
 - `process.execve` of Node: it needs Node 22.15 or later. Node also stops ignoring signals that the caller ignored, as `nohup` does, ignores SIGPIPE, raises the limit of open files and changes arguments that are not UTF-8. The program inherits all of that.
 - A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
 - An install script that replaces the launcher with the program: many people turn install scripts off.
+
+---
+
+<a id="01MAW63AC3QSQY939892P7K8DY"></a>
+
+### Find the documentation from the path of the program
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-DOCS-LOOKUP |
+| Status | Accepted |
+| Justifies | [REQ-HELP-DOCS](command-line.mara.md#01MAW63AC3JCC6FM41Y83N00AM) |
+| Justifies | [REQ-NPM-DOCS](#01MAW63AC3T08CC12D9BAJYSD5) |
+
+`dev` looks for `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`. So `dev` needs to know nothing about package managers, and the lookup also works if the program lies in the same package as `docs`.
+
+If a package manager puts the platform package further up than `@convesoft/dev`, the help names the web page.
+
+Rejected:
+
+- A variable from the launcher: every command that `dev` runs would see it, also a `dev` of another installation.
+- The documentation in each platform package: it would be there twice, and not in the package that people look at.
 
 ---
 

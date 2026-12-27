@@ -58,6 +58,11 @@ program arm64 arm64 b700
 sed "s/@VERSION@/$version/g" npm/dev.sh >"$new/main/dev.sh"
 sed "s/@VERSION@/$version/g" npm/dev-npm.mjs >"$new/tool/dev-npm.mjs"
 chmod 755 "$new/main/dev.sh" "$new/tool/dev-npm.mjs"
+# `dev --help` names this folder only if VERSION holds what the program prints.
+cp -R docs "$new/main/docs"
+chmod -R u+w "$new/main/docs"
+echo "$printed" >"$new/main/docs/VERSION"
+chmod -R u=rwX,go=rX "$new/main/docs"
 
 # manifest FOLDER NAME DESCRIPTION FIELDS
 manifest() {
@@ -93,5 +98,14 @@ for name in dev-linux-x64 dev-linux-arm64 dev dev-npm; do
 		exit 1
 	fi
 done
+# npm leaves out some files without a word, such as links.
+packed="$(tar --quoting-style=literal -tzf "$new/npm/convesoft-dev-$version.tgz")"
+pages="$(find docs ! -type d)"
+while IFS= read -r page; do
+	if ! grep -Fxq -- "package/$page" <<<"$packed"; then
+		echo "$page is missing from convesoft-dev-$version.tgz." >&2
+		exit 1
+	fi
+done <<<"docs/index.mara.md"$'\n'"docs/VERSION"$'\n'"$pages"
 rm -rf "$directory/npm"
 mv -T "$new/npm" "$directory/npm"
