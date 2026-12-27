@@ -491,8 +491,9 @@ class Init(DevTest):
     # @mara verifies REQ-NPM-INIT
     def test_publisher_waits_until_npm_shows_the_package(self):
         repository = self.repository()
-        status, shown = repository.init(HIDDEN="1")
+        status, shown = repository.init(HIDDEN="2")
         self.assertEqual(status, 0, shown)
+        self.assertEqual(shown.count(f"waiting until npm shows {NEW[0]}. This can take several minutes."), 1, shown)
         self.assertEqual(repository.publishers(), {name: [OWN] for name in NEW})
 
     # @mara verifies REQ-NPM-INIT
