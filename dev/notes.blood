@@ -180,18 +180,29 @@ fn line_of(commit: Commit, kind: Kind) -> str {
     "- $start${literal(found.about)} (${commit.hash})"
 }
 
-/// The person in `line`, if it is like `Co-authored-by: Name <address>`.
+/// The person in `line`, if it is like `Co-authored-by: Name <address>`. With several addresses, it is
+/// not clear what the name is.
 fn co_author(line: str) -> Option<Person> {
     if !std.text.ascii_lower_str(line).starts_with(CO_AUTHOR) { return .None }
     let text = line[CO_AUTHOR.len()..line.len()].trim()
     let parts = text.split("<")
     let last = parts[parts.len() - 1].clone()
-    if parts.len() < 2 || !last.ends_with(">") { return .None }
+    if parts.len() != 2 || !last.ends_with(">") { return .None }
     .Some(Person { name: text[0..text.len() - last.len() - 1].clone(), mail: last[0..last.len() - 1].trim() })
 }
 
 fn is_program(person: Person) -> bool {
     std.text.ascii_lower_str(person.name).contains("[bot]") || std.text.ascii_lower_str(person.mail).starts_with("noreply@")
+}
+
+/// Whether `name` holds an email address, which must not appear in the notes.
+fn has_address(name: str) -> bool {
+    let after_text = false
+    for c in name.chars() {
+        if c == '@' && after_text { return true }
+        after_text = c != ' '
+    }
+    false
 }
 
 /// The names of the people who made `commits`, each once and in alphabetical order.
@@ -207,7 +218,7 @@ fn names_of(commits: Vec<Commit>) -> Vec<str> {
     let names: Vec<str> = []
     for person in people {
         let name = plain(person.name)
-        if !is_program(person) && !name.is_empty() && !names.contains(name) { names.push(name) }
+        if !is_program(person) && !has_address(name) && !name.is_empty() && !names.contains(name) { names.push(name) }
     }
     names.sort_by { a, b =>
         let order = std.text.cmp(std.text.lower(a), std.text.lower(b))

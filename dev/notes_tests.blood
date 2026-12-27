@@ -114,7 +114,7 @@ test "the notes thank each person once" {
 // @mara verifies REQ-RELEASE-NOTES
 test "the notes thank no program and nothing without a name" {
     assert names_of([by("helper[bot]", "1+helper[bot]@x.y", "a"), by("Helper[Bot]", "h@x.y", "b"), by("Agent", "noreply@x.y", "c"), by("Agent", "NoReply@x.y", "d"), by(" \u{a0}", "e@x.y", "e")]).is_empty()
-    for line in ["Co-authored-by: Agent <noreply@x.y>", "Co-authored-by: helper[bot] <h@x.y>", "Co-authored-by: <h@x.y>", "Co-authored-by: Bea", "Co-authored-by: Bea <b@x.y", "Co-authored-by:", "  Co-authored-by: Bea <b@x.y>", "> Co-authored-by: Bea <b@x.y>", "Reviewed-by: Bea <b@x.y>"] {
+    for line in ["Co-authored-by: Agent <noreply@x.y>", "Co-authored-by: helper[bot] <h@x.y>", "Co-authored-by: <h@x.y>", "Co-authored-by: Bea", "Co-authored-by: Bea <b@x.y", "Co-authored-by:", "  Co-authored-by: Bea <b@x.y>", "> Co-authored-by: Bea <b@x.y>", "Reviewed-by: Bea <b@x.y>", "Co-authored-by: Ada <a@x.y>, Bea <b@x.y>", "Co-authored-by: Ada <a@x.y>\rCo-authored-by: Bea <b@x.y>", "Co-authored-by: a@x.y, Bea <b@x.y>", "Co-authored-by: b@x.y <b@x.y>"] {
         assert names_of([commit("1", "fix: a\n\n$line")]).is_empty()
     }
     assert names_of([commit("1", "Co-authored-by: Bea <b@x.y>")]).is_empty()

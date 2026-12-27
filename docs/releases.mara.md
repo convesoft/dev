@@ -172,7 +172,7 @@ The notes are Markdown. The title has the version and the date of the released c
 
 The notes list every commit since the last release with its short hash, each once: first the breaking changes, then the features, the fixes and all others. The first three leave out the type and show the scope in bold. Everything else in a first line shows as it was written, except that `#12` stays a link, and an `@name` notifies nobody. The notes of a prerelease start at the last tag, which can be a prerelease too.
 
-The last section thanks the authors of these commits and the people in the `Co-authored-by:` lines of their messages. It has each name once, in alphabetical order. As for a breaking change, such a line counts anywhere after the first one, but not if it is indented. Names with `[bot]` and addresses that start with `noreply@`, such as those of coding agents, are left out. For authors, the names in `.mailmap` count. A section without entries is missing.
+The last section thanks the authors of these commits and the people in the `Co-authored-by:` lines of their messages. It has each name once, in alphabetical order. As for a breaking change, such a line counts anywhere after the first one, but not if it is indented. Names with `[bot]` and addresses that start with `noreply@`, such as those of coding agents, are left out. So is a name that holds an email address, and a line with several addresses. For authors, the names in `.mailmap` count. A section without entries is missing.
 
 ---
 
