@@ -239,7 +239,9 @@ class Pack(PackTest):
             ({"files": ["dist", "lib/**/*.js"]}, '@me/tool has nothing for lib/**/*.js, which "files"'),
             ({"exports": {"./*": "./lib/*.js"}}, '@me/tool has nothing for ./lib/*.js, which "exports"'),
             ({"imports": {"#help": "./dist/help.js"}}, '@me/tool lacks ./dist/help.js, which "imports"'),
+            ({"imports": {"#folder": "./dist"}}, '@me/tool lacks ./dist, which "imports"'),
             ({"dependencies": {"near": "../near"}}, '@me/tool depends on near as "../near"'),
+            ({"dependencies": {"near": "near-1.0.0.tgz"}}, '@me/tool depends on near as "near-1.0.0.tgz"'),
             ({"publishConfig": {"tag": "beta"}}, '@me/tool names the dist-tag "beta" in its package.json'),
         ]
         for fields, message in cases:
@@ -249,7 +251,7 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
-        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other"}, "files": ["dist/**/*.js", "!dist/**/*.map"]}):
+        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}}):
             with self.subTest(fields):
                 self.library(**fields)
                 self.packed()
@@ -261,6 +263,7 @@ class Pack(PackTest):
     def test_library_in_a_workspace_follows_the_rules_of_the_repository(self):
         self.write("package.json", {"private": True, "workspaces": ["packages/*"]})
         self.write(".npmignore", "private.txt\n")
+        self.write(".npmrc", "include-workspace-root=true\n")
         for file in ("package.json", "index.js", "private.txt"):
             self.write(f"packages/library/{file}", {"name": "library", "version": "0.0.0"} if file == "package.json" else "")
         self.declare('name = "library"\nfrom = "packages/library"\n')
@@ -275,6 +278,13 @@ class Pack(PackTest):
         ran = self.pack()
         self.assertEqual(ran.returncode, 1)
         self.assertIn("/out/npm is in out, which goes into second. Pack into another folder.", ran.stderr)
+        self.write("out/npm/input.tgz", "input")
+        self.declare('name = "second"\nfiles = ["out/npm/input.tgz"]\n')
+        ran = self.pack()
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("second would hold out/npm/input.tgz, which is in ", ran.stderr)
+        self.assertEqual(os.listdir(self.tarballs), ["input.tgz"])
+        os.unlink(self.tarballs / "input.tgz")
         self.declare('name = "whole"\nfrom = "out"\n')
         self.packed()
         ran = self.pack()
@@ -389,6 +399,11 @@ class Pack(PackTest):
                 ran = self.pack()
                 self.assertEqual(ran.returncode, 1)
                 self.assertIn(message, ran.stderr)
+        # The same holds for a second program.
+        shutil.move(file, file.with_name("second"))
+        self.program(f"linux-{OWN}", libc="-musl")
+        self.declare(self.tool("shell", [platform], 'platform_files = ["dist/{platform}/second"]\n'))
+        self.assertIn(f"second is not a program for {platform}, {message}", self.pack().stderr)
 
 
 class LaunchTest(PackTest):
