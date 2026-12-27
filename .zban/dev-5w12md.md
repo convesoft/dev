@@ -1,6 +1,6 @@
 ---
 title: Release zban with dev instead of Nx
-status: draft
+status: in-progress
 type: task
 parent: dev-kxj5m7
 blocked_by:
@@ -38,3 +38,5 @@ The file `release.yml` and the environment `npm`, which the Trusted Publishers o
 ## Done when
 
 - [ ] A dry run on `main` passes, and the next release of zban went through `dev release publish`
+
+Started on 2026-12-27 in a thread of its own in zban, after `zb-ry54d2` was done there. Beyond the plan above, zban also drops `.berth.toml`, and its CI runs an installed, cached `dev`.
