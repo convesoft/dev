@@ -147,11 +147,11 @@ A described feature is built only when a named repository needs it. Each version
 
 Version 1.0.0 means three things:
 
-- zban, nx-rust and mara release with `dev`.
+- zban and mara release with `dev`.
 - The built-in queue has replaced Berth.
 - `dev.toml` and the JSON output change only with a new major version.
 
-Running monorepos without Nx is not part of it, nor is any feature that no named repository needs. Berth does not move its releases to `dev`, because the queue replaces it.
+Running monorepos without Nx is not part of it, nor is any feature that no named repository needs. nx-rust does not have to move either, because it may end when mara and ripple no longer need it. Berth does not move its releases to `dev`, because the queue replaces it.
 
 ---
 
