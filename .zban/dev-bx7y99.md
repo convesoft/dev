@@ -26,6 +26,8 @@ Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settin
 
 Not planned: reading the code to find dependencies, storing the output of builds, and installing tools such as Node or Python. These are what makes Nx complicated. Cargo, Go and Turbo have caches for builds.
 
+A `dev.toml` that is in a folder today becomes a project without a transition. The operator decided this on 2026-12-27, because only their own repositories use `dev` so far.
+
 Considered and dropped: a list of the projects at the root. The `dev.toml` in the folder says the same.
 
 ### Skip what already passed
@@ -51,7 +53,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 ## Open questions
 
-- A repository can have a `dev.toml` in a folder today, and the root does not run it. How does `dev` handle such a repository after the change?
 - Which monorepo is the first? mara needs no projects (dev-5e2vdh), and ADR-BUILD-ON-DEMAND requires a named repository.
 - When does the repository's own task run if only affected projects run?
 - What is the option for affected projects called? `--affected` leaves `dev` before 1.0 (dev-yw30x7).
