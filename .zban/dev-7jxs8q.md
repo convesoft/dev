@@ -89,3 +89,34 @@ The operator wants `direct` for `dev` too, with a command in the README that app
 - npm did not accept the approval for a package from a local file, so test `direct` with a registry.
 - mise does not run install scripts unless the tool has `allow_builds`, by its documentation. Not tried.
 - The CI of this repository installs with `npm ci --ignore-scripts`, so it needs a change before `dev` becomes `direct`.
+
+## Names of the platforms
+
+The operator agreed to this rule on 2026-12-27. A platform is `os-cpu` or `os-cpu-libc`, in the words of npm and Node:
+
+| Part | Values | In `package.json` |
+| --- | --- | --- |
+| `os` | `linux`, `darwin`, `win32` | `os` |
+| `cpu` | `x64`, `arm64` | `cpu` |
+| `libc`, only on Linux | `gnu`, `musl`, or left out | `libc`: `glibc`, `musl`, or not set |
+
+- The name of a platform package is the main name, `-` and the platform, such as `@convesoft/mara-linux-x64-gnu`. The published packages already have these names.
+- `{platform}` in a path is the same word: `dist/{platform}/zban` is `dist/linux-x64/zban`.
+- Any other word is an error that names the accepted form.
+
+A static program has no `libc`, because it runs on every Linux. With `musl`, npm would install it only on systems such as Alpine.
+
+Rejected: the target triples of Rust. They mean nothing to npm, the packages would have other names than their platforms, and `musl` in a triple does not say whether the program is static. So `dev npm` does not translate them. For comparison:
+
+| Rust target | Platform |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | `linux-x64-gnu` |
+| `aarch64-unknown-linux-gnu` | `linux-arm64-gnu` |
+| `x86_64-unknown-linux-musl`, static | `linux-x64` |
+| `aarch64-unknown-linux-musl`, static | `linux-arm64` |
+| `x86_64-apple-darwin` | `darwin-x64` |
+| `aarch64-apple-darwin` | `darwin-arm64` |
+
+A build with Cargo copies its program from `target/TARGET/release/` to the folder of the platform.
+
+- [ ] The build folders of this repository change from `dist/x86_64` and `dist/arm64` to `dist/linux-x64` and `dist/linux-arm64`. The files on GitHub keep their names, such as `dev-VERSION-linux-x86_64.tar.gz`
