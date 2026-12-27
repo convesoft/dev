@@ -22,7 +22,7 @@ For each repository, the operator agrees on a plan first. Then a dedicated threa
 
 | Repository | State on 2026-12-27 |
 | --- | --- |
-| dev | `t3.json` is deleted |
-| zban | The plan is agreed. It starts after zban #134 is merged, because both may change `AGENTS.md` |
-| berth, nx-rust, mara | Next, one at a time, each with its own plan. mara keeps `t3.json` for its worktree hook |
+| dev | Done: `t3.json` is deleted |
+| zban, berth, mara | Done: zban #136, berth #18, mara #440 |
+| nx-rust | nx-rust #193 is in review |
 | ripple | Not cloned on the development machine |

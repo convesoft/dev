@@ -14,12 +14,16 @@
 Flags of `dev` come before `--`. Everything else belongs to the task.
 
 ```sh
-dev test tests/slots.rs
+dev test slots
 dev test -- --nocapture
 dev build --variant release
 dev test --project core
 dev checks --affected --plan --json
 ```
+
+`dev` passes arguments on unchanged, and the task's own command decides what they mean. `cargo nextest run`, for example, takes a part of a test's name and not the path of a file.
+
+A command runs in the repository root, even if you call `dev` from another directory. So write a relative path from the root, or an absolute one.
 
 ## Requirements
 

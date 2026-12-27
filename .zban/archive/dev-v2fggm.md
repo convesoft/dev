@@ -1,12 +1,13 @@
 ---
 title: Run the daily commands of zban through dev
-status: in-progress
+status: done
 type: task
 priority: high
 parent: dev-xkd8qa
 blocked_by:
   - dev-4jphbz
 created_at: 2026-12-26T21:57:15Z
+closed_at: 2026-12-27T10:13:23Z
 ---
 
 Goal: zban's daily commands give the same results through `dev`.
@@ -31,7 +32,7 @@ The Rust example in the documentation is not zban's configuration. zban uses `ca
 - [x] Compare exit status, output and test counts for a pass and for a failure of each command
 - [x] Compare the time of `dev test` with the direct command
 - [x] Interrupt a running test and a queued benchmark, and check that nothing keeps running
-- [ ] Ask the operator, then open the pull request in zban
+- [x] Ask the operator, then open the pull request in zban
 
 ## Done when
 
@@ -90,3 +91,9 @@ run = "node reference/cli.mjs"
 ```
 
 The commands on the Blood branch of zban, settled apart from review findings: setup is `pnpm install --frozen-lockfile`, `scripts/blood pkg fetch` and `rustup toolchain install`, build is `scripts/blood build`, test is `scripts/test.sh`. Check, assumptions, benchmark and the three `verify` commands (contracts, cli, guards) are scripts in `package.json`.
+
+## Summary of Changes
+
+zban #136 is merged: `dev.toml` replaces `t3.json`, for the commands of the Blood port. Each of the seven old commands and the build gave the same exit status, results and test counts through `dev`, for a pass and for a failure. `dev checks` passed with 167 Blood tests, 117 Rust tests and 32 contracts. All 47 guards were caught, in three calls side by side. The call of `dev verify guards` without a pattern was not run in full.
+
+Found there: a relative path in an argument starts from the repository root and not from the directory of the caller. `docs/command-line.mara.md` says so now.

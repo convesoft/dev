@@ -16,7 +16,7 @@ These calls replace the command names that repositories registered in `t3.json`:
 
 | Old name | With `dev` |
 | --- | --- |
-| `test:files` | `dev test <paths>` |
+| `test:files` | `dev test <paths>`, if the test tool takes paths |
 | `test:affected` | `dev test --affected` |
 | `test:regression` | `dev test --variant regression` |
 | `check:assumptions` | `dev check --variant assumptions` |
