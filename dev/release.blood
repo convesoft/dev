@@ -1,0 +1,194 @@
+/// Plans a release of the whole repository.
+namespace dev.release
+
+/// The next release, and what makes it. `since` is the tag at which the notes start. `apply` and
+/// `publish` hold the steps that `dev release apply` and `dev release publish` run.
+pub struct Release {
+    pub version: semver.Version,
+    pub tag: str,
+    pub since: Option<str>,
+    pub notes: str,
+    pub apply: Vec<dev.plan.Step>,
+    pub publish: Vec<dev.plan.Step>,
+}
+
+/// What a release command finds. `Never` is a repository whose manifest has the version 0.0.0.
+/// `Nothing` has the tag of the last release.
+pub enum Outcome { Never, Nothing { last: str }, Next { release: Release } }
+
+/// `outcome` for a repository whose manifest has the version `current`.
+pub struct Plan { pub current: semver.Version, pub outcome: Outcome }
+
+fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
+
+/// The `[release]` section of `config`.
+pub fn section(config: dev.config.Config) -> dev.config.Release fails { dev.version.Refused } {
+    let .Some(found) = config.release else { fail refused("dev.toml declares no release. Add [release] with tag and read_version") }
+    found.clone()
+}
+
+fn tag_of(pattern: dev.version.Pattern, version: semver.Version) -> str fails { dev.version.Refused } {
+    pattern.tag(version) catch { dev.version.Invalid { problem } => fail refused("version $version $problem") }
+}
+
+/// `commands` with `version` in place of each `{version}`. They are words already, so no version can
+/// add one.
+fn with_version(commands: Vec<dev.config.Command>, version: semver.Version) -> Vec<dev.config.Command> {
+    let text = version.to_str()
+    [dev.config.Command { words: [word.replace(dev.version.PLACE, text) for word in command.words] } for command in commands]
+}
+
+fn reading(config: dev.config.Config, declared: dev.config.Release) -> dev.plan.Step {
+    dev.plan.own(config.root, "read_version", declared.read_version, config.env)
+}
+
+/// The version that `read_version` prints.
+fn version_in(output: Vec<u8>) -> semver.Version fails { dev.version.Refused } {
+    let text = std.text.from_utf8_lossy(output).trim()
+    let found = dev.version.read(text) catch { dev.version.TooHigh {} => fail refused("the version $text from read_version ${dev.version.TOO_HIGH}") }
+    let .Some(version) = found else { fail refused("read_version must print only a semantic version such as 1.2.3, but it printed ${dev.call.to_shell([dev.notes.plain(text)])}") }
+    version
+}
+
+/// The steps that write `version` into the manifest and read it again. There are none without `set_version`.
+fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version: semver.Version) -> Vec<dev.plan.Step> {
+    if declared.set_version.is_empty() { return [] }
+    let check = reading(config, declared)
+    check.after = [0]
+    [dev.plan.own(config.root, "set_version", with_version(declared.set_version, version), config.env), check]
+}
+
+/// The name of the step that creates the GitHub release.
+const GITHUB: str = "github_release"
+
+/// What to publish, and where. The tag goes to `commit`, which can be any revision.
+@derive(std.Eq)
+struct Target { version: semver.Version, tag: str, commit: str, remote: str, notes: str }
+
+/// The steps that publish `target`, in the order of ADR-TAG-FIRST.
+///
+/// `gh` looks for the files of each pattern in `assets` itself.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements ADR-TAG-FIRST
+// @mara implements ADR-RELEASE-GH
+fn publish_steps(config: dev.config.Config, declared: dev.config.Release, target: Target) -> Vec<dev.plan.Step> {
+    let Target { version, tag, commit, remote, notes } = target.clone()
+    // The user's configuration could sign the tag, which can ask for a password. It could also push
+    // other references, or this one under another name, and send options that the remote refuses. For a
+    // mirror, Git accepts no names at all.
+    let ref = "refs/tags/$tag"
+    let push: Vec<str> = ["git", "-c", "remote.$remote.mirror=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--no-signed", "--no-recurse-submodules", "--", remote.clone(), "$ref:$ref"]
+    let tagging: Vec<dev.config.Command> = [
+        dev.config.Command { words: ["git", "tag", "--no-sign", "--", tag.clone(), commit.clone()] },
+        dev.config.Command { words: push },
+    ]
+    let steps: Vec<dev.plan.Step> = [dev.plan.own(config.root, "tag", tagging, [])]
+    if !declared.publish.is_empty() { steps.push(dev.plan.own(config.root, "publish", with_version(declared.publish, version), config.env)) }
+    let words: Vec<str> = ["gh", "release", "create", "--verify-tag", "--title", tag.clone(), "--notes", notes.clone()]
+    if version.is_prerelease() { words.push("--prerelease") }
+    words.push("--")
+    words.push(tag.clone())
+    for file in declared.assets { words.push(file.clone()) }
+    steps.push(dev.plan.own(config.root, GITHUB, [dev.config.Command { words }], []))
+    for i in 1..steps.len() { steps[i].after = [i - 1] }
+    steps
+}
+
+/// The next release of the repository, as `want` asks for it. It runs `read_version` and asks Git,
+/// and changes nothing.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-NEVER
+// @mara implements REQ-RELEASE-NOTES
+// @mara enforces ADR-RELEASE-FACTS
+pub fn plan(config: dev.config.Config, want: dev.version.Want) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let declared = section(config)?
+    let current = version_in(dev.execute.output_of(reading(config, declared))?)?
+    if dev.version.is_never(current) {
+        if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
+        return Plan { current, outcome: .Never }
+    }
+    let known = dev.history.read(config.root, declared.tag)?
+    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
+    let commits = dev.history.commits(config.root, known.head, last)?
+    if commits.is_empty() { if last is .Some(tag) { return Plan { current, outcome: .Nothing { last: tag.clone() } } } }
+    let facts = dev.version.Facts { manifest: current.clone(), pattern: declared.tag.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
+    let version = dev.version.next(facts, want)?
+    let since = last.clone()
+    if version.is_prerelease() {
+        if dev.version.highest(known.contained) is .Some(newest) { since = .Some(tag_of(declared.tag, newest)?) }
+    }
+    let notes = dev.notes.write(if since == last { commits } else { dev.history.commits(config.root, known.head, since)? })
+    let tag = tag_of(declared.tag, version)?
+    let apply = apply_steps(config, declared, version)
+    // The release pull request makes the commit that gets the tag, so its ID is not known yet.
+    let publish = publish_steps(config, declared, Target { version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: known.remote.clone() ?? "origin", notes: notes.clone() })
+    Plan { current, outcome: .Next { release: Release { version, tag, since, notes, apply, publish } } }
+}
+
+/// Why nothing happens, if that is so.
+pub fn idle(plan: Plan) -> Option<str> {
+    match plan.outcome {
+        .Never => .Some("this repository is not released, because the version in its manifest is 0.0.0"),
+        .Nothing { last } => .Some("nothing to release, because there is no commit since $last"),
+        .Next { release: _ } => .None,
+    }
+}
+
+/// The steps of `publish` for a person. The notes would make the command for GitHub unreadable.
+fn show_publish(steps: Vec<dev.plan.Step>) -> str {
+    let shown = steps.clone()
+    for i in 0..shown.len() {
+        // A declared command can have the same words, but its step has another name.
+        if shown[i].task != GITHUB { continue }
+        let words = shown[i].commands[0].words.clone()
+        for k in 1..words.len() { if words[k - 1] == "--notes" { shown[i].commands[0].words[k] = "NOTES" } }
+    }
+    dev.preview.text(shown)
+}
+
+// @mara implements REQ-RELEASE-PLAN
+pub fn text(plan: Plan) -> str {
+    if idle(plan) is .Some(why) { return why }
+    let .Next { release } = plan.outcome else { return "" }
+    let start = if release.since is .Some(tag) { "since $tag" } else { "of the first release" }
+    let apply = if release.apply.is_empty() { "nothing to run, because [release] has no set_version" } else { dev.preview.text(release.apply) }
+    """
+    current version: ${plan.current}
+    next version: ${release.version}
+
+    NOTES $start:
+
+    ${release.notes}
+
+    dev release apply:
+
+    $apply
+
+    dev release publish:
+
+    ${show_publish(release.publish)}
+    """
+}
+
+/// The facts of `text`. Without a next release, `next` and `tag` are missing and the lists are empty.
+@derive(std.Json)
+struct Shown { current: str, next: Option<str>, tag: Option<str>, prerelease: bool, since: Option<str>, notes: str, apply: Vec<dev.preview.Step>, publish: Vec<dev.preview.Step> }
+
+// @mara implements REQ-RELEASE-PLAN
+pub fn json(plan: Plan) -> str {
+    let shown = Shown { current: plan.current.to_str(), next: .None, tag: .None, prerelease: false, since: .None, notes: "", apply: [], publish: [] }
+    match plan.outcome {
+        .Never => {}
+        .Nothing { last } => shown.since = .Some(last.clone()),
+        .Next { release } => {
+            shown.next = .Some(release.version.to_str())
+            shown.tag = .Some(release.tag.clone())
+            shown.prerelease = release.version.is_prerelease()
+            shown.since = release.since.clone()
+            shown.notes = release.notes.clone()
+            shown.apply = [dev.preview.describe(step) for step in release.apply]
+            shown.publish = [dev.preview.describe(step) for step in release.publish]
+        }
+    }
+    std.json.encode(shown)
+}

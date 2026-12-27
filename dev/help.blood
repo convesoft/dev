@@ -17,6 +17,7 @@ pub fn general() -> str {
       dev setup
       dev cleanup
       dev doctor
+      dev release plan [--json] [--version VERSION | --pre LABEL]
       dev --version
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
@@ -89,6 +90,29 @@ pub fn doctor() -> str {
     Usage: dev doctor
 
     Example: dev doctor && dev setup
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn release() -> str {
+    """
+    Show the next release: its version, its notes, and every command that writes and publishes it.
+
+    It changes nothing. It runs only read_version of [release] in dev.toml, and asks the remote for its
+    tags. The version follows from the commits since the last release. A breaking change is a commit
+    with ! before the colon or a BREAKING CHANGE footer.
+
+    Usage: dev release plan [--json] [--version VERSION | --pre LABEL]
+
+      --version VERSION  Release this version instead
+      --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1
+      --json             Print the plan as JSON
+
+    This version of dev cannot run the commands yet.
+
+    Examples:
+      dev release plan
+      dev release plan --pre rc
     """
 }
 

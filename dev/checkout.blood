@@ -24,12 +24,17 @@ struct Answer { out: Vec<u8>, said: Vec<u8> }
 fn ask(dir: str, words: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { Refused } { answer(dir, words)?.out }
 
 /// The same with the warnings.
-fn answer(dir: str, words: [str]) -> Answer needs { std.sys.Env, std.sys.Process } fails { Refused } {
+fn answer(dir: str, words: [str]) -> Answer needs { std.sys.Env, std.sys.Process } fails { Refused } { answer_with(dir, words, [])? }
+
+/// The same with the variables `extra`.
+fn answer_with(dir: str, words: [str], extra: [(str, str)]) -> Answer needs { std.sys.Env, std.sys.Process } fails { Refused } {
     let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("git"))]
     for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
     let command = std.sys.RawCommand.new(argv)
     command.cwd = dir.clone()
-    command.env = .Some(std.sys.Env.snapshot().apply(std.sys.EnvPatch.new().unset_all(CALLER)))
+    let env = std.sys.EnvPatch.new().unset_all(CALLER)
+    for (name, value) in extra { env = env.set(name, value) catch { std.Malformed { .. } => fail Refused { message: "cannot set $name for git" } } }
+    command.env = .Some(std.sys.Env.snapshot().apply(env))
     let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot run git: $kind" } }
     if ran[0].spawn is .Some(why) { fail Refused { message: "cannot start git: ${why.kind}" } }
     if ran[0].status != (.Code { code: 0 }) {

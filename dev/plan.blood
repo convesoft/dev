@@ -180,5 +180,10 @@ pub fn plan(config: dev.config.Config, call: dev.call.Call, base: Option<str>) -
 pub fn setup(root: str, name: str, commands: Vec<dev.config.Command>, declared: Vec<dev.config.Variable>, main_checkout: Option<str>) -> Vec<Step> {
     let env = declared.clone()
     env.push(dev.config.Variable { name: "DEV_MAIN_CHECKOUT", value: main_checkout.clone() ?? "" })
-    [Step { task: name.clone(), variant: .None, commands: commands.clone(), env, cwd: root.clone(), weight: .Light, after: [] }]
+    [own(root, name, commands, env)]
+}
+
+/// A step of a command of `dev` itself: it runs in `root` and never waits in the queue.
+pub fn own(root: str, name: str, commands: Vec<dev.config.Command>, env: Vec<dev.config.Variable>) -> Step {
+    Step { task: name.clone(), variant: .None, commands: commands.clone(), env: env.clone(), cwd: root.clone(), weight: .Light, after: [] }
 }

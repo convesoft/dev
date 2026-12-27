@@ -110,7 +110,7 @@ test "one file can use both forms and keeps their order" {
 
 // @mara verifies REQ-CONFIG-VALID
 test "a file without tasks or setup is valid" {
-    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, env: [], programs: [] }
+    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, release: .None, env: [], programs: [] }
 }
 
 // @mara verifies REQ-CONFIG-FORMAT
@@ -293,4 +293,23 @@ test "affected needs a run, and a command that gets the args" {
 
     assert read("$run$two[task.a.variant.v]\nrun = \"f\"\n$args")?.tasks.len() == 1
     assert read("$run$args[task.a.variant.v]\naffected = [\"c\", \"d {args}\"]")?.tasks.len() == 1
+}
+
+// @mara verifies REQ-RELEASE-SECTION
+test "the release section needs a tag and read_version" {
+    let least = "[release]\ntag = \"v{version}\"\nread_version = \"a\"\n"
+    let tag = dev.version.Pattern { before: "v", after: "" }
+    assert read(least)?.release == .Some(Release { tag, read_version: [command(["a"])], set_version: [], publish: [], assets: [] })
+    let full = read("${least}set_version = [\"b {version}\", \"c\"]\npublish = \"d 'e f'\"\nassets = [\"g/*\"]")?
+    assert full.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, read_version: [command(["a"])], set_version: [command(["b", "{version}"]), command(["c"])], publish: [command(["d", "e f"])], assets: ["g/*"] })
+    refuses("release = 1", "release", "must be a table")
+    refuses("[release]\nread_version = \"a\"", "release", "has no tag")
+    refuses("[release]\ntag = \"v{version}\"", "release", "has no read_version")
+    refuses("[release]\ntag = \"v\"", "release.tag", "exactly once")
+    refuses("[release]\ntag = \"-{version}\"", "release.tag", "for an option")
+    refuses("${least}set_version = \"b\"", "release.set_version", "has no {version}")
+    refuses("${least}assets = \"b\"", "release.assets", "must be a list")
+    refuses("${least}assets = [\"\"]", "release.assets", "empty entry")
+    refuses("${least}files = []", "release", "\"files\"")
+    refuses("$least[release.group.a]\nprojects = []", "release", "has the unknown key \"group\". This version of dev releases a repository as a whole")
 }

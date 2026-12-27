@@ -40,6 +40,8 @@ affected = "pnpm nx affected -t lint --base={base}"
 | `affected` | [Command used instead of `run` with `--affected`](projects.mara.md) |
 | `weight` | [How the task shares the machine](queue.mara.md) |
 
+`[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).
+
 A string is one command. A list holds several commands, never the words of one. Put pipelines and other shell logic in a script.
 
 ## Requirements
@@ -147,7 +149,7 @@ A task's commands get the environment of `dev` with the variables in `env` added
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-The variables in the top-level `[env]` reach the commands of every task, of `dev setup` and of `dev cleanup`. `env` of a task, of a variant or of `[setup]` adds to them or replaces a value. `DEV_MAIN_CHECKOUT` always comes from `dev`, so declaring it in `[env]` or `[setup]` is an error.
+The variables in the top-level `[env]` reach the commands of every task, of `dev setup` and of `dev cleanup`, and those that `[release]` declares. `env` of a task, of a variant or of `[setup]` adds to them or replaces a value. `DEV_MAIN_CHECKOUT` always comes from `dev`, so declaring it in `[env]` or `[setup]` is an error.
 
 ---
 

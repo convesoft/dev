@@ -122,6 +122,43 @@ fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { 
     Ended { status: 0, stopped_by: .None }
 }
 
+/// `dev` must end with `status`, because a command failed or a signal arrived.
+@derive(Copy)
+pub struct Stopped { pub status: u8 }
+
+/// Runs `step`, after which more follows only if it passed and no signal arrived.
+fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+    let ended = run_step(signals, step)
+    if ended.stopped_by is .Some(signal) { fail Stopped { status: if ended.status == 0 { 128 + signal.to_u8() } else { ended.status } } }
+    if ended.status == 0 { return }
+    std.sys.Stdio.eprintln("dev: ${dev.config.label(step.task, step.variant)}: failed with status ${ended.status}")
+    fail Stopped { status: ended.status }
+}
+
+/// What the commands of `step` write to standard output.
+fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+    try {
+        let diverted = dev.process.divert()?
+        let ended = try pass(signals, step)
+        let written = diverted.end()?
+        if ended is .Err(why) { fail why }
+        written
+    } catch {
+        Stopped { status } => fail Stopped { status },
+        _ => {
+            std.sys.Stdio.eprintln("dev: cannot read the output of ${step.task}")
+            fail Stopped { status: 1 }
+        }
+    }
+}
+
+/// The same for a single step. `dev` can start other programs afterwards.
+pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    output(signals, step)?
+}
+
 fn all_passed(passed: Vec<bool>, places: Vec<u64>) -> bool {
     for i in places { if !passed[i] { return false } }
     true

@@ -47,6 +47,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("setup") } => show(dev.help.setup()),
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
+                .Help { topic: .Some("release") } => show(dev.help.release()),
                 .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
                 .Version => show("dev ${dev.help.VERSION}"),
                 .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
@@ -70,6 +71,10 @@ pub fn main() -> u8 {
                     if !missing.is_empty() { return 1 }
                     show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
                 },
+                .ReleasePlan { want, json } => {
+                    let plan = dev.release.plan(declared()?, want)?
+                    show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
+                },
                 .Plan { call, json } => {
                     let steps = planned(call)?
                     show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) })
@@ -82,6 +87,9 @@ pub fn main() -> u8 {
             dev.plan.Refused { message } => report(message),
             dev.checkout.Unknown { message } => report(message),
             dev.affected.Unknown { message } => report(message),
+            dev.version.Refused { message } => report(message),
+            dev.history.Unknown { message } => report(message),
+            dev.execute.Stopped { status } => status,
             dev.process.NoProcfs {} => report("cannot read /proc, which dev needs to stop what a command leaves running"),
             std.sys.IoError { .. } => report("cannot read the current directory"),
         }

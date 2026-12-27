@@ -10,6 +10,20 @@ import time
 import unittest
 
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
+QUIET = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main")
+
+
+def git(*words, cwd="."):
+    """What `git` prints, without the user's own configuration."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", *QUIET, *words], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(message, cwd="."):
+    git("add", "-A", cwd=cwd)
+    git("commit", "-qm", message, cwd=cwd)
+    return git("rev-parse", "HEAD", cwd=cwd)
 
 
 def alive(pid):

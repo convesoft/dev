@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -72,10 +72,46 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         if words.len() > 1 { fail Usage { message: "doctor takes no arguments and no variants. Call: dev doctor" } }
         return .Doctor
     }
+    if words[0] == "release" { return parse_release(words)? }
     if words[0] != "list" { return parse_call(words)? }
     if words.len() == 1 { return .List { json: false } }
     if words.len() == 2 && words[1] == "--json" { return .List { json: true } }
     fail Usage { message: "list accepts only --json. Call: dev list --json" }
+}
+
+/// Reads the words of `dev release`.
+// @mara implements REQ-RELEASE-OVERRIDE
+fn parse_release(words: Vec<str>) -> Request fails { Usage } {
+    let action = if words.len() > 1 { words[1].clone() } else { "" }
+    if action is "apply" | "publish" { fail Usage { message: "this version of dev cannot run release $action yet. To see what it will run: dev release plan" } }
+    if action != "plan" { fail Usage { message: "release needs an action. Call: dev release plan" } }
+    let want: Option<dev.version.Want> = .None
+    let json = false
+    let i: u64 = 2
+    while i < words.len() {
+        let word = words[i]
+        i += 1
+        if word == "--json" {
+            json = true
+            continue
+        }
+        let exact = word == "--version" || word.starts_with("--version=")
+        if !exact && word != "--pre" && !word.starts_with("--pre=") {
+            fail Usage { message: "release $action does not accept ${to_shell([word.clone()])}. It accepts --version VERSION or --pre LABEL, and --json" }
+        }
+        if want.is_some() { fail Usage { message: "release $action accepts only one --version or one --pre" } }
+        let flag = if exact { "--version" } else { "--pre" }
+        let value = ""
+        if word != flag { value = word[flag.len() + 1..word.len()].clone() } else if i < words.len() {
+            value = words[i].clone()
+            i += 1
+        }
+        if value.is_empty() { fail Usage { message: "$flag needs a value, for example: dev release $action ${if exact { "--version 1.2.3" } else { "--pre rc" }}" } }
+        want = .Some((if exact { dev.version.exactly(value)? } else { dev.version.prerelease(value)? }) catch {
+            dev.version.Invalid { problem } => fail Usage { message: "$flag: ${to_shell([value])} $problem" }
+        })
+    }
+    .ReleasePlan { want: want ?? .Next, json }
 }
 
 /// Whether `flag` stands before `--`.

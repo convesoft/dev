@@ -24,6 +24,10 @@ pub extern service Libc {
     fn spawn(mut pid: std.sys.SpawnPid, file: std.ffi.CStr, actions: u64, mut attrs: std.sys.SpawnAttrs, @ptr argv: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
     fn faccessat(dir: i32, path: std.ffi.CStr, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
 }
 
 const HUP: i32 = 1
@@ -38,6 +42,10 @@ const CONT: i32 = 18
 const SI_KERNEL: i32 = 128
 const WSTOPPED: i32 = 2
 const PR_SET_CHILD_SUBREAPER: i32 = 36
+
+const STDOUT: i32 = 1
+const MFD_CLOEXEC: u32 = 1
+const F_DUPFD_CLOEXEC: i32 = 1030
 
 /// Time between SIGTERM and SIGKILL.
 const GRACE_NS: u64 = 10_000_000_000
@@ -103,6 +111,36 @@ pub fn watch() -> Signals needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { No
     let before = set_of(0)
     let _ = std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut set, mut before)
     Signals { stops, before }
+}
+
+/// Ends what `watch` started, so that a signal ends `dev` again, and the programs that it starts
+/// without `run` get signals too.
+pub fn unwatch(signals: Signals) needs { std.sys.ProcSys } {
+    let mask = signals.before
+    let old = set_of(0)
+    let _ = std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut mask, mut old)
+}
+
+/// Where the standard output of `dev` goes for a while: `file` is in memory, and `usual` is the
+/// output that `dev` was started with.
+@derive(Copy)
+pub struct Diverted { priv file: i32, priv usual: i32 }
+
+/// Sends standard output, also that of the commands that `run` starts, to a file in memory.
+pub fn divert() -> Diverted needs { Libc } fails { std.os.Errno } {
+    let file = Libc.memfd_create(c"dev", MFD_CLOEXEC)?
+    // No command may inherit it. A daemon would otherwise keep the output of `dev` open.
+    let usual = Libc.fcntl(STDOUT, F_DUPFD_CLOEXEC, 3)?
+    let _ = Libc.dup2(file, STDOUT)?
+    Diverted { file, usual }
+}
+
+/// Undoes `divert` and returns what was written.
+pub fn Diverted.end(d: Diverted) -> Vec<u8> needs { std.sys.Fs, Libc } fails { std.os.Errno, std.sys.IoError } {
+    let _ = Libc.dup2(d.usual, STDOUT)?
+    let _ = Libc.close(d.usual)?
+    defer { let _ = try Libc.close(d.file) }
+    std.sys.Fs.read("/proc/self/fd/${d.file}")?
 }
 
 @derive(Copy)

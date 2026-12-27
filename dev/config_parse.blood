@@ -237,6 +237,44 @@ fn setup_of(value: toml.Value) -> Setup fails { Invalid } {
     Setup { run, cleanup, env }
 }
 
+const RELEASE: str = "tag, read_version, set_version, publish, assets"
+
+/// The `[release]` section.
+// @mara implements REQ-RELEASE-SECTION
+fn release_of(value: toml.Value) -> Release fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("release", "must be a table. Write [release], and tag and read_version below it.") }
+    let tag: Option<dev.version.Pattern> = .None
+    let read_version: Vec<Command> = []
+    let set_version: Vec<Command> = []
+    let publish: Vec<Command> = []
+    let assets: Vec<str> = []
+    for entry in entries {
+        let here = "release.${entry.key}"
+        match entry.key {
+            "tag" => {
+                let text = text_of(here, entry.value)?
+                tag = .Some(dev.version.Pattern.parse(text) catch { dev.version.Invalid { problem } => fail invalid(here, problem) })
+            }
+            "read_version" => read_version = commands_of(here, entry.value)?,
+            "set_version" => set_version = commands_of(here, entry.value)?,
+            "publish" => publish = commands_of(here, entry.value)?,
+            "assets" => assets = texts_of(here, entry.value)?,
+            "group" => fail invalid("release", "has the unknown key \"group\". This version of dev releases a repository as a whole, with one version. It knows: $RELEASE."),
+            _ => fail unknown_key("release", entry.key, RELEASE),
+        }
+    }
+    let .Some(pattern) = tag else { fail invalid("release", "has no tag. Add tag = \"v{version}\".") }
+    if read_version.is_empty() { fail invalid("release", "has no read_version. Add a command that prints the version in the manifest.") }
+    if !set_version.is_empty() && !takes_version(set_version) { fail invalid("release.set_version", "has no {version}, so it could not learn the version. Add {version} where the command takes it.") }
+    if assets.contains("") { fail invalid("release.assets", "has an empty entry. Name a file, or remove the entry.") }
+    Release { tag: pattern, read_version, set_version, publish, assets }
+}
+
+fn takes_version(commands: Vec<Command>) -> bool {
+    for command in commands { for word in command.words { if word.contains(dev.version.PLACE) { return true } } }
+    false
+}
+
 /// The programs that `[doctor]` lists.
 // @mara implements REQ-DOCTOR
 fn programs_of(value: toml.Value) -> Vec<str> fails { Invalid } {
@@ -268,7 +306,7 @@ fn parse(root: str, text: str) -> Config fails { Invalid } {
     }
     // A newer format can have other keys, so its number comes first.
     check_format(document)?
-    let config = Config { root: root.clone(), tasks: [], setup: .None, env: [], programs: [] }
+    let config = Config { root: root.clone(), tasks: [], setup: .None, release: .None, env: [], programs: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
     for entry in entries {
@@ -280,8 +318,9 @@ fn parse(root: str, text: str) -> Config fails { Invalid } {
                 for task in tasks { config.tasks.push(task_of(task.key, task.value)?) }
             }
             "setup" => config.setup = .Some(setup_of(entry.value)?),
+            "release" => config.release = .Some(release_of(entry.value)?),
             "doctor" => config.programs = programs_of(entry.value)?,
-            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor"),
+            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release"),
         }
     }
     config.env = shared.clone()

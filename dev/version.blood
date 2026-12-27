@@ -1,0 +1,207 @@
+/// Computes the version of a release. It asks neither Git nor the disk.
+namespace dev.version
+
+const PLACE: str = "{version}"
+
+/// The name of a tag, around the version in it.
+@derive(std.Eq, std.Show)
+pub struct Pattern { pub before: str, pub after: str }
+
+/// Why a text is no pattern, no tag, no version or no label, as the end of a sentence about it.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub problem: str }
+
+/// A text is a semantic version, but one of its numbers does not fit into 64 bits.
+@derive(std.Eq, std.Show, Copy)
+pub struct TooHigh {}
+
+/// What a message says about such a version.
+pub const TOO_HIGH: str = "has a number above 18446744073709551615, the highest that dev can read"
+
+/// The facts do not allow this release. `message` says why.
+@derive(std.Eq, std.Show)
+pub struct Refused { pub message: str }
+
+/// Which version the caller asks for.
+@derive(std.Eq, std.Show)
+pub enum Want { Next, Exactly { version: semver.Version }, Pre { label: str } }
+
+/// What the next version depends on. `names` holds every tag, `tags` the version of each one that fits
+/// `pattern`, and `contained` those that the current commit contains. `strongest` is about the commits
+/// since the last release.
+@derive(std.Eq, std.Show)
+pub struct Facts { pub manifest: semver.Version, pub pattern: Pattern, pub names: Vec<str>, pub tags: Vec<semver.Version>, pub contained: Vec<semver.Version>, pub strongest: dev.notes.Kind }
+
+/// Refuses a name that Git does not take for a tag. The rules are those of `git check-ref-format`.
+/// A name that starts with "-" would be an option of some program.
+fn check_tag(name: str) fails { Invalid } {
+    let bad = name.starts_with("-") || name.starts_with("/") || name.ends_with("/") || name.ends_with(".")
+    for part in ["..", "//", "@{", "~", "^", ":", "?", "*", "[", "\\"] { bad = bad || name.contains(part) }
+    for c in name.chars() { bad = bad || c <= ' ' || c == 0x7f }
+    for part in name.split("/") { bad = bad || part.starts_with(".") || part.ends_with(".lock") }
+    if bad { fail Invalid { problem: "makes the tag \"$name\", which Git does not accept or takes for an option." } }
+}
+
+/// Reads `tag` of `[release]`.
+pub fn Pattern.parse(text: str) -> Pattern fails { Invalid } {
+    let parts = text.split(PLACE)
+    if parts.len() != 2 { fail Invalid { problem: "must hold $PLACE exactly once, as in \"v$PLACE\"." } }
+    let pattern = Pattern { before: parts[0].clone(), after: parts[1].clone() }
+    let _ = pattern.tag(semver.Version.new(1, 0, 0))?
+    pattern
+}
+
+/// The tag of `version`.
+pub fn Pattern.tag(p: Pattern, version: semver.Version) -> str fails { Invalid } {
+    let name = "${p.before}$version${p.after}"
+    check_tag(name)?
+    name
+}
+
+/// Reads a semantic version, or returns `None` if `text` is none.
+pub fn read(text: str) -> Option<semver.Version> fails { TooHigh } {
+    let rest = text.clone()
+    let high = false
+    loop {
+        match (try semver.Version.parse(rest)) {
+            .Ok(version) => {
+                if high { fail TooHigh {} }
+                return .Some(version)
+            },
+            .Err(e) => {
+                if e.kind != semver.ErrorKind.Overflow { return .None }
+                // The text after the number decides whether this is a version at all.
+                let end = e.at
+                while end < rest.len() && rest.byte(end) >= '0' && rest.byte(end) <= '9' { end += 1 }
+                rest = "${rest[0..e.at]}1${rest[end..rest.len()]}"
+                high = true
+            },
+        }
+    }
+}
+
+/// The version in the tag `name`, or `None` if the tag does not fit.
+pub fn Pattern.version_in(p: Pattern, name: str) -> Option<semver.Version> fails { TooHigh } {
+    let edges = p.before.len() + p.after.len()
+    if name.len() <= edges || !name.starts_with(p.before) || !name.ends_with(p.after) { return .None }
+    read(name[p.before.len()..name.len() - p.after.len()].clone())?
+}
+
+/// Whether `version` is the one that says that a repository is never released.
+pub fn is_never(version: semver.Version) -> bool { version == semver.Version.new(0, 0, 0) }
+
+/// Reads the value of `--version`.
+pub fn exactly(text: str) -> Want fails { Invalid } {
+    let found = read(text) catch { TooHigh {} => fail Invalid { problem: TOO_HIGH } }
+    let .Some(version) = found else { fail Invalid { problem: "is no semantic version such as 1.2.3 or 1.2.3-rc.1" } }
+    if version.has_build() { fail Invalid { problem: "has build metadata, which a release cannot have" } }
+    if is_never(version) { fail Invalid { problem: "means that a repository is never released" } }
+    if is_never(core(version)) { fail Invalid { problem: "is a prerelease of 0.0.0, which is never released" } }
+    .Exactly { version }
+}
+
+/// Reads the value of `--pre`.
+pub fn prerelease(label: str) -> Want fails { Invalid } {
+    let fits = !label.is_empty() && !label.starts_with("-") && !label.contains(".") && (try semver.Prerelease.parse(label)).is_ok()
+    if !fits { fail Invalid { problem: "is no label such as rc. A label has only letters, digits and hyphens, and starts with no hyphen" } }
+    .Pre { label: label.clone() }
+}
+
+fn is_higher(a: semver.Version, b: semver.Version) -> bool { a.cmp_precedence(b) is .Greater }
+
+/// `version` without its prerelease and build parts.
+fn core(version: semver.Version) -> semver.Version { semver.Version.new(version.major, version.minor, version.patch) }
+
+/// The highest of `versions`, which can be a prerelease.
+pub fn highest(versions: Vec<semver.Version>) -> Option<semver.Version> {
+    let found: Option<semver.Version> = .None
+    for version in versions {
+        if found is .Some(known) && !is_higher(version, known) { continue }
+        found = .Some(version.clone())
+    }
+    found
+}
+
+/// The last release among the versions that the current commit contains.
+// @mara implements REQ-RELEASE-NEXT
+pub fn last_release(contained: Vec<semver.Version>) -> Option<semver.Version> {
+    highest([version.clone() for version in contained if !version.is_prerelease()])
+}
+
+/// The number after `number`, which is a part of `version`.
+fn after(number: u64, version: semver.Version) -> u64 fails { Refused } {
+    if number == std.u64.MAX { fail Refused { message: "cannot raise version $version, because its number $number is the highest that dev can write. Name another version with --version" } }
+    number + 1
+}
+
+/// The version after `last` if the strongest change since then is `strongest`.
+// @mara implements REQ-RELEASE-NEXT
+// @mara implements ADR-RELEASE-NUMBERS
+fn raise(last: semver.Version, strongest: dev.notes.Kind) -> semver.Version fails { Refused } {
+    let stable = last.major > 0
+    if strongest is .Breaking && stable { return semver.Version.new(after(last.major, last)?, 0, 0) }
+    if strongest is .Breaking || (strongest is .Feature && stable) { return semver.Version.new(last.major, after(last.minor, last)?, 0) }
+    semver.Version.new(last.major, last.minor, after(last.patch, last)?)
+}
+
+/// The number of the prerelease `version` with `label`, or 0 for any other one.
+fn number_of(version: semver.Version, label: str) -> u64 fails { Refused } {
+    let start = "$label."
+    let pre = version.pre.as_str().to_owned()
+    if !pre.starts_with(start) { return 0 }
+    let number = pre[start.len()..pre.len()]
+    // `20261227-gabcd` is a word, however long its digits are.
+    for c in number.chars() { if c < '0' || c > '9' { return 0 } }
+    std.num.parse_u64(number) catch {
+        std.Overflow { .. } => fail Refused { message: "the tag of version $version $TOO_HIGH. Use another label, or name a version with --version" },
+        std.Malformed { .. } => 0,
+    }
+}
+
+/// The prerelease of `target` with `label` and `number`.
+fn labelled(target: semver.Version, label: str, number: u64) -> semver.Version fails { Refused } {
+    let pre = semver.Prerelease.parse("$label.$number") catch { semver.Error { .. } => fail Refused { message: "$label is no label of a prerelease" } }
+    semver.Version { pre, ..target.clone() }
+}
+
+/// Refuses a version whose tag exists, or whose tag Git cannot create beside another one. Git keeps a
+/// tag like a file, so the tags `a` and `a/b` exclude each other.
+fn check_free(facts: Facts, version: semver.Version) fails { Refused } {
+    let tag = facts.pattern.tag(version) catch { Invalid { problem } => fail Refused { message: "version $version $problem" } }
+    for name in facts.names {
+        if name == tag { fail Refused { message: "the tag of version $version already exists on a commit that the current one does not contain. Check out a commit that contains it, or name another version with --version" } }
+        if name.starts_with("$tag/") || tag.starts_with("$name/") { fail Refused { message: "Git cannot create the tag $tag of version $version, because the tag $name exists here or on the remote. Delete that tag, or name another version with --version" } }
+    }
+}
+
+/// The version to release next.
+// @mara implements REQ-RELEASE-NEXT
+// @mara implements REQ-RELEASE-FIRST
+// @mara implements REQ-RELEASE-OVERRIDE
+// @mara implements ADR-RELEASE-OVERRIDE
+pub fn next(facts: Facts, want: Want) -> semver.Version fails { Refused } {
+    if want is .Exactly(version) {
+        for known in facts.contained {
+            if !is_higher(version, known) { fail Refused { message: "version $version is not higher than $known, which the current commit contains" } }
+        }
+        check_free(facts, version)?
+        return version.clone()
+    }
+    let version = if last_release(facts.contained) is .Some(last) { raise(last, facts.strongest)? } else { facts.manifest.clone() }
+    if version.has_build() { fail Refused { message: "the version $version in the manifest has build metadata, which a release cannot have" } }
+    // A prerelease was made for the version without its last part.
+    for known in facts.contained { if known.is_prerelease() && is_higher(core(known), version) { version = core(known) } }
+    if is_never(core(version)) { fail Refused { message: "$version would release 0.0.0 or a prerelease of it, but 0.0.0 is never released. Write a higher version into the manifest, or name one with --version" } }
+    let .Pre(label) = want else {
+        check_free(facts, version)?
+        return version
+    }
+    let target = core(version)
+    check_free(facts, target)?
+    let last: u64 = 0
+    for known in facts.tags { if core(known) == target { last = std.num.max(last, number_of(known, label)?) } }
+    let number = after(last, labelled(target, label, last)?)?
+    let chosen = labelled(target, label, number)?
+    check_free(facts, chosen)?
+    chosen
+}

@@ -1,0 +1,163 @@
+/// Asks Git for the tags and the commits that a release depends on.
+namespace dev.history
+
+/// Git cannot say what was released. `message` says why.
+pub struct Unknown { pub message: str }
+
+/// The versions in the tags that fit a pattern: all of them, and those that the commit `head`
+/// contains. `remote` is the name of the remote that counts, if there is one. `names` holds every tag
+/// here and on that remote, also those that do not fit.
+pub struct History { pub head: str, pub remote: Option<str>, pub names: Vec<str>, pub tags: Vec<semver.Version>, pub contained: Vec<semver.Version> }
+
+/// A tag and the ID of what it names, which can be a tag object.
+struct Tag { name: str, object: str }
+
+/// How `git ls-remote` ends the name of a tag in the line about what its tag object leads to.
+const PEELED: str = "^{}"
+
+/// What `git` prints. Neither replaced commits nor grafts change it, and it never asks for a password.
+fn answer(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let all: Vec<str> = ["-c", "advice.graftFileDeprecated=false"]
+    for word in words { all.push(word.clone()) }
+    dev.checkout.answer_with(dir, all, [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")])?
+}
+
+/// The tags in the lines that `git` prints for `words`: an ID, and a name below `refs/tags/`. A name
+/// that is no text fits no pattern, so it can change on the way.
+fn tags(dir: str, words: [str]) -> Vec<Tag> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let got = answer(dir, words)?
+    let said = std.text.from_utf8_lossy(got.said).trim()
+    // Git only warns about a reference that it cannot read, which would look like a missing tag.
+    if said.contains("ignoring ") { fail dev.checkout.Refused { message: said } }
+    let out: Vec<Tag> = []
+    for line in std.text.from_utf8_lossy(got.out).lines() {
+        let at = line.find("refs/tags/") catch { NotFound { .. } => continue }
+        out.push(Tag { name: line[at + "refs/tags/".len()..line.len()].clone(), object: line[0..at].trim() })
+    }
+    out
+}
+
+/// The version in `tag`, if it fits. A version that is too high for `dev` must not look like no version.
+fn version_of(tag: Tag, pattern: dev.version.Pattern) -> Option<semver.Version> fails { dev.checkout.Refused } {
+    pattern.version_in(tag.name) catch { dev.version.TooHigh {} => fail dev.checkout.Refused { message: "the tag ${tag.name} ${dev.version.TOO_HIGH}. Delete it here and on the remote" } }
+}
+
+fn versions(tags: Vec<Tag>, pattern: dev.version.Pattern) -> Vec<semver.Version> fails { dev.checkout.Refused } {
+    let out: Vec<semver.Version> = []
+    for tag in tags { if version_of(tag, pattern)? is .Some(version) { out.push(version) } }
+    out
+}
+
+fn fitting(tags: Vec<Tag>, pattern: dev.version.Pattern) -> Vec<Tag> fails { dev.checkout.Refused } {
+    let out: Vec<Tag> = []
+    for tag in tags { if version_of(tag, pattern)?.is_some() { out.push(tag.clone()) } }
+    out
+}
+
+/// The tags of `remote`, and one more with the ending `PEELED` for each tag object. Unlike the other questions, this one needs the user's configuration, such as
+/// a proxy or a login. Without a configured command, SSH must not ask for a password either.
+fn remote_tags(dir: str, remote: str) -> Vec<Tag> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let ask = ["ls-remote", "--tags", "--", remote.clone()]
+    let chosen = std.sys.Env.var("GIT_SSH_COMMAND").is_some() || std.sys.Env.var("GIT_SSH").is_some() || (try answer(dir, ["config", "--get", "core.sshCommand"])).is_ok()
+    if chosen { return tags(dir, ask)? }
+    let words: Vec<str> = ["-c", "core.sshCommand=ssh -o BatchMode=yes"]
+    for word in ask { words.push(word.clone()) }
+    tags(dir, words)?
+}
+
+/// Fails if the object of one of `names` is lost. Git leaves out such a tag when it lists those that
+/// a commit contains.
+fn check_objects(dir: str, tags: Vec<Tag>) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    if tags.is_empty() { return }
+    let words: Vec<str> = ["rev-list", "--no-walk"]
+    for tag in tags { words.push("refs/tags/${tag.name}") }
+    words.push("--")
+    let _ = answer(dir, words)?
+}
+
+/// What `tag` names, for a person: the commit, and also the tag object if `whole` asks for it.
+fn describe(tag: Tag, commit: str, whole: bool) -> str {
+    if whole && tag.object != commit { "$commit through the tag object ${tag.object}" } else { commit.clone() }
+}
+
+/// Refuses the history if one of `ours` names something else in `theirs`, the tags of `remote`. The
+/// commits since the wrong one would give a wrong version.
+// @mara implements REQ-RELEASE-HISTORY
+fn check_same(dir: str, remote: str, ours: Vec<Tag>, theirs: std.Map<str, str>) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let moved: Vec<str> = []
+    let fetch: Vec<str> = ["git", "fetch", "--no-prune", "--force", "--no-tags", "--", remote.clone()]
+    for tag in ours {
+        let object = theirs.lookup(tag.name) ?? tag.object
+        if object == tag.object { continue }
+        let here = std.text.from_utf8_lossy(answer(dir, ["rev-parse", "--verify", "refs/tags/${tag.name}^{}"])?.out).trim()
+        let there = theirs.lookup("${tag.name}$PEELED") ?? object
+        let whole = here == there
+        moved.push("${tag.name} names ${describe(tag, here, whole)} here, but ${describe(Tag { name: "", object }, there, whole)} on $remote")
+        fetch.push("refs/tags/${tag.name}:refs/tags/${tag.name}")
+    }
+    if moved.is_empty() { return }
+    fail dev.checkout.Refused { message: "the tag ${std.text.join(moved, ", and the tag ")}. To take what $remote has, run: ${dev.call.to_shell(fetch)}" }
+}
+
+/// What Git knows about the releases of the repository that holds `root`.
+// @mara implements REQ-RELEASE-HISTORY
+// @mara implements REQ-RELEASE-NEXT
+pub fn read(root: str, pattern: dev.version.Pattern) -> History needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    let problem = try {
+        let remote = dev.affected.known_remote(root)?
+        let shallow = std.text.from_utf8_lossy(answer(root, ["rev-parse", "--is-shallow-repository"])?.out).trim()
+        if shallow != "false" {
+            let fetch: Vec<str> = ["git", "fetch", "--no-prune", "--unshallow", "--tags"]
+            if remote is .Some(name) {
+                fetch.push("--")
+                fetch.push(name.clone())
+            }
+            fail dev.checkout.Refused { message: "this is a shallow clone, which lacks commits. Run: ${dev.call.to_shell(fetch)}" }
+        }
+        let head = std.text.from_utf8_lossy(answer(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.out).trim()
+        let known = tags(root, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/tags/"])?
+        let ours = fitting(known, pattern)?
+        check_objects(root, ours)?
+        let names = [tag.name.clone() for tag in known]
+        if remote is .Some(name) {
+            let theirs = remote_tags(root, name)?
+            let real = [tag.clone() for tag in theirs if !tag.name.ends_with(PEELED)]
+            let here: Set<str> = Set.new()
+            for tag in known { let _ = here.insert(tag.name.clone()) }
+            let missing = [tag.name.clone() for tag in fitting(real, pattern)? if !here.contains(tag.name)]
+            if !missing.is_empty() {
+                fail dev.checkout.Refused { message: "$name has tags that are missing here: ${std.text.join(missing, ", ")}. Run: ${dev.call.to_shell(["git", "fetch", "--no-prune", "--tags", "--", name.clone()])}" }
+            }
+            let objects: std.Map<str, str> = std.Map.new()
+            for tag in theirs { objects.insert(tag.name.clone(), tag.object.clone()) }
+            check_same(root, name, ours, objects)?
+            for tag in real { if !here.contains(tag.name) { names.push(tag.name.clone()) } }
+        }
+        let contained = tags(root, ["for-each-ref", "--format=%(objectname) %(refname)", "--merged=$head", "refs/tags/"])?
+        return History { head, remote, names, tags: versions(known, pattern)?, contained: versions(contained, pattern)? }
+    } catch {
+        dev.checkout.Refused { message } => message,
+        std.Malformed { .. } => "a remote has a name that is not valid UTF-8",
+    }
+    fail Unknown { message: "cannot find the earlier releases: $problem" }
+}
+
+/// The commits that `head` contains and the tag `since` does not, the newest first and without merges.
+// @mara implements REQ-RELEASE-NEXT
+// @mara implements REQ-RELEASE-NOTES
+pub fn commits(root: str, head: str, since: Option<str>) -> Vec<dev.notes.Commit> needs { std.sys.Env, std.sys.Process } fails { Unknown } {
+    // A message has no NUL, because Git ends it there. Git turns other encodings into UTF-8.
+    let words: Vec<str> = ["rev-list", "--no-merges", "--topo-order", "--no-commit-header", "--encoding=UTF-8", "--abbrev=7", "--format=%h%x00%B%x00", head.clone()]
+    if since is .Some(tag) { words.push("^refs/tags/$tag") }
+    words.push("--")
+    let got = answer(root, words) catch { dev.checkout.Refused { message } => fail Unknown { message: "cannot read the commits since the last release: $message" } }
+    let fields = dev.checkout.fields(got.out)
+    let out: Vec<dev.notes.Commit> = []
+    for i in 0..fields.len() / 2 {
+        // Git ends each entry with a line break, so the next one starts with it.
+        out.push(dev.notes.Commit { hash: std.text.from_utf8_lossy(fields[2 * i]).trim(), message: std.text.from_utf8_lossy(fields[2 * i + 1]) })
+    }
+    out
+}

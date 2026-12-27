@@ -7,6 +7,7 @@
 | `dev setup` | Prepare a checkout or worktree |
 | `dev cleanup` | Undo what setup created outside the checkout |
 | `dev doctor` | Validate `dev.toml` and check the programs it lists |
+| `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it |
 
 These commands do not exist yet. Their requirements are drafts:
 
@@ -14,7 +15,7 @@ These commands do not exist yet. Their requirements are drafts:
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
 | `dev status` | Show running and queued tasks on this machine |
-| `dev release plan`, `apply` and `publish` | Prepare and publish a release |
+| `dev release apply` and `publish` | Write and publish the version that `dev release plan` shows |
 | `dev <task> --project <name>` | Run a task in one project of a repository |
 
 Flags of `dev` come before `--`. Everything else belongs to the task.

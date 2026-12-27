@@ -25,6 +25,10 @@ run = "cargo fetch"
 
 [doctor]
 programs = ["cargo"]
+
+[release]
+tag = "v{version}"
+read_version = "scripts/version.sh"
 ```
 
 ```sh
@@ -37,9 +41,10 @@ dev test --affected            # only if something changed since the remote's de
 dev test --affected --base main  # the same for another branch, or without a remote
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
+dev release plan               # the next version, its notes and the commands that make it
 ```
 
-`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md).
+`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
 
 ## Install
 

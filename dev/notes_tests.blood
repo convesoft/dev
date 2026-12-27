@@ -1,0 +1,80 @@
+namespace dev.notes
+
+fn commit(hash: str, message: str) -> Commit { Commit { hash: hash.clone(), message: message.clone() } }
+
+// @mara verifies REQ-RELEASE-NEXT
+test "the first line gives the kind" {
+    for line in ["feat: a", "feat(cli): a", "FEAT: a", "feat(a b): a", "feat(api: v2): a", "feat(a(b)): a", "\n\nfeat: a"] { assert kind_of(line) == .Feature }
+    for line in ["fix: a", "Fix(x): a"] { assert kind_of(line) == .Fix }
+    for line in ["feat!: a", "chore(x)!: a", "anything!: a", "feat(api: v2)!: a", "feat(a(b): c)!: a", "\n \nfix!: a"] { assert kind_of(line) == .Breaking }
+    for line in ["", "\n", "feature: a", "feat a", "feat:a", "feat : a", "feat(: a", "feat(): a", "feat(a) b: c", "feat(a)): b", "feat(a: b", "a feat: b", "wow! it: works", "Merge x!", ": a", "!: a"] { assert kind_of(line) == .Other }
+}
+
+// @mara verifies REQ-RELEASE-NEXT
+test "a footer names a breaking change" {
+    for end in [
+        "BREAKING CHANGE: a",
+        "BREAKING-CHANGE: a",
+        "body\n\nBREAKING CHANGE: a",
+        "body\n\nReviewed-by: Z\nBREAKING CHANGE: a",
+        "body\n\nRefs #12\nBREAKING CHANGE:\nit is gone",
+        "BREAKING CHANGE: a\n\n* fix: more\n\nCo-authored-by: Z",
+        "body\r\n\r\nBREAKING CHANGE: a\r\n",
+        "* fix: one\n\nbody\nBREAKING CHANGE: a\n\n* fix: two",
+    ] { assert kind_of("fix: x\n\n$end") == .Breaking }
+}
+
+// @mara verifies REQ-RELEASE-NEXT
+test "the same words in a sentence are no footer" {
+    for end in [
+        "this is no BREAKING CHANGE: it only moves",
+        "body\n\n    BREAKING CHANGE: a",
+        " BREAKING CHANGE: a",
+        "\tBREAKING CHANGE: a",
+        "Refs #1\n  BREAKING CHANGE: a",
+        "breaking change: a",
+        "BREAKING CHANGE a",
+        "BREAKING CHANGES: a",
+        "BREAKING CHANGE:a",
+        "> BREAKING CHANGE: a",
+    ] { assert kind_of("fix: x\n\n$end") == .Fix }
+    assert kind_of("fix: BREAKING CHANGE: a") == .Fix
+}
+
+// @mara verifies REQ-RELEASE-NEXT
+test "the strongest kind of several commits counts" {
+    assert strongest([]) == .Other
+    assert strongest([commit("a", "fix: a"), commit("b", "feat: b"), commit("c", "c")]) == .Feature
+    assert strongest([commit("a", "feat: a"), commit("b", "fix!: b"), commit("c", "feat: c")]) == .Breaking
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "the notes list every commit by its kind" {
+    let commits: Vec<Commit> = [commit("1", "docs: a"), commit("2", "fix: b\n\nbody"), commit("3", "feat(cli): c (#7)"), commit("4", "plain"), commit("5", "fix!: d"), commit("6", ""), commit("7", "feat: e")]
+    assert write(commits) == "## Breaking changes\n\n- d (5)\n\n## Features\n\n- cli: c (#7) (3)\n- e (7)\n\n## Fixes\n\n- b (2)\n\n## Other changes\n\n- docs: a (1)\n- plain (4)\n-  (6)"
+    assert write([]) == ""
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "a subject shows as written and cannot hide the hash" {
+    for (subject, shown) in [
+        ("a <details> `Vec<T>` \u{1b}[2J", "a \\<details\\> \\`Vec\\<T\\>\\`  \\[2J"),
+        ("a <!-- b", "a \\<!-- b"),
+        ("[a]: b", "\\[a\\]: b"),
+        ("![a](b", "!\\[a\\](b"),
+        ("*a* __b__ ~~c~~ &lt; \\", "\\*a\\* \\_\\_b\\_\\_ \\~\\~c\\~\\~ \\&lt; \\\\"),
+        ("# a", "\\# a"),
+        ("- a - b", "\\- a - b"),
+        ("+ a", "\\+ a"),
+        ("12. a 1. b", "12\\. a 1. b"),
+        ("1) a", "1\\) a"),
+        ("$$a$$", "<span>$$</span>a<span>$$</span>"),
+        ("a :bug: b: c 1:2", "a :&#8203;bug: b: c 1:2"),
+        ("https://a.b/c_d www.a_b", "https\\://a.b/c\\_d www\\.a\\_b"),
+        ("thanks @name", "thanks @&#8203;name"),
+        ("a (#12) #x", "a (#12) \\#x"),
+        ("#12 a", "#12 a"),
+        ("\u{1} \u{2}    a \u{202e}b", "a  b"),
+    ] { assert literal(subject) == shown }
+    assert write([commit("1", "a <b")]).ends_with("- a \\<b (1)")
+}

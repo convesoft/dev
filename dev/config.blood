@@ -42,12 +42,16 @@ pub struct Task { pub name: str, pub settings: Settings, pub variants: Vec<Varia
 @derive(std.Eq, std.Show)
 pub struct Setup { pub run: Vec<Command>, pub cleanup: Vec<Command>, pub env: Vec<Variable> }
 
-/// `root` is the absolute path of the directory that holds `dev.toml`. `setup` is `None` without a
-/// `[setup]` section. Tasks are in the order of the file. `env` of each task and of `setup` starts
+/// The `[release]` section. A command that the file does not declare is empty.
+@derive(std.Eq, std.Show)
+pub struct Release { pub tag: dev.version.Pattern, pub read_version: Vec<Command>, pub set_version: Vec<Command>, pub publish: Vec<Command>, pub assets: Vec<str> }
+
+/// `root` is the absolute path of the directory that holds `dev.toml`. `setup` and `release` are
+/// `None` without their sections. Tasks are in the order of the file. `env` of each task and of `setup` starts
 /// with the variables of the top-level `[env]`, which `env` holds alone. `programs` are those of
 /// `[doctor]`.
 @derive(std.Eq, std.Show)
-pub struct Config { pub root: str, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub env: Vec<Variable>, pub programs: Vec<str> }
+pub struct Config { pub root: str, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str> }
 
 /// The settings of `variant` combined with those of its task.
 // @mara implements REQ-VARIANT-KEYS
