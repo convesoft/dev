@@ -228,6 +228,23 @@ The agent hook refuses a direct command that the repository lists in `[guard] re
 
 If the agent hook fails, the agent's command runs unchanged.
 
+---
+
+<a id="01MAVSKZRR1FBTYF94DMXAB6XD"></a>
+
+### Install the hook without touching other settings
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-GUARD-INSTALL |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+`dev hook install` adds the hook to the user settings of Claude Code, Codex and Antigravity, for each of them that has a settings directory on the machine. `dev hook uninstall` removes it. Both change only the entry of `dev`, and every other byte of a file stays. A repeated call changes nothing. Each file is replaced as a whole, and a link to it stays a link. With `--dry-run`, both only say what they would change.
+
+A file that `dev` cannot read as JSON settings stays as it is. `dev` names it, continues with the others and exits with status 1.
+
 ## Decisions
 
 ---
