@@ -27,6 +27,8 @@ pnpm dlx @convesoft/dev-npm@VERSION check @me/tool
 
 npm 12 keeps what `npx` installed. If you ran `npx` without `--allow-scripts` first, the same version stays blocked, also with it. Then delete the folder `_npx` in the folder that `npm config get cache` prints.
 
+If your settings have `ignore-scripts=true`, add `--ignore-scripts=false` to the commands of `npm` and `npx`.
+
 With [`dev`](https://github.com/convesoft/dev), it is the `publish` command of a release:
 
 ```toml

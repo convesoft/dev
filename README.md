@@ -75,7 +75,7 @@ mise use -g 'npm:@convesoft/dev[allow_builds=@convesoft/dev]'
 
 An install script puts the program in the place of the command, so nothing runs between you and `dev`. Without the permission in these commands, `dev` only says that the script did not run, and exits with 127. To update:
 
-- **npm:** run the same command again, because npm 12 forgets the permission. To keep it for `npm update -g`, run `npm config set allow-scripts=@convesoft/dev --location=user` once. If your settings have `ignore-scripts=true`, add `--ignore-scripts=false` to the command.
+- **npm:** run the same command again, because npm 12 forgets the permission. To keep it for `npm update -g`, run `npm config set allow-scripts=@convesoft/dev --location=user` once. This replaces the list that `npm config get allow-scripts` shows, so add its packages, separated by commas. If your settings have `ignore-scripts=true`, add `--ignore-scripts=false` to the command.
 - **pnpm:** `pnpm update -g` keeps the permission.
 - **mise:** `mise upgrade` keeps it.
 

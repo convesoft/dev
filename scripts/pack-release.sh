@@ -10,13 +10,18 @@ version="$(scripts/version.sh)"
 
 # `dev --help` names the installed docs only if this file holds what the program prints. It does not stay,
 # because a `dev` near this checkout would take these docs for its own.
-trap 'rm -f docs/VERSION' EXIT
+new=
+cleanup() {
+	# The terminal and `dev` can both send the same signal. The second one must not stop this.
+	trap '' HUP INT TERM
+	rm -rf docs/VERSION ${new:+"$new"}
+}
+trap cleanup EXIT
 echo "dev $version" >docs/VERSION
 # This also checks the processor and the version of each program.
 dev npm pack "$version" dist/npm
 
 new="$(mktemp -d dist/.release.XXXXXXXX)"
-trap 'rm -rf docs/VERSION "$new"' EXIT
 mkdir "$new/release"
 for cpu in x86_64 arm64; do
 	built="dist/linux-${cpu/x86_64/x64}"
