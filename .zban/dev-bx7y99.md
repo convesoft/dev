@@ -21,7 +21,8 @@ Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settin
 2. A task can need a task of another project.
 3. Later: run only the affected projects, by the folder and `affected_by`, on a machine and in CI. CI can also ask for the list as data, to start a job for each project (dev-rc6hf3).
 
-4. Later, and only if repeated runs cost much time: skip a task that already passed.
+4. `dev npm` covers the packages of all projects, in dev-k3yzw1.
+5. Later, and only if repeated runs cost much time: skip a task that already passed.
 
 Not planned: reading the code to find dependencies, storing the output of builds, and installing tools such as Node or Python. These are what makes Nx complicated. Cargo, Go and Turbo have caches for builds.
 
