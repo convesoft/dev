@@ -264,3 +264,47 @@ Limits until then, for a command that runs through Berth:
 | Justifies | [REQ-GUARD-REFUSE](#01MAT5N01PAYCW81QXGHGYHJY0) |
 
 One small hook refuses listed commands. Rejected: rewriting them, as Berth's hooks do.
+
+---
+
+<a id="01MAVSCXQ8FXJ8M774VBWKYQFM"></a>
+
+### Share the queue files of Berth
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-SHARED-TICKETS |
+| Status | Accepted |
+| Justifies | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+
+The built-in queue uses the directory, the ticket files, the lock and the variable `BERTH_SLOT` of Berth 1.x. A machine that runs both then has one queue with one limit, so repositories and machines can change over one at a time. There is no background service. Rejected: a queue of its own, because the machine would run up to twice the intended load during the change.
+
+---
+
+<a id="01MAVSCXQ8695D2ZRTWWJJBPD7"></a>
+
+### Switch a machine with its settings file
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-QUEUE-SWITCH |
+| Status | Accepted |
+| Justifies | [REQ-NO-QUEUE](#01MAT5N01P2N32ZXQRYSREFC7G) |
+
+`~/.config/dev/config.toml`, or the same path below `XDG_CONFIG_HOME`, turns the built-in queue on. Without that file, `dev` queues through Berth if it is installed, and otherwise runs the command directly. The way through Berth is removed when no machine needs it.
+
+---
+
+<a id="01MAVSCXQ8VWXSR1CYFS0TWBJJ"></a>
+
+### Keep only general machine settings
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-MACHINE-SETTINGS |
+| Status | Accepted |
+| Justifies | [REQ-MACHINE-LIMITS](#01MAT5N01PR8XYJY2P2W2BAD3H) |
+
+The settings file keeps from Berth the slots, both wait limits, the memory ceilings, the slices to nest under, the CPU weight and memory ceiling of each project, and `[env]`. The variables in `[env]` reach every queued command, for example to limit the jobs of a compiler. The `[env]` of a task wins over them.
+
+Rejected: the sccache wrapper, which Berth leaves off because it gained about 3%, and `--no-cache`, because a variant of a task can set the variables that turn a cache off. Both need knowledge of a build tool.

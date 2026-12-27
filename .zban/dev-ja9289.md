@@ -1,8 +1,10 @@
 ---
 title: Keep two tasks of a repository from running at the same time
-status: draft
+status: todo
 type: feature
 parent: dev-hk4ag9
+blocked_by:
+  - dev-6ccztx
 discovered_from: dev-v2fggm
 created_at: 2026-12-27T01:41:50Z
 ---
