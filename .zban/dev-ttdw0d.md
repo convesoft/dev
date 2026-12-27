@@ -50,3 +50,12 @@ Checked on 2026-12-27 in the tags, settings and workflows of 24 popular reposito
 | One for each package | 5 | Astro, Tokio, LangChain, Google Cloud Python, AWS SDK for Go |
 
 Vite and LangChain release one package at a time, named by the person who starts it.
+
+## Cost
+
+Read in the code on 2026-12-27, nothing was built. `plan`, `apply` and `publish` already work on one tag pattern and see only the tags that fit it, so several releases do not disturb each other. New are the named tables, the name in the three commands, the commits filtered by `paths`, the choice of the latest release, and `dev npm pack` for one release.
+
+- [ ] A name cannot be a key of `[release]`, such as `version` or `publish`, because TOML reads `[release.version]` as that key
+- [ ] `version = { extension = "cargo" }` must know which package of the workspace it reads and writes
+
+`dev` refuses such tables today, so they can come after 1.0 without breaking a file.

@@ -2,7 +2,7 @@
 title: Refuse a prerelease that is lower than the last one
 status: draft
 type: bug
-priority: low
+parent: dev-bx7y99
 discovered_from: dev-922h16
 created_at: 2026-12-27T17:49:37Z
 ---

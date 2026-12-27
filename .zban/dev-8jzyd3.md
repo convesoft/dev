@@ -2,7 +2,7 @@
 title: Show in the notes what a breaking change asks of the user
 status: draft
 type: feature
-priority: low
+parent: dev-bx7y99
 discovered_from: dev-922h16
 created_at: 2026-12-27T17:39:39Z
 ---
@@ -21,6 +21,6 @@ Today the notes list a breaking change only by the first line of its commit. The
 
 Nx ends the text at the same places. release-please, git-cliff and Nx all have the text. The operator liked this on 2026-12-27.
 
-Trigger: the first release that needs steps for an upgrade. Until then, edit the release on GitHub after publishing, because `dev` never changes a finished one.
+The operator put this into version 0.5 on 2026-12-27, because removing `--affected` (dev-yw30x7) needs steps for an upgrade. Until it is built, edit the release on GitHub after publishing, because `dev` never changes a finished one.
 
 `dev/notes.blood` writes what is published, so this gets `thermo-nuclear-review`.

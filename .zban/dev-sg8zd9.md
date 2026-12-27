@@ -2,7 +2,6 @@
 title: Try pnpm with Trusted Publishing for dev npm
 status: draft
 type: task
-parent: dev-a5z5we
 discovered_from: dev-wtgxh5
 created_at: 2026-12-27T16:55:55Z
 ---
