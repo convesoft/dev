@@ -25,10 +25,15 @@ A program `dev-cargo`, beside `dev-npm` and with the same rules: it uses the cod
 
 `publish` and `init` need `thermo-nuclear-review`, because nobody can take back a published version. The program needs packages on npm of its own, as AGENTS.md says for a new one.
 
-To settle when it starts:
+## How init works
 
-- [ ] What `init` publishes first. npm got an unusable version for this, but a name on crates.io stays, and an empty crate can break its rules. The first real version may be better
-- [ ] How the user gives the token to `init`. It must have the right to publish a new crate and to set Trusted Publishing, and `dev-cargo` must not store or print it
+- [ ] A crate that crates.io lacks gets the version 0.0.0 with a short text and the link to the repository. The first real version then comes from the workflow, as on npm
+- [ ] `init` says that the first release should follow soon. The rules of crates.io forbid names that are only reserved for a long time
+- [ ] crates.io limits how many new crates one user can create in a short time. `init` waits or says how to continue, and a second run does only what is left
+- [ ] `cargo publish` uses the login of Cargo itself, so `dev-cargo` needs no token for it
+- [ ] Cargo has no command that connects a workflow, and none that hands out its token. For this one request, `dev-cargo` reads `CARGO_REGISTRY_TOKEN` or the file where `cargo login` keeps the token. It never asks for a token, prints it, stores it or puts it into the words of a command
+- [ ] If it finds no token, such as with a keychain, or the token lacks the right, it prints the link to the settings of each crate and what to enter there
+- [ ] The documentation says which rights the token needs, `publish-new` and `trusted-publishing`, and to revoke it afterwards
 
 Write the requirements when this starts.
 
@@ -40,6 +45,13 @@ In the source and the documentation of Cargo and crates.io. Nothing was publishe
 - Trusted Publishing needs a crate that exists. The first publish needs a token. Later tokens last 30 minutes.
 - `POST /api/v1/trusted_publishing/github_configs` accepts an API token with the scope `trusted-publishing`, and refuses tokens of the old kind without scopes.
 - From 2027-02-01, `GET /api/v1/crates/{name}` no longer returns the versions. Ask the sparse index in place of it.
+
+How others publish a new crate, also checked on 2026-12-27:
+
+- Astral has a tool that publishes 0.0.0 as a placeholder and then connects the workflow, in `astral-sh/crates-policies`. `ruff_linter` started that way.
+- `bearcove/vox` does the same with a stub 0.1.0. `kunobi-ninja/kache` and `Nimblesite/lspkit` publish the real first version by hand, and then connect the workflow with a script.
+- These scripts take the token from a variable, or from the file of `cargo login`.
+- A thread on internals.rust-lang.org of November 2026 asks for a first publish without a token, as PyPI has it. An answer there says that it is wanted, but nobody works on it.
 
 ## Not needed
 
