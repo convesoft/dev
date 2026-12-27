@@ -13,8 +13,8 @@ test "sparse_index_path follows the Cargo sparse index layout and rejects bad na
 }
 
 // @mara verifies REQ-CARGO-PUBLISH
-test "parse_index_lines parses versions and yanked flags and refuses malformed responses" {
-    let body = "{\"name\":\"Demo_Crate\",\"vers\":\"0.1.0\",\"yanked\":true}\n{\"name\":\"demo_crate\",\"vers\":\"0.2.0\",\"yanked\":false}\n"
+test "parse_index_lines normalizes build metadata and refuses malformed responses" {
+    let body = "{\"name\":\"Demo_Crate\",\"vers\":\"0.1.0\",\"yanked\":true}\n{\"name\":\"demo_crate\",\"vers\":\"0.2.0+build.7\",\"yanked\":false}\n"
     let versions = parse_index_lines("demo_crate", body)?
     assert versions.lookup("0.1.0") == .Some(true)
     assert versions.lookup("0.2.0") == .Some(false)
@@ -49,6 +49,11 @@ test "read_index_answer distinguishes 200, 404, retryable and fatal HTTP statuse
     }
     let curl_err = Answer { status: 28, out: [], err: "timed out" }
     assert (try read_index_answer("demo", curl_err)) is .Err(NoAnswer { can_pass: true, .. })
+
+    // Non-UTF-8 body on a transient 503 still parses the status and remains retryable.
+    let bin503_bytes: Vec<u8> = [0xffu8, 0xfeu8, '\n', '5', '0', '3']
+    let bin503 = Answer { status: 0, out: bin503_bytes, err: "" }
+    assert (try read_index_answer("demo", bin503)) is .Err(NoAnswer { can_pass: true, .. })
 
     // Client errors (403, 401, 400) and unexpected redirects (302) are not retryable.
     for code in ["403", "401", "400", "302"] {

@@ -23,7 +23,7 @@ With [`dev`](https://github.com/convesoft/dev), run it as `dev cargo version` an
 - Works on a single crate or a Cargo workspace in the current directory.
 - Updates `[workspace.package].version`, member `[package].version` fields that are not inherited from the workspace, internal path dependencies between workspace crates where `Cargo.toml` names a version, and `Cargo.lock` if one exists.
 - Preserves comments, formatting and all other entries in `Cargo.toml` and `Cargo.lock`, works offline, creates no commit or tag, and runs no build script.
-- Known limits: dependencies replaced through `[patch]` when `Cargo.lock` resolved a newer registry version, `[patch.<git-url>]` or index-URL keys, and bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock` are not rewritten automatically.
+- Known limits: `[patch.<git-url>]` and index-URL patch keys are not rewritten automatically. A `[patch]` dependency locked to a newer registry version, or bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock`, can rewrite an external dependency pin or lock entry incorrectly and require manual repair.
 
 ## Publish
 

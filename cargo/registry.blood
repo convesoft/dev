@@ -82,39 +82,53 @@ fn is_three_digits(text: str) -> bool {
     true
 }
 
-/// Splits a `curl --write-out "\n%{http_code}"` response into `(http_status, body)`.
+/// Splits a `curl --write-out "\n%{http_code}"` response into `(http_status, raw_body_bytes)`.
+/// Parses the appended status code directly from raw bytes so non-UTF-8 error pages (such as a binary 503)
+/// still trigger retries instead of failing as a UTF-8 error.
 // @mara implements ADR-CARGO-SPARSE-INDEX
-pub fn parse_http_response(answer: Answer) -> (u64, str) fails { NoAnswer } {
+pub fn parse_http_response(answer: Answer) -> (u64, Vec<u8>) fails { NoAnswer } {
     if answer.status != 0 {
         let detail = if answer.err.is_empty() { "curl exited with status ${answer.status}." } else { answer.err.clone() }
         fail NoAnswer { why: ": $detail", can_pass: true }
     }
-    let text = std.text.from_utf8(answer.out) catch {
-        std.Malformed { .. } => fail NoAnswer { why: ": its response is not valid UTF-8.", can_pass: false }
-    }
+    let raw = answer.out
     let sep: Option<u64> = .None
-    for i in 0..text.len() {
-        if text.byte(i) == '\n' { sep = .Some(i) }
+    for i in 0..raw.len() {
+        if raw[i] == '\n' { sep = .Some(i) }
     }
     let .Some(idx) = sep else {
         fail NoAnswer { why: ": curl did not report an HTTP status code.", can_pass: true }
     }
-    let code_text = text[idx + 1..text.len()].trim()
-    if !is_three_digits(code_text) {
-        fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
+    let tail = raw.slice(idx + 1, raw.len())
+    let code_text = std.text.from_utf8(tail) catch {
+        std.Malformed { .. } => fail NoAnswer { why: ": invalid HTTP status.", can_pass: true }
     }
-    let code = std.num.parse_u64(code_text) catch {
-        std.Malformed { .. } => fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
-        std.Overflow { .. } => fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
+    let trimmed = code_text.trim()
+    if !is_three_digits(trimmed) {
+        fail NoAnswer { why: ": invalid HTTP status \"$trimmed\".", can_pass: true }
+    }
+    let code = std.num.parse_u64(trimmed) catch {
+        std.Malformed { .. } => fail NoAnswer { why: ": invalid HTTP status \"$trimmed\".", can_pass: true }
+        std.Overflow { .. } => fail NoAnswer { why: ": invalid HTTP status \"$trimmed\".", can_pass: true }
     }
     if code == 0 {
         fail NoAnswer { why: ": no HTTP response received.", can_pass: true }
     }
-    (code, text[0..idx].clone())
+    (code, raw.slice(0, idx))
 }
 
-/// Parses a crates.io sparse index NDJSON body for `crate_name` into `version -> yanked`.
-/// Every non-empty line must be a valid JSON object matching `crate_name` with a non-empty `vers`.
+/// Normalizes a semantic version to its Cargo uniqueness key (ignoring `+build` metadata,
+/// preserving `major.minor.patch` and prerelease identifiers).
+pub fn version_key(vers: str) -> str fails { NoAnswer } {
+    let parsed = semver.Version.parse(vers) catch {
+        semver.Error { .. } => fail NoAnswer { why: ": sparse index line has invalid version \"$vers\".", can_pass: false }
+    }
+    let normalized = semver.Version { build: semver.BuildMetadata.EMPTY, ..parsed }
+    normalized.to_str()
+}
+
+/// Parses a crates.io sparse index NDJSON body for `crate_name` into `canonical_version -> yanked`.
+/// Every non-empty line must be a valid JSON object matching `crate_name` with a valid semver `vers`.
 // @mara implements REQ-CARGO-PUBLISH
 // @mara implements ADR-CARGO-SPARSE-INDEX
 pub fn parse_index_lines(crate_name: str, body: str) -> Map<str, bool> fails { NoAnswer } {
@@ -137,14 +151,12 @@ pub fn parse_index_lines(crate_name: str, body: str) -> Map<str, bool> fails { N
             .Ok(.Str { value }) => value,
             _ => fail NoAnswer { why: ": sparse index line is missing \"vers\".", can_pass: false },
         }
-        if vers.is_empty() || (try semver.Version.parse(vers)).is_err() {
-            fail NoAnswer { why: ": sparse index line has invalid version \"$vers\".", can_pass: false }
-        }
+        let key = version_key(vers)?
         let yanked = match (try obj.get("yanked")) {
             .Ok(.Bool { value }) => value,
             _ => false,
         }
-        versions.insert(vers, yanked)
+        versions.insert(key, yanked)
     }
     if versions.len() == 0 {
         fail NoAnswer { why: ": sparse index returned an empty body with status 200.", can_pass: true }
@@ -154,8 +166,11 @@ pub fn parse_index_lines(crate_name: str, body: str) -> Map<str, bool> fails { N
 
 /// Interprets one `curl` answer for the sparse index of `crate_name`.
 pub fn read_index_answer(crate_name: str, answer: Answer) -> IndexLookup fails { NoAnswer } {
-    let (status, body) = parse_http_response(answer)?
+    let (status, raw_body) = parse_http_response(answer)?
     if status == 200 {
+        let body = std.text.from_utf8(raw_body) catch {
+            std.Malformed { .. } => fail NoAnswer { why: ": its response is not valid UTF-8.", can_pass: false }
+        }
         return .Found { versions: parse_index_lines(crate_name, body)? }
     }
     if status == 404 || status == 410 {

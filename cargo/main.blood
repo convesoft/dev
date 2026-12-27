@@ -79,15 +79,24 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     }
 }
 
-/// Resolves the expected release version from the CLI argument or `DEV_VERSION`.
+/// Resolves the expected release version from the CLI argument and `DEV_VERSION`.
+/// Refuses if `DEV_VERSION` is invalid or disagrees with the explicit CLI argument.
 fn expected_version_of(explicit: Option<str>) -> Option<str> needs { std.sys.Env } fails { Failure } {
-    if explicit.is_some() { return explicit.clone() }
-    match std.sys.Env.var("DEV_VERSION") {
+    let from_env: Option<str> = match std.sys.Env.var("DEV_VERSION") {
         .Some(v) if !v.is_empty() => {
             if !is_valid_version(v) { fail failure("DEV_VERSION is not a valid version: $v") }
             .Some(v)
         }
         _ => .None,
+    }
+    match (explicit, from_env) {
+        (.Some(arg), .Some(env_ver)) => {
+            if arg != env_ver { fail failure("Argument version $arg does not match DEV_VERSION ($env_ver).") }
+            .Some(arg.clone())
+        }
+        (.Some(arg), .None) => .Some(arg.clone()),
+        (.None, .Some(env_ver)) => .Some(env_ver),
+        (.None, .None) => .None,
     }
 }
 

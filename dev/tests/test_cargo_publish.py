@@ -253,8 +253,17 @@ publish = ["company-internal"]
         self.assertIn("expected 0.4.0", bad_arg.stderr)
         self.assertEqual(self.registry.requests, [])
 
-        # Invalid DEV_VERSION fails cleanly.
-        bad_fmt = self.run_publish(cwd=root, extra_env={"DEV_VERSION": "not-a-version"})
+        # Explicit VERSION disagreeing with DEV_VERSION fails before any registry call.
+        self.log.unlink()
+        self.registry.requests.clear()
+        conflict = self.run_publish("0.2.0", "--dry-run", cwd=root, extra_env={"DEV_VERSION": "0.3.0"})
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("does not match DEV_VERSION", conflict.stderr)
+        self.assertEqual(self.registry.requests, [])
+        self.assertEqual([c for c in self.read_calls() if c["argv"][0] == "publish"], [])
+
+        # Invalid DEV_VERSION fails cleanly even when explicit VERSION is given.
+        bad_fmt = self.run_publish("0.2.0", cwd=root, extra_env={"DEV_VERSION": "not-a-version"})
         self.assertNotEqual(bad_fmt.returncode, 0)
         self.assertIn("DEV_VERSION is not a valid version", bad_fmt.stderr)
 
@@ -264,12 +273,15 @@ publish = ["company-internal"]
         write(root / "Cargo.toml", '[package]\nname = "demo-r"\nversion = "0.2.0"\nedition = "2021"\n')
         write(root / "src/lib.rs", "pub fn r() {}\n")
 
-        # Transient 503 then 429 then 404 succeeds after retries.
-        self.registry.queue_failure("demo-r", 503, b"Service Unavailable")
+        # Transient 503 with invalid UTF-8 bytes, then 429, then 200 with +build metadata succeeds and skips publish.
+        self.registry.queue_failure("demo-r", 503, b"\xff\xfe bad proxy bytes")
         self.registry.queue_failure("demo-r", 429, b"Too Many Requests")
+        self.registry.add_version("demo-r", "0.2.0+meta.1", yanked=False)
         res = self.run_publish("--dry-run", cwd=root)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("crates.io already has demo-r 0.2.0", res.stdout)
         self.assertEqual(len(self.registry.requests), 3)
+        self.assertEqual([c for c in self.read_calls() if c["argv"][0] == "publish"], [])
 
         # Non-retryable 403 fails immediately on attempt 1 without calling cargo publish.
         self.log.unlink()
