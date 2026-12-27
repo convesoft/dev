@@ -18,15 +18,16 @@ Items: REQ-PARALLEL-STEPS. The operator put it back into 0.5 on 2026-12-27 as th
 
 This starts and signals processes, so it gets `thermo-nuclear-review`.
 
-## Direction
+## Rules
 
-- Each normal task takes a slot, so the slots of the machine set the limit, and no option for a number is needed. A `light` task neither waits for a slot nor takes one. An `exclusive` task runs alone.
-- Proposed for the output: a short line when a step starts, and its whole output as one block when it ends.
+The operator agreed to these on 2026-12-27.
 
-## Open questions
+- Each normal task takes a slot, so the slots of the machine set the limit, and no option for a number is needed. On a machine with one slot, normal tasks run one after another.
+- A `light` task neither waits for a slot nor takes one. One call runs at most as many of them at once as the machine has processor threads.
+- An `exclusive` task runs alone.
+- If a call has several steps, a short line says when one starts, and its whole output comes as one block when it ends.
+- A call with a single step writes to the terminal directly, as today, so progress bars and questions work.
 
-- Light tasks take no slot, so nothing limits them. How many may run at once, for example in a repository with 50 projects?
-- On a machine with one slot, normal tasks still run one after another. Is that right for mara, whose checks run together in one slot today (dev-5e2vdh)?
-- Does a single step still write to the terminal directly, so that progress bars and questions work?
+For mara this means that its checks take a slot each, or none if they are `light`, when they leave the one Nx run (dev-5e2vdh).
 
 Wait for the word of the operator.
