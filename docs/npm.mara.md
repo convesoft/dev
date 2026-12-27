@@ -343,6 +343,21 @@ Only the checked package in this version can run install scripts. No setting of 
 
 `dev-npm version` prints the version in `package.json` of the current folder. `dev-npm version VERSION` writes it there and, if npm keeps a lockfile in the same folder, also there. It changes nothing else in these files, creates no commit and no tag, and runs no script of the package. With it, `version = { extension = "npm" }` works in [`[release]`](releases.mara.md).
 
+---
+
+<a id="01MAWN3H0F0ZHNMHF57JVH2VS0"></a>
+
+### Pack with the declared client
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-PACK-PNPM |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+With `client = "pnpm"`, `dev-npm pack` makes every tarball with `pnpm pack` and needs no npm. The same input with the same pnpm gives the same bytes. In `package.json`, only the changes that pnpm makes for publishing are allowed. So a dependency such as `workspace:*` gets the real version.
+
 ## Decisions
 
 ---
@@ -552,6 +567,20 @@ Rejected:
 
 - A file beside each program with its version and checksum, as this repository had up to 0.4.1-rc.1: every repository would have to write one, and it proves only what the build wrote down.
 - No check: a program that is left from the last release would go unnoticed.
+
+---
+
+<a id="01MAWN3H0FGF4XQSXQW6T9FCXS"></a>
+
+### Let pnpm pack for its own repositories
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-PACK-PNPM |
+| Status | Draft |
+| Justifies | [REQ-NPM-PACK-PNPM](#01MAWN3H0F0ZHNMHF57JVH2VS0) |
+
+A repository uses one client, and a release packs once and publishes the same files. So it does no harm that the tarballs of npm and pnpm differ. pnpm also turns its own notations into what npm understands, and `npm pack` does not. Rejected: npm for both clients, because a repository with pnpm then needs npm too.
 
 ## Risks
 
