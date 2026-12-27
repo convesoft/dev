@@ -61,3 +61,11 @@ platforms = ["linux-x64", "linux-arm64"]
 program = "dist/{platform}/dev-npm"
 launcher = "direct"
 platform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]
+
+[[extension.npm.package]]
+name = "@convesoft/dev-cargo"
+from = "cargo/package"  # it has another README than @convesoft/dev
+platforms = ["linux-x64", "linux-arm64"]
+program = "dist/{platform}/dev-cargo"
+launcher = "direct"
+platform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]

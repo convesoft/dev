@@ -1,0 +1,123 @@
+/// Discovers Cargo workspaces and crates through `cargo metadata --no-deps`.
+namespace cargo
+
+/// One Cargo crate in the current package or workspace.
+@derive(std.Eq, std.Show)
+pub struct Crate { pub name: str, pub version: str, pub manifest_path: str, pub dir: str, pub publish_to_crates_io: bool }
+
+/// The package or workspace declared by `Cargo.toml` in the current directory.
+/// `crates` holds the target crates in scope for `cwd`; `all_members` holds every member of the
+/// enclosing Cargo workspace so dependent siblings stay consistent when a single member is bumped.
+@derive(std.Eq, std.Show)
+pub struct Workspace { pub root: str, pub cwd_manifest: str, pub is_workspace: bool, pub crates: Vec<Crate>, pub all_members: Vec<Crate> }
+
+/// Reads `file` as UTF-8 text after verifying it is a regular file.
+pub fn read_regular_file(file: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $file: $kind.")
+    }
+    if stat.kind != .File { fail failure("Cannot read $file: it is not a regular file.") }
+    std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $file: $kind.")
+        std.Malformed { .. } => fail failure("$file is not valid UTF-8.")
+    }
+}
+
+/// Looks up a field in a TOML table value.
+pub fn toml_field(value: toml.Value, key: str) -> Option<toml.Value> {
+    if value is .Table { entries } {
+        for entry in entries { if entry.key == key { return .Some(entry.value.clone()) } }
+    }
+    .None
+}
+
+/// Parses `text` as TOML 1.1 (which accepts all TOML 1.0 Cargo manifests).
+pub fn parse_toml(path: str, text: str) -> toml.Value fails { Failure } {
+    toml.parse(text) catch { toml.Error { .. } => fail failure("Cannot parse $path as TOML.") }
+}
+
+/// Canonicalizes `path` if possible, falling back to `std.path.normalize`.
+pub fn canonical_path(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => std.path.normalize(path) }
+}
+
+fn json_str(value: std.json.Value, key: str) -> str {
+    let found = value.get(key) catch { NotFound { .. } => return "" }
+    if found is .Str(text) { text.clone() } else { "" }
+}
+
+/// Whether a `publish` field from `cargo metadata` allows publishing to crates.io.
+/// `null` means publishable anywhere; `[]` means `publish = false`; a list restricts to named registries.
+pub fn allows_crates_io(publish: std.json.Value) -> bool {
+    match publish {
+        .Null => true,
+        .List { items } => {
+            for i in 0..items.len() {
+                if items.get(i) is .Str { value: "crates-io" } { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Parses the JSON output of `cargo metadata --no-deps --format-version 1`.
+pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> Workspace needs { std.sys.Fs } fails { Failure } {
+    let doc: std.json.Value = std.json.decode(json_text) catch { std.json.Bad { .. } => fail failure("Cannot read the output of cargo metadata: it is not valid JSON.") }
+    let root = json_str(doc, "workspace_root")
+    if root.is_empty() { fail failure("Cannot read workspace_root from cargo metadata.") }
+    let member_ids: Set<str> = Set.new()
+    if (doc.get("workspace_members") ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            if items.get(i) is .Str { value } { let _ = member_ids.insert(value.clone()) }
+        }
+    } else {
+        fail failure("Cannot read workspace_members from cargo metadata.")
+    }
+    let crates: Vec<Crate> = []
+    let all_members: Vec<Crate> = []
+    let target_canon = canonical_path(cwd_manifest)
+    let target_norm = std.path.normalize(cwd_manifest)
+    if (doc.get("packages") ?? .Null) is .List { items } {
+        for i in 0..items.len() {
+            let pkg = items.get(i)
+            let id = json_str(pkg, "id")
+            let name = json_str(pkg, "name")
+            let version = json_str(pkg, "version")
+            let manifest_path = json_str(pkg, "manifest_path")
+            if name.is_empty() || manifest_path.is_empty() { continue }
+            let dir = std.path.parent(manifest_path) ?? "."
+            let publish = pkg.get("publish") ?? .Null
+            let item = Crate { name, version, manifest_path: manifest_path.clone(), dir, publish_to_crates_io: allows_crates_io(publish) }
+            if member_ids.contains(id) { all_members.push(item.clone()) }
+            let included = if is_workspace {
+                member_ids.contains(id)
+            } else {
+                canonical_path(manifest_path) == target_canon || std.path.normalize(manifest_path) == target_norm
+            }
+            if included { crates.push(item) }
+        }
+    } else {
+        fail failure("Cannot read packages from cargo metadata.")
+    }
+    Workspace { root, cwd_manifest: cwd_manifest.clone(), is_workspace, crates, all_members }
+}
+
+/// Discovers the Cargo package or workspace in `cwd` using `cargo metadata --no-deps --format-version 1`.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements ADR-CARGO-TOML-EDIT
+pub fn discover(cwd: str) -> Workspace needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let manifest = std.path.join(cwd, "Cargo.toml")
+    if !(std.sys.Fs.exists(manifest) ?? false) { fail failure("No Cargo.toml in $cwd.") }
+    // Keep the `Cargo.toml` filename when calling Cargo so symlinks like `Cargo.toml -> crate.toml` work.
+    let manifest_path = std.path.normalize(manifest)
+    let text = read_regular_file(manifest_path)?
+    let parsed = parse_toml(manifest_path, text)?
+    let is_workspace = toml_field(parsed, "workspace").is_some()
+    let answer = Machine.ask(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest_path.clone()])?
+    if answer.status != 0 {
+        let why = if answer.err.is_empty() { std.text.from_utf8_lossy(answer.out).trim() } else { answer.err.clone() }
+        fail failure("cargo metadata failed: $why")
+    }
+    parse_metadata(std.text.from_utf8_lossy(answer.out), manifest_path, is_workspace)?
+}

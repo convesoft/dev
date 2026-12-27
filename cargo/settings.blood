@@ -1,0 +1,49 @@
+/// Reads `[extension.cargo]` in `dev.toml`.
+namespace cargo
+
+/// What `dev.toml` says about Cargo. `folder` is that of the file, or where the program started without one.
+@derive(std.Eq, std.Show)
+pub struct Settings { pub folder: str, pub workflow: Option<str>, pub environment: Option<str> }
+
+fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { message: "$at $problem" } }
+
+fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at, "has the unknown key \"$key\". This version of dev-cargo knows: $known.") }
+
+/// Whether `text` has a control character, or a space other than the usual one.
+fn has_hidden(text: str) -> bool {
+    for c in text.chars() {
+        if c < ' ' || (c >= 0x7f && c <= 0xa0) || c == 0x1680 || (c >= 0x2000 && c <= 0x200f) || (c >= 0x2028 && c <= 0x202f) || c == 0x205f || c == 0x3000 || c == 0xfeff { return true }
+    }
+    false
+}
+
+/// Whether `name` is plain text without surrounding spaces, leading `-`, or hidden characters.
+fn is_plain(name: str) -> bool { !name.is_empty() && name.trim() == name && !name.starts_with("-") && !has_hidden(name) }
+
+// @mara implements REQ-CARGO-SETTINGS
+fn workflow_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: name } && !name.contains("/") && !name.contains("\\") && is_plain(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
+    fail invalid(at, "must be the name of a file in .github/workflows, such as \"release.yml\".")
+}
+
+// @mara implements REQ-CARGO-SETTINGS
+fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: name } && is_plain(name) { return name.clone() }
+    fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
+}
+
+/// The settings for the repository around the directory `start`.
+// @mara implements REQ-CARGO-SETTINGS
+pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let found = dev.config.extension_settings(start, "cargo")?
+    let at = found.label
+    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), workflow: .None, environment: .None }
+    for entry in found.entries {
+        match entry.key {
+            "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
+            "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
+            _ => fail unknown_key(at, entry.key, "workflow, environment"),
+        }
+    }
+    settings
+}

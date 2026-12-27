@@ -88,10 +88,10 @@ class List(DevTest):
 
     # @mara verifies REQ-LIST
     def test_list_holds_every_task_and_variant(self):
-        self.assertEqual(json.loads(self.shown("list", "--json")), {"tasks": EXPECTED})
+        self.assertEqual(json.loads(self.shown("list", "--json")), {"tasks": EXPECTED, "projects": []})
         self.assertEqual(self.shown("list"), TEXT)
         pathlib.Path("dev.toml").write_text("format = 1\n")
-        self.assertEqual(json.loads(self.shown("list", "--json")), {"tasks": []})
+        self.assertEqual(json.loads(self.shown("list", "--json")), {"tasks": [], "projects": []})
         self.assertIn("no tasks", self.shown("list"))
 
     # @mara verifies REQ-LONG-RUNNING
