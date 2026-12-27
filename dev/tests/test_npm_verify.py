@@ -17,6 +17,17 @@ CLIENT = """#!{python} -IS
 import os, sys
 os.execv({program!r}, [{program!r}, *(word.replace("https://registry.npmjs.org/", {url!r}) for word in sys.argv[1:])])
 """
+# Works, but leaves a process that needs a moment to end after SIGTERM.
+LEAVES = """#!/bin/sh
+if [ "$1" = helper ]; then
+	trap 'echo $$ >"$FAKE/held"; sleep 1; exit' TERM
+	: >"$FAKE/ready"
+	while :; do sleep 0.05; done
+fi
+"$0" helper >/dev/null 2>&1 &
+while ! [ -e "$FAKE/ready" ]; do sleep 0.01; done
+echo 1.2.3
+"""
 HANGS = "#!/bin/sh\necho $$ >\"$FAKE/held\"\nsleep 60 & wait\n"
 
 
@@ -192,11 +203,13 @@ class Verify(DevTest):
         self.registry.put("hangs", "1.2.3", files={"a": HANGS}, bin={"hangs": "a"})
         # The second one hangs in its install script, so while npm runs.
         self.registry.put("installs", "1.2.3", files={"a.sh": HANGS}, scripts={"postinstall": "./a.sh"})
+        # The last one is done and only its rest is being stopped. Nothing follows that would notice the signal.
+        self.registry.put("leaves", "1.2.3", files={"a": LEAVES}, bin={"leaves": "a"})
         held = self.folder / "held"
-        for name, number, status in (("hangs", signal.SIGTERM, 128 + signal.SIGTERM), ("installs", signal.SIGINT, -signal.SIGINT)):
+        for name, number, status in (("hangs", signal.SIGTERM, 128 + signal.SIGTERM), ("installs", signal.SIGINT, -signal.SIGINT), ("leaves", signal.SIGTERM, 128 + signal.SIGTERM)):
             with self.subTest(name):
                 held.unlink(missing_ok=True)
-                process = self.start("1.2.3", name, "never")
+                process = self.start("1.2.3", name, *([] if name == "leaves" else ["never"]))
                 self.addCleanup(process.communicate)
                 self.addCleanup(process.kill)
                 end = time.monotonic() + 30
