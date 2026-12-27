@@ -1,0 +1,458 @@
+"""Checks how the steps of one call run side by side.
+
+The steps wait for files, so that the order never depends on how fast the machine is.
+"""
+import json
+import os
+import pathlib
+import resource
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+from support import DevTest, alive, queue_environment, scoped
+
+# Says that it runs, and ends when the file `end-NAME` exists.
+HOLD = """echo $$ >"pid-$1"; echo "$1" >>started
+until [ -e "end-$1" ]; do sleep .02; done
+echo "$1" >>ended; echo "output of $1"; exit "${2:-0}\""""
+
+# Says how often each signal arrived.
+COUNT = """import signal, sys, time
+seen = {}
+def note(number, frame): seen[number] = seen.get(number, 0) + 1
+for number in (1, 2, 3, 15): signal.signal(number, note)
+open("started", "a").write(sys.argv[1] + "\\n")
+end = time.monotonic() + 10
+while not seen and time.monotonic() < end: time.sleep(.005)
+time.sleep(.3)
+print(sys.argv[1], sorted(seen.items()), flush=True)"""
+
+
+def group(weights, **more):
+    """The tasks of `weights`, each of which holds under its name, and the group `all`."""
+    tasks = "".join(f'[task.{name}]\nrun = "sh hold {name}"\nweight = "{weight}"\n' for name, weight in weights.items())
+    return f"format = 1\n{tasks}[task.all]\nneeds = {json.dumps([*weights, *more.get('needs', [])])}\n{more.get('text', '')}"
+
+
+class Parallel(DevTest):
+    """Uses a queue and settings of its own, so nothing else on the machine takes part."""
+
+    def prepare(self, tasks, settings="slots = 1\n"):
+        self.root = os.path.join(os.path.realpath(self.dir.name), f"r{time.monotonic_ns()}")
+        self.repository(self.root, tasks.replace("PROGRAM", shlex.quote(self.dev)))
+        pathlib.Path("hold").write_text(HOLD)
+        pathlib.Path("count").write_text(COUNT)
+        self.environment = queue_environment(self.root, settings) if settings else dict(os.environ)
+        self.slots = pathlib.Path(self.root, "runtime", "queue")
+
+    def begin(self, *words, **options):
+        options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, **options}
+        process = subprocess.Popen([self.dev, *words], env=self.environment, start_new_session=True, text=True, **options)
+        self.addCleanup(process.communicate)
+        self.addCleanup(self.stop, process.pid)
+        return process
+
+    @staticmethod
+    def stop(group):
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def until(self, found, what):
+        end = time.monotonic() + 15
+        while not found():
+            self.assertLess(time.monotonic(), end, what)
+            time.sleep(0.01)
+
+    def names(self, file):
+        path = pathlib.Path(self.root, file)
+        return path.read_text().split() if path.exists() else []
+
+    def until_started(self, *names):
+        """Waits until exactly `names` have started, in any order. A moment later, nothing else has."""
+        self.until(lambda: len(self.names("started")) >= len(names), f"{names} start, not {self.names('started')}")
+        time.sleep(0.3)
+        self.assertEqual(sorted(self.names("started")), sorted(names))
+
+    def end(self, *names):
+        for name in names:
+            pathlib.Path(self.root, f"end-{name}").touch()
+
+    def said(self, process, status=0):
+        said = scoped(process.communicate(timeout=60)[0])
+        self.assertEqual(process.returncode, status, said)
+        return said.splitlines()
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-NEEDS
+    def test_light_steps_run_together_and_needs_order_them(self):
+        after = '[task.after]\nrun = "sh hold after"\nweight = "light"\nneeds = ["a", "b"]\n'
+        self.prepare(group({"a": "light", "b": "light"}, needs=["after"], text=after))
+        call = self.begin("all")
+        self.until_started("a", "b")
+        self.end("b")
+        self.until(lambda: self.names("ended") == ["b"], "b ends")
+        self.until_started("a", "b")
+        self.end("a", "after")
+        said = self.said(call)
+        self.assertEqual(sorted(said[:2]), ["dev: a: started", "dev: b: started"])
+        self.assertEqual(said[2:], [
+            "dev: b: output:", "output of b", "dev: a: output:", "output of a",
+            "dev: after: started", "dev: after: output:", "output of after",
+            "dev: a: passed", "dev: b: passed", "dev: after: passed",
+        ])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_as_many_light_steps_run_as_there_are_threads(self):
+        cpus = sorted(os.sched_getaffinity(0))[:2]
+        names = [f"s{i}" for i in range(len(cpus) + 1)]
+        self.prepare(group(dict.fromkeys(names, "light")))
+        call = self.begin("all", preexec_fn=lambda: os.sched_setaffinity(0, cpus))
+        self.until_started(*names[:-1])
+        self.end(names[0])
+        self.until_started(*names)
+        self.end(*names)
+        self.said(call)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies ADR-PARALLEL-SLOTS
+    # @mara verifies REQ-NO-QUEUE
+    def test_shared_steps_take_a_slot_each(self):
+        weights = {"a": "shared", "b": "shared", "c": "shared", "quick": "light"}
+        # Without a settings file, or with a broken one, there are no slots that could be free.
+        for settings, together in (("slots = 1\n", 1), ("slots = 2\n", 2), ("slots = 9\n", 3), (None, 1), ("slots = 'x'\n", 1)):
+            with self.subTest(settings):
+                self.prepare(group(weights), settings)
+                call = self.begin("all")
+                shared = ["a", "b", "c"]
+                self.until_started(*shared[:together], "quick")
+                if settings and "x" not in settings:
+                    self.assertEqual(len(list(self.slots.glob("[0-9]*"))), together)
+                for i, name in enumerate(shared):
+                    self.end(name)
+                    self.until_started(*shared[:i + 1 + together], "quick")
+                self.end("quick")
+                self.assertEqual(self.said(call)[-4:], [f"dev: {name}: passed" for name in weights])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-NESTED-SLOT
+    def test_call_inside_a_slot_runs_one_shared_step_at_a_time(self):
+        self.prepare(group({"a": "shared", "b": "shared"}, text='[task.outer]\nrun = "PROGRAM all"\n'), "slots = 4\n")
+        call = self.begin("outer")
+        self.until_started("a")
+        self.assertEqual(len(list(self.slots.glob("[0-9]*"))), 1)
+        self.end("a", "b")
+        self.said(call)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_exclusive_step_runs_alone(self):
+        for settings in ("slots = 4\n", None):
+            with self.subTest(settings):
+                self.prepare(group({"alone": "exclusive", "quick": "light", "a": "shared", "second": "exclusive"}), settings)
+                call = self.begin("all")
+                self.until_started("quick", "a")
+                self.end("a")
+                self.until(lambda: self.names("ended") == ["a"], "a ends")
+                self.until_started("quick", "a")
+                self.end("quick")
+                self.until_started("quick", "a", "alone")
+                self.end("alone", "second")
+                self.said(call)
+                self.assertEqual(self.names("ended"), ["a", "quick", "alone", "second"])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-QUEUE-ORDER
+    def test_two_calls_share_the_slots(self):
+        weights = {"a": "shared", "b": "shared", "alone": "exclusive", "quick": "light"}
+        self.prepare(group(weights).replace("sh hold", "sh note"), "slots = 2\n")
+        # Notes when each step runs. The clock is that of the machine, which both calls share.
+        pathlib.Path("note").write_text('read s _ </proc/uptime; sleep .3; read e _ </proc/uptime; echo "$1 $s $e" >>ran\n')
+        calls = [self.begin("all") for _ in range(4)]
+        for call in calls:
+            self.assertEqual(self.said(call)[-4:], [f"dev: {name}: passed" for name in weights])
+        ran = [(name, float(start), float(end)) for name, start, end in (line.split() for line in pathlib.Path("ran").read_text().splitlines())]
+        self.assertEqual(len(ran), 16)
+        queued = [one for one in ran if one[0] != "quick"]
+        for name, start, end in queued:
+            beside = [one for one in queued if one[1] < end and one[2] > start]
+            # The one itself counts too. Without the hundredths, a slot can change hands within one tick.
+            self.assertLessEqual(len([one for one in beside if one[1] <= start]), 1 if name == "alone" else 2, ran)
+            if name == "alone":
+                self.assertEqual(len(beside), 1, ran)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-QUEUE-FAILURE
+    def test_wait_limit_does_not_count_beside_a_step_of_the_same_call(self):
+        self.prepare(group({"a": "shared", "b": "shared"}, text='[task.other]\nrun = "sh hold other"\n'), "slots = 2\nwait_shared_secs = 1\n")
+        other = self.begin("other")
+        self.until_started("other")
+        call = self.begin("all")
+        self.until(lambda: len(self.names("started")) == 2, "one step runs")
+        first = self.names("started")[1]
+        second = {"a": "b", "b": "a"}[first]
+        time.sleep(2.5)
+        self.until_started("other", first)
+        self.end(first)
+        self.until_started("other", first, second)
+        self.end(second)
+        said = "\n".join(self.said(call))
+        self.assertIn(f"dev: {second}: waiting for a slot, position 1 in the queue", said)
+        self.assertNotIn("without", said)
+        self.end("other")
+        self.said(other)
+        # Without a step of the same call, the limit counts as always.
+        self.prepare(group({"a": "shared", "quick": "light"}, text='[task.other]\nrun = "sh hold other"\n'), "slots = 1\nwait_shared_secs = 1\n")
+        other = self.begin("other")
+        self.until_started("other")
+        call = self.begin("all")
+        self.until(lambda: "a" in self.names("started"), "a runs without a slot")
+        self.end("a", "quick", "other")
+        self.assertIn("dev: a: waited 1s for a slot (wait_shared_secs), so this runs without one", self.said(call))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STREAMS
+    def test_output_is_unchanged_in_blocks(self):
+        self.prepare("""format = 1
+[task.mixed]
+run = ["sh mixed one", "sh mixed two"]
+weight = "light"
+[task.binary]
+run = "cat data"
+weight = "light"
+[task.silent]
+run = "true"
+weight = "light"
+[task.all]
+needs = ["mixed", "binary", "silent"]
+""")
+        # The last line opens the stream again, which would empty a file.
+        pathlib.Path("mixed").write_text('for i in 1 2 3; do echo "$1 out $i"; echo "$1 err $i" >&2; sleep .05; done; echo "$1 again" >/dev/stderr')
+        data = os.urandom(3_000_000) + b"no line end"
+        pathlib.Path("data").write_bytes(data)
+        lines = [f"{name} {rest}" for name in ("one", "two") for rest in ("out 1", "err 1", "out 2", "err 2", "out 3", "err 3", "again")]
+        ran = subprocess.run([self.dev, "all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.environment, timeout=30).stdout
+        self.assertIn(("dev: mixed: output:\n" + "\n".join(lines) + "\ndev: ").encode(), ran)
+        self.assertIn(b"dev: binary: output:\n" + data + b"\ndev: ", ran)
+        self.assertNotIn(b"silent: output", ran)
+        # Two places get what the step wrote to each.
+        ran = subprocess.run([self.dev, "all"], capture_output=True, env=self.environment, timeout=30)
+        out = "".join(f"{line}\n" for line in lines if " out " in line).encode()
+        self.assertIn(ran.stdout, (out + data, data + out))
+        self.assertIn("\n".join(["dev: mixed: output:", *(line for line in lines if " out " not in line)]) + "\ndev: ", ran.stderr.decode())
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_large_output_blocks_no_step_and_fills_no_memory(self):
+        size = 200_000_000
+        text = f'[task.large]\nrun = "sh -c \'head -c {size} /dev/zero; echo large >>ended; until [ -e go ]; do sleep .02; done\'"\nweight = "light"\n'
+        self.prepare(group({"a": "light"}, needs=["large"], text=text))
+        # Nobody reads the output of `dev` until every step has written all of it.
+        call = subprocess.Popen([self.dev, "all"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment, start_new_session=True)
+        self.addCleanup(call.communicate)
+        self.addCleanup(self.stop, call.pid)
+        self.until(lambda: self.names("ended") == ["large"], "the large step is not blocked")
+        used = 0
+        for status in pathlib.Path("/proc").glob("[0-9]*/status"):
+            try:
+                if os.getpgid(int(status.parent.name)) != call.pid or not os.path.samefile(status.parent / "exe", self.dev):
+                    continue
+                used = max(used, *(int(line.split()[1]) for line in status.read_text().splitlines() if line.startswith("VmHWM:")))
+            except OSError:
+                continue
+        self.assertGreater(used, 0)
+        self.assertLess(used, 50_000)
+        pathlib.Path("go").touch()
+        self.end("a")
+        self.assertEqual(len(call.communicate(timeout=60)[0]), size + len("output of a\n"))
+        self.assertEqual(call.returncode, 0)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_lost_output_fails_the_step(self):
+        self.prepare('format = 1\n[task.a]\nrun = "head -c 3000000 /dev/zero"\nweight = "light"\n[task.b]\nrun = "true"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
+        # A limit for files stands for a full disk.
+        limit = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (1_000_000, 1_000_000))
+        ran = subprocess.run([self.dev, "all"], capture_output=True, env=self.environment, preexec_fn=limit, timeout=30)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(len(ran.stdout), range(900_000, 1_000_001))
+        self.assertIn(b"dev: a: the end of its output is missing", ran.stderr)
+        self.assertIn(b"dev: a: failed with status 1\ndev: b: passed\n", ran.stderr)
+        with open("/dev/full", "w") as full:
+            ran = subprocess.run([self.dev, "all"], stdout=full, stderr=subprocess.PIPE, env=self.environment, timeout=30)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(b"dev: a: cannot print its output", ran.stderr)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STREAMS
+    def test_input_is_empty_except_for_a_server(self):
+        self.prepare("""format = 1
+[task.a]
+run = "cat"
+weight = "light"
+[task.serve]
+run = "sh -c 'echo ready; read x; echo got $x'"
+weight = "long_running"
+needs = ["a"]
+""")
+        # The server writes at once: the answer comes only after its first line.
+        call = subprocess.Popen([self.dev, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.environment, text=True)
+        self.addCleanup(call.communicate)
+        self.addCleanup(call.kill)
+        self.assertEqual(call.stdout.readline(), "ready\n")
+        call.stdin.write("answer\n")
+        call.stdin.flush()
+        self.assertEqual(call.stdout.readline(), "got answer\n")
+        self.assertEqual(call.wait(10), 0)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_failure_stops_no_other_step(self):
+        text = '[task.bad]\nrun = "sh hold bad 4"\nweight = "light"\n[task.after]\nrun = "sh hold after"\nneeds = ["bad"]\n'
+        self.prepare(group({"a": "light", "b": "light"}, needs=["bad", "after"], text=text))
+        call = self.begin("all")
+        self.until_started("a", "b", "bad")
+        self.end("bad")
+        self.until(lambda: self.names("ended") == ["bad"], "bad ends")
+        time.sleep(0.3)
+        self.assertIsNone(call.poll())
+        self.end("a", "b")
+        said = self.said(call, 1)
+        self.assertIn("output of bad", said)
+        self.assertEqual(said[-4:], ["dev: a: passed", "dev: b: passed", "dev: bad: failed with status 4", "dev: after: skipped"])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-SIGNALS
+    def test_signal_reaches_every_step_once(self):
+        tasks = "".join(f'[task.{name}]\nrun = "{shlex.quote(sys.executable)} count {name}"\nweight = "{weight}"\n' for name, weight in (("a", "light"), ("b", "light"), ("c", "shared")))
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(number.name):
+                self.prepare(f'format = 1\n{tasks}[task.last]\nrun = "sh hold last"\n[task.all]\nneeds = ["a", "b", "c", "last"]\n')
+                call = self.begin("all")
+                self.until_started("a", "b", "c")
+                call.send_signal(number)
+                said = self.said(call, 128 + number)
+                for name in ("a", "b", "c"):
+                    self.assertIn(f"{name} [({int(number)}, 1)]", said)
+                # Every step that ran handled the signal, but one never started.
+                self.assertEqual(said[-1], "dev: last: skipped")
+                self.assertEqual(sorted(self.names("started")), ["a", "b", "c"])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STOP-GROUP
+    def test_signal_leaves_nothing_of_the_running_steps(self):
+        self.prepare("""format = 1
+[task.daemon]
+run = "sh -c 'sleep 60 >/dev/null 2>&1 & echo $! >>pids'"
+weight = "light"
+[task.a]
+run = "sh wait"
+weight = "light"
+needs = ["daemon"]
+[task.b]
+run = "sh wait"
+weight = "light"
+needs = ["daemon"]
+[task.stubborn]
+run = "sh -c 'trap : TERM; echo stubborn text; echo $$ >>pids; while :; do sleep .1; done'"
+weight = "light"
+needs = ["daemon"]
+[task.all]
+needs = ["a", "b", "stubborn"]
+""")
+        # The second one lost its parent, so only the system knows to which step it belongs.
+        pathlib.Path("wait").write_text("sleep 60 & echo $! >>pids; sh -c 'sleep 60 & echo $! >>pids'; echo $$ >>pids; echo text; wait")
+        call = self.begin("all")
+        self.until(lambda: len(self.names("pids")) == 8, "all run")
+        started = [int(pid) for pid in self.names("pids")]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in started if alive(pid)])
+        since = time.monotonic()
+        call.send_signal(signal.SIGTERM)
+        said = self.said(call, 143)
+        self.assertGreater(time.monotonic() - since, 9)
+        self.assertLess(time.monotonic() - since, 15)
+        self.assertEqual([pid for pid in started if alive(pid)], started[:1])
+        self.assertEqual((said.count("text"), said.count("stubborn text")), (2, 1))
+        self.assertEqual(said[-1], "dev: stubborn: failed with status 137")
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-EXIT-STATUS
+    def test_ctrl_c_arrives_once_and_stops_the_calling_script(self):
+        self.prepare("format = 1\n" + "".join(f'[task.{name}]\nrun = "{shlex.quote(sys.executable)} count {name}"\nweight = "light"\n' for name in "ab") + '[task.all]\nneeds = ["a", "b"]\n')
+        ready = lambda: len(self.names("started")) == 2
+        # The delay keeps a forwarded copy apart from the signal of the terminal.
+        shown = self.terminal([self.dev, "all"], b"\x03", ready=ready, delay=0.1)[1]
+        for name in (b"a", b"b"):
+            self.assertIn(name + b" [(2, 1)]", shown)
+        self.prepare(group({"a": "light", "b": "light"}), None)
+        shown = self.terminal(["bash", "-c", '"$DEV" all; echo CONTINUED'], b"\x03", ready=ready)[1]
+        self.assertIn(b"dev: b: failed with status 130", shown)
+        self.assertNotIn(b"CONTINUED", shown)
+
+    # @mara verifies REQ-SIGNALS
+    def test_ctrl_z_suspends_every_step_and_fg_resumes(self):
+        self.prepare(group({"a": "light", "b": "light"}), None)
+        script = '"$DEV" all; echo stopped $?; touch end-a end-b; sleep .3; cat ended; fg; echo fg $?'
+        shown = self.terminal(["bash", "--norc", "-ic", script], b"\x1a", ready=lambda: len(self.names("started")) == 2)[1]
+        self.assertIn(b"stopped 148", shown)
+        self.assertIn(b"cat: ended: No such file", shown)
+        self.assertIn(b"fg 0", shown)
+
+    # @mara verifies REQ-SIGNALS
+    def test_step_that_suspends_itself_returns_the_terminal(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh -c \'kill -STOP $$; echo resumed\'"\nweight = "light"\n[task.b]\nrun = "true"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n', None)
+        shown = self.terminal(["bash", "--norc", "-ic", '"$DEV" all; echo stopped $?; fg; echo fg $?'], b"")[1]
+        for text in (b"stopped 147", b"resumed", b"fg 0"):
+            self.assertIn(text, shown)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-SLOT-RELEASE
+    def test_killed_dev_frees_the_slots_of_every_step(self):
+        self.prepare(group({"a": "shared", "b": "shared", "c": "shared"}, text='[task.other]\nrun = "sh hold other"\nweight = "exclusive"\n'), "slots = 2\n")
+        call = self.begin("all")
+        self.until_started("a", "b")
+        call.kill()
+        self.begin("other")
+        self.until_started("a", "b", "other")
+        # The commands go on, and can still write.
+        self.end("a", "b")
+        self.until(lambda: sorted(self.names("ended")) == ["a", "b"], "both end")
+        self.assertIn("output of a", call.communicate(timeout=10)[0])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STOP-GROUP
+    # @mara verifies ADR-STEP-PROCESS
+    def test_process_left_behind_can_write_on(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh leave"\nweight = "light"\n[task.b]\nrun = "true"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
+        # It writes more than a pipe holds after `dev` has ended.
+        pathlib.Path("leave").write_text("(until [ -e go ]; do sleep .02; done; head -c 300000 /dev/zero && echo wrote >>ended; until [ -e stop ]; do sleep .02; done) & echo first")
+        self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
+        call = self.begin("all")
+        # Nothing keeps the output of `dev` open, so its caller goes on.
+        self.assertIn("first", self.said(call))
+        self.assertEqual(self.names("ended"), [])
+        pathlib.Path("go").touch()
+        self.until(lambda: self.names("ended") == ["wrote"], "the process writes on")
+
+    # @mara verifies REQ-PLAN
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_plan_does_not_depend_on_the_machine(self):
+        self.prepare(group({"a": "shared", "b": "light", "c": "exclusive"}), "slots = 1\n")
+        for words in (["all", "--plan"], ["all", "--plan", "--json"]):
+            plans = set()
+            for settings in ("slots = 1\n", "slots = 4\n"):
+                self.environment = queue_environment(self.root, settings)
+                plans.add(subprocess.run([self.dev, *words], env=self.environment, capture_output=True, text=True, check=True).stdout)
+            self.assertEqual(len(plans), 1)
+        self.assertEqual([step["task"] for step in json.loads(plans.pop())["steps"]], ["a", "b", "c", "all"])
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_closed_streams(self):
+        self.prepare(group({"a": "light", "b": "light"}))
+        self.end("a", "b")
+        for close in (">&-", "2>&-", "<&-", "<&- >&- 2>&-"):
+            with self.subTest(close):
+                ran = subprocess.run(["bash", "-c", f'"$DEV" all {close}'], env=self.environment, capture_output=True, text=True, timeout=20)
+                self.assertEqual(ran.returncode, 0, ran.stderr)

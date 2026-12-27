@@ -25,7 +25,7 @@ weight = "long_running"
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-A task's commands use the standard input, output and error of `dev`. `dev` changes none of the bytes.
+A task's commands use the standard input, output and error of `dev`. `dev` changes none of the bytes. If a call has [several steps](task-order.mara.md#01MAT5N01PZQ1D5SDEXRZ1QV15), `dev` prints their output later, and their input is empty.
 
 ---
 
@@ -55,7 +55,7 @@ A call that runs one step exits with the status of its command, or with 128 plus
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach the running command. After such a signal, `dev` starts no further step. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
+SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach every running command. After such a signal, `dev` starts no further step. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
 
 ---
 
@@ -126,4 +126,4 @@ Limits:
 - A process that moved to another group or session keeps running.
 - A daemon of an earlier command that replaces itself while a later command runs counts as part of that later command. So does a process that it starts through another one that has ended. Linux no longer says who started it.
 - SIGKILL to `dev` alone leaves the command running.
-- A caller that sends SIGTERM to the whole group reaches the command twice, once directly and once through `dev`.
+- A caller that sends SIGTERM to the whole group reaches the command more than once: directly, and through each `dev` above it.

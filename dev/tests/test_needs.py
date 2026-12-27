@@ -80,14 +80,15 @@ class Needs(DevTest):
     def setUp(self):
         self.repository(self.dir.name, TASKS)
         pathlib.Path("say").write_text(SAY)
-        pathlib.Path("handle").write_text("trap 'exit 0' TERM; kill -TERM $PPID; while :; do sleep .05; done")
+        pathlib.Path("handle").write_text("trap 'exit 0' TERM; read -r _ _ _ dev _ </proc/$PPID/stat; kill -TERM $dev; while :; do sleep .05; done")
 
     def order(self, *words, status=0):
-        """Runs `dev` and returns what ran, in order, and the lines about results."""
+        """Runs `dev` and returns what ran, in order, and the lines about results. Without a settings file, one step runs at a time."""
         pathlib.Path("log").write_text("")
         ran = self.call(*words)
         self.assertEqual((ran.returncode, ran.stdout), (status, ""), ran.stderr)
-        return pathlib.Path("log").read_text().splitlines(), ran.stderr.splitlines()
+        results = [line for line in ran.stderr.splitlines() if not line.endswith(": started")]
+        return pathlib.Path("log").read_text().splitlines(), results
 
     # @mara verifies REQ-NEEDS
     # @mara verifies REQ-NEEDS-ONCE

@@ -116,11 +116,14 @@ fn threads_in(text: str) -> u64 {
     count
 }
 
+/// How many CPU threads the process `pid` may use, or 0 if nobody can say.
+pub fn threads_of(pid: i32) -> u64 needs { std.sys.Fs } { threads_in(std.sys.Fs.read_text("/proc/$pid/status") ?? "") }
+
 /// The facts about the machine with `memory` bytes, for a `dev` with the process ID `pid`.
 // @mara implements REQ-LIMITS-MEASURED
 pub fn measure(nest_under: Vec<str>, memory: u64, pid: i32) -> Facts needs { std.sys.Fs } {
     let (max, high) = dev.scope.ceilings_around(nest_under, pid)
-    Facts { memory, threads: threads_in(std.sys.Fs.read_text("/proc/$pid/status") ?? ""), max, high }
+    Facts { memory, threads: threads_of(pid), max, high }
 }
 
 /// What `dev doctor` says about the limits of this machine.

@@ -1,6 +1,6 @@
 ---
 title: Run the members of a group side by side
-status: draft
+status: in-progress
 type: feature
 parent: dev-bx7y99
 discovered_from: dev-922h16
@@ -24,4 +24,4 @@ The operator agreed to them on 2026-12-27. REQ-PARALLEL-STEPS has them, and ADR-
 
 For mara this means that its checks take a slot each, or none if they are `light`, when they leave the one Nx run (dev-5e2vdh).
 
-Wait for the word of the operator.
+The operator gave the word to start on 2026-12-27. On the same day they decided that `shared` steps run one after another on a machine without a settings file, such as a CI runner.

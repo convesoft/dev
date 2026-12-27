@@ -408,7 +408,7 @@ showUntrackedFiles = no
         self.assertEqual(self.runs("after"), [[some], [["echo", "after"]]])
         ran = self.call("after", "--affected")
         self.assertEqual((ran.returncode, ran.stdout), (0, " ".join(some[1:]) + "\nafter\n"))
-        self.assertEqual(ran.stderr, "dev: test: passed\ndev: after: passed\n")
+        self.assertEqual(ran.stderr, "dev: test: started\ndev: after: started\ndev: test: passed\ndev: after: passed\n")
         self.assertIn(f"  run: {' '.join(some)}\n", self.ran("after", "--affected", "--plan"))
 
     # @mara verifies REQ-AFFECTED-REPOSITORY

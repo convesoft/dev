@@ -1,0 +1,246 @@
+/// Runs the steps of a call that has several, side by side where `needs` and their weights allow it.
+///
+/// `dev` runs each step in a copy of itself, the worker. That one waits for the slots, starts the commands,
+/// passes signals on and stops what they left running, all as for a single step. `dev` itself only decides
+/// what starts, so it never holds a slot and cannot block a step. `dev.output` prints.
+namespace dev.parallel
+
+/// What a step does. `Running` holds the process IDs of its worker and its printer, or 0 after their
+/// end, and the exit status so far.
+@derive(Copy)
+enum State { Waiting, Running { worker: i32, printer: i32, status: u8 }, Passed, Failed { status: u8 }, Skipped }
+
+/// Whether `step` must wait for a step that it needs, may start, or never can.
+@derive(Copy)
+enum Turn { NotYet, Now, Never }
+
+priv fn turn_of(step: dev.plan.Step, states: Vec<State>) -> Turn {
+    let turn: Turn = .Now
+    for i in step.after {
+        if states[i] is .Failed { .. } | .Skipped { return .Never }
+        if !(states[i] is .Passed) { turn = .NotYet }
+    }
+    turn
+}
+
+/// How many `light` and how many `shared` steps may run at once.
+@derive(Copy)
+struct Room { light: u64, shared: u64 }
+
+/// Without slots of its own, a call runs one `shared` step at a time: nobody said that the machine can
+/// take more, or it runs inside the one slot of a call above.
+// @mara implements ADR-PARALLEL-SLOTS
+fn room() -> Room needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let shared: u64 = 1
+    if dev.queue.holder().is_none() { if (try dev.machine.load()) is .Ok(.Some(settings)) { shared = settings.slots } }
+    Room { light: std.num.max(dev.limits.threads_of(dev.process.Libc.getpid()), 1), shared }
+}
+
+/// The next step that may start, or `None` if one must end first.
+// @mara implements REQ-NEEDS
+priv fn next_step(steps: Vec<dev.plan.Step>, states: Vec<State>, room: Room) -> Option<u64> {
+    let light: u64 = 0
+    let shared: u64 = 0
+    let alone: Option<u64> = .None
+    for i in 0..steps.len() {
+        if !(states[i] is .Running { .. }) { continue }
+        match steps[i].weight {
+            .Light => light += 1,
+            .Shared => shared += 1,
+            .Exclusive | .LongRunning => return .None,
+        }
+    }
+    let last: Option<u64> = .None
+    for i in 0..steps.len() {
+        if !(states[i] is .Waiting) || !(turn_of(steps[i], states) is .Now) { continue }
+        match steps[i].weight {
+            .Light => if light < room.light { return .Some(i) },
+            .Shared => if shared < room.shared { return .Some(i) },
+            .Exclusive => if alone.is_none() { alone = .Some(i) },
+            .LongRunning => if last.is_none() { last = .Some(i) },
+        }
+    }
+    if light + shared > 0 { return .None }
+    // A server can run for ever, so it comes last.
+    if alone.is_some() { alone } else { last }
+}
+
+/// In a new process: runs `step` as its worker, and ends with its status.
+// @mara implements ADR-STEP-PROCESS
+fn work(signals: dev.process.Signals, step: dev.plan.Step, name: str, lane: dev.output.Lane, board: dev.output.Board, call: i32) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    if !dev.process.end_with(call) { dev.process.Libc.exit(1) }
+    dev.process.adopt_orphans()
+    let place = lane.enter(board, name, call) catch { std.os.Errno { code } => {
+        board.tell(name, "cannot start (error $code)")
+        dev.process.Libc.exit(1)
+        return
+    } }
+    let told = dev.scope.Told.on(board)
+    let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut told, .Some(place.clone()))
+    place.finish()
+    if ended.interrupted { dev.process.interrupt(signals) }
+    dev.process.Libc.exit(ended.status.to_i32())
+}
+
+/// Starts the printer and the worker of `step`.
+fn start(signals: dev.process.Signals, step: dev.plan.Step, name: str, board: dev.output.Board, together: bool) -> State needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
+    let call = dev.process.Libc.getpid()
+    let lane = dev.output.Lane.new(together)?
+    // Without a worker, the end of these pipes also ends the printer.
+    defer { lane.close() }
+    let printer = dev.process.Libc.fork()?
+    if printer == 0 { dev.process.Libc.exit(lane.print(signals, board, name)) }
+    let worker = dev.process.Libc.fork()?
+    if worker == 0 { work(signals, step, name, lane, board, call) }
+    .Running { worker, printer, status: 0 }
+}
+
+/// What the call knows about signals: the last one, the steps that ran when the first one came, and when
+/// it kills steps that did not end.
+struct Stop { signal: Option<i32>, hit: Vec<bool>, deadline: Option<u64> }
+
+/// Notes `got` and passes it on to the workers. Those before `newest` have a signal of the terminal already.
+// @mara implements REQ-SIGNALS
+fn Stop.pass_on(mut stop: Stop, got: dev.process.Received, states: Vec<State>, newest: Option<u64>) needs { std.sys.ProcSys } {
+    if stop.signal.is_none() { stop.hit = [state is .Running { .. } for state in states] }
+    stop.signal = .Some(got.signal)
+    stop.deadline = dev.process.patience(stop.deadline, got.signal)
+    for i in 0..states.len() {
+        let .Running { worker, .. } = states[i] else { continue }
+        if worker != 0 && (!got.from_kernel || newest == .Some(i)) { dev.process.send(worker, got.signal) }
+    }
+}
+
+/// The same for every signal that already arrived.
+fn Stop.catch_up(mut stop: Stop, signals: dev.process.Signals, states: Vec<State>, newest: Option<u64>) needs { std.sys.ProcSys, dev.process.Libc } {
+    while dev.process.arrived(signals) is .Some(got) { stop.pass_on(got, states, newest) }
+}
+
+/// Decides about the waiting steps that need no process: those that never can run, and groups, which have
+/// no commands and so no result of their own. What a step needs comes earlier, so one look is enough.
+priv fn advance(steps: Vec<dev.plan.Step>, mut states: Vec<State>) {
+    for i in 0..steps.len() {
+        if !(states[i] is .Waiting) { continue }
+        let turn = turn_of(steps[i], states)
+        if turn is .Never { states[i] = .Skipped } else if turn is .Now && steps[i].commands.is_empty() { states[i] = .Passed }
+    }
+}
+
+/// Notes the end of the process `ended` if it belongs to a step.
+fn settle(mut states: Vec<State>, ended: dev.process.Child) {
+    for i in 0..states.len() {
+        let .Running { worker, printer, status } = states[i] else { continue }
+        let own = dev.process.status_of_exit(ended.exit)
+        if ended.pid == worker {
+            worker = 0
+            status = own
+        } else if ended.pid == printer {
+            printer = 0
+            // The user did not get the output, so the step did not do its work.
+            if own != 0 && status == 0 { status = 1 }
+        } else { continue }
+        states[i] = if worker != 0 || printer != 0 { .Running { worker, printer, status } } else if status == 0 { .Passed } else { .Failed { status } }
+        return
+    }
+}
+
+/// Runs `steps`, at least two of which have commands, and returns the exit status of `dev`.
+///
+/// After a failed step, only those that need it are skipped. After a signal, nothing starts. The result
+/// of each step is listed.
+// @mara implements REQ-PARALLEL-STEPS
+// @mara implements REQ-GROUP-FAILURE
+pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let board = dev.output.Board.new() catch { std.os.Errno { code } => {
+        std.sys.Stdio.eprintln("dev: cannot run several steps (error $code)")
+        return 1
+    } }
+    let together = dev.output.is_together()
+    let room = room()
+    let names = [dev.config.label(step.task, step.variant) for step in steps]
+    let states: Vec<State> = [.Waiting for _ in steps]
+    let stop = Stop { signal: .None, hit: [], deadline: .None }
+    let interrupted = false
+    let killed = false
+    loop {
+        while dev.process.ended_child() is .Some(ended) {
+            // Ctrl-C can end a step before `dev` reads its own signal.
+            stop.catch_up(signals, states, .None)
+            for state in states { if state is .Running { worker, .. } { interrupted = interrupted || (worker == ended.pid && dev.process.ended_by_interrupt(ended.exit, stop.signal)) } }
+            settle(mut states, ended)
+        }
+        loop {
+            stop.catch_up(signals, states, .None)
+            if stop.signal.is_some() { break }
+            advance(steps, mut states)
+            let .Some(i) = next_step(steps, states, room) else { break }
+            if steps[i].weight is .LongRunning {
+                // Nothing else runs now, so it can have the terminal.
+                board.tell(names[i], "started")
+                let told = dev.scope.Told.on(board)
+                let ended = dev.execute.attempt(signals, steps[i], dev.execute.environment(steps[i].env, steps[i].cwd), mut told, .None)
+                states[i] = if ended.status == 0 { .Passed } else { .Failed { status: ended.status } }
+                if ended.stopped_by.is_some() {
+                    stop.signal = ended.stopped_by
+                    stop.hit = [k == i for k in 0..steps.len()]
+                }
+                interrupted = ended.interrupted
+                continue
+            }
+            states[i] = start(signals, steps[i], names[i], board, together) catch { std.os.Errno { code } => {
+                board.tell(names[i], "cannot start (error $code)")
+                .Failed { status: 1 }
+            } }
+            // The terminal can have sent a signal before the worker existed.
+            stop.catch_up(signals, states, .Some(i))
+        }
+        let running = false
+        for state in states {
+            let .Running { worker, printer, .. } = state else { continue }
+            running = true
+            if stop.deadline is .Some(at) {
+                if std.perf.now_ns() < at { continue }
+                killed = true
+                if worker != 0 { dev.process.kill_late(worker) }
+                if printer != 0 { dev.process.kill_late(printer) }
+            } else if worker != 0 { dev.process.follow_suspension(worker) }
+        }
+        if !running { break }
+        let ns: u64 = dev.process.IDLE_NS
+        if stop.deadline is .Some(at) { ns = std.num.max(at - std.num.min(at, std.perf.now_ns()), dev.process.POLL_NS) }
+        if dev.process.next_event(signals, ns) is .Some(got) { if got.signal != dev.process.CHLD { stop.pass_on(got, states, .None) } }
+    }
+    // A worker that was killed could not stop what its command left running.
+    if killed { dev.process.stop_rest([]) }
+    let status = report(steps, names, states, stop)
+    if interrupted { dev.process.interrupt(signals) }
+    status
+}
+
+/// Lists the results in the order of the plan, and returns the exit status of `dev`.
+fn report(steps: Vec<dev.plan.Step>, names: Vec<str>, states: Vec<State>, stop: Stop) -> u8 needs { std.sys.Stdio } {
+    let failed = false
+    let left = false
+    let stopped: Option<u8> = .None
+    for i in 0..steps.len() {
+        if steps[i].commands.is_empty() { continue }
+        match states[i] {
+            .Passed => std.sys.Stdio.eprintln("dev: ${names[i]}: passed"),
+            .Failed { status } => {
+                failed = true
+                if stop.signal.is_some() && stop.hit[i] && stopped.is_none() { stopped = .Some(status) }
+                std.sys.Stdio.eprintln("dev: ${names[i]}: failed with status $status")
+            },
+            _ => {
+                left = left || states[i] is .Waiting
+                std.sys.Stdio.eprintln("dev: ${names[i]}: skipped")
+            },
+        }
+    }
+    if stop.signal is .Some(number) {
+        // A step can handle the signal and succeed. If others never ran, the call still failed.
+        if stopped is .Some(status) { return status }
+        if left { return 128 + number.to_u8() }
+    }
+    if failed { 1 } else { 0 }
+}

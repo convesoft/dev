@@ -7,7 +7,7 @@ const BUSY: u8 = 75
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
 /// directory of the caller, `PWD` stays, because it can name that directory through a link.
 // @mara implements REQ-TASK-ENV
-fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
     for variable in declared { own.insert(variable.name.clone(), variable.value.clone()) }
     if cwd != "." { own.insert("PWD", cwd.clone()) }
@@ -94,7 +94,7 @@ fn can_start(step: dev.plan.Step, argv: Vec<str>, path: Option<str>) -> bool nee
 // @mara implements REQ-NO-QUEUE
 // @mara implements REQ-LONG-RUNNING
 // @mara implements ADR-QUEUE-SWITCH
-fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> Share needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { NotStarted } {
+fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, place: Option<dev.output.Place>) -> Share needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { NotStarted } {
     if step.weight is .Light | .LongRunning { return at_once() }
     let exclusive = step.weight is .Exclusive
     let machine = try dev.machine.load()
@@ -118,7 +118,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
             let task = dev.config.label(step.task, step.variant)
             scope = dev.scope.plan(settings, step.root, task)
             try {
-                return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task, command: dev.call.to_shell(argv) })?), env, is_queued: true, scope }
+                return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task, command: dev.call.to_shell(argv) }, place)?), env, is_queued: true, scope }
             } catch {
                 dev.queue.Denied.Busy => why = "the machine is busy"
                 dev.queue.Denied.Unavailable { why: problem } => why = problem.clone()
@@ -209,19 +209,22 @@ fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
 
 /// Runs the commands of `step` up to the first failure. If Ctrl-C ends one, it ends `dev` too.
 fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
-    let ended = attempt(signals, step, environment(step.env, step.cwd), mut told)
+    let ended = attempt(signals, step, environment(step.env, step.cwd), mut told, .None)
     if ended.interrupted { dev.process.interrupt(signals) }
     ended
 }
 
-/// The same for a caller that still has something to say after Ctrl-C.
+/// The same for a caller that still has something to say after Ctrl-C. `place` is where the step runs if
+/// its call has several, and then `dev` tells when it starts.
 // @mara implements REQ-COMMAND-LIST
 // @mara implements REQ-TASK-CWD
-fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let left = step.commands.len()
     for command in step.commands {
+        let first = left == step.commands.len()
         left -= 1
-        let given = share(signals, step, command.words) catch { NotStarted { ended } => return ended }
+        let given = share(signals, step, command.words, place) catch { NotStarted { ended } => return ended }
+        if first { if place is .Some(own) { own.say("started") } }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
@@ -246,7 +249,7 @@ pub fn run_loud(signals: dev.process.Signals, step: dev.plan.Step) -> Ended need
         if !local { env.push(entry.clone()) }
     }
     let told = dev.scope.Told.nothing()
-    attempt(signals, step, env, mut told)
+    attempt(signals, step, env, mut told, .None)
 }
 
 /// How a call that `dev` makes for itself ended, and what it wrote.
@@ -272,7 +275,7 @@ pub fn run_quiet(signals: dev.process.Signals, step: dev.plan.Step) -> Said need
         let out = dev.process.divert(dev.process.STDOUT)?
         let err = dev.process.divert(dev.process.STDERR)?
         let told = dev.scope.Told.nothing()
-        let ended = attempt(signals, step, env, mut told)
+        let ended = attempt(signals, step, env, mut told, .None)
         let said = err.end()?
         Said { ended, out: out.end()?, err: std.text.from_utf8_lossy(said).trim() }
     } catch {
@@ -328,55 +331,14 @@ pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs
     output(signals, step)?
 }
 
-fn all_passed(passed: Vec<bool>, places: Vec<u64>) -> bool {
-    for i in places { if !passed[i] { return false } }
-    true
-}
-
-/// Runs `steps` one after the other and returns the exit status of `dev`.
-///
-/// After a failed step, only those that need it are skipped. With several steps, the result of each
-/// one is listed.
-// @mara implements REQ-NEEDS
-// @mara implements REQ-GROUP-FAILURE
+/// Runs `steps` and returns the exit status of `dev`. A single step runs as if the caller had started its
+/// commands directly.
 pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    // A group runs nothing itself.
+    let working = steps.filter { step => !step.commands.is_empty() }
+    if working.is_empty() { return 0 }
     let signals = dev.process.watch()?
-    // A group runs nothing itself, so it has no result of its own.
-    let left: u64 = 0
-    for step in steps { if !step.commands.is_empty() { left += 1 } }
-    let single = left == 1
-    let passed: Vec<bool> = []
-    let results: Vec<str> = []
-    let failed = false
+    if working.len() > 1 { return dev.parallel.run(signals, steps) }
     let told = dev.scope.Told.nothing()
-    for step in steps {
-        let ready = all_passed(passed, step.after)
-        if step.commands.is_empty() {
-            passed.push(ready)
-            continue
-        }
-        left -= 1
-        let name = dev.config.label(step.task, step.variant)
-        if !ready {
-            passed.push(false)
-            results.push("dev: $name: skipped")
-            continue
-        }
-        let ended = run_step(signals, step, mut told)
-        if ended.stopped_by is .Some(signal) {
-            if ended.status != 0 { return ended.status }
-            if left > 0 { return 128 + signal.to_u8() }
-            // The last command handled the signal and succeeded, so the results count.
-        }
-        if single { return ended.status }
-        passed.push(ended.status == 0)
-        if ended.status == 0 {
-            results.push("dev: $name: passed")
-        } else {
-            failed = true
-            results.push("dev: $name: failed with status ${ended.status}")
-        }
-    }
-    for line in results { std.sys.Stdio.eprintln(line) }
-    if failed { 1 } else { 0 }
+    run_step(signals, working[0], mut told).status
 }

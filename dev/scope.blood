@@ -38,11 +38,32 @@ pub struct Limit { pub slice: str, pub property: str, pub file: str, pub value: 
 @derive(std.Eq, std.Show)
 pub struct Scope { pub parent: str, pub slice: str, pub description: str, pub limits: Vec<Limit> }
 
-/// What a call of `dev` already said. After `without`, it does not ask systemd again.
+/// What a call of `dev` already said. After `without`, it does not ask systemd again. With `board`,
+/// this holds for all processes of the call.
 @derive(Copy)
-pub struct Told { priv without: bool, priv limits: bool }
+pub struct Told { priv without: bool, priv limits: bool, priv board: Option<dev.output.Board> }
 
-pub fn Told.nothing() -> Told { Told { without: false, limits: false } }
+pub fn Told.nothing() -> Told { Told { without: false, limits: false, board: .None } }
+
+pub fn Told.on(board: dev.output.Board) -> Told { Told { board: .Some(board), ..Told.nothing() } }
+
+fn Told.gave_up(told: Told) -> bool needs { dev.process.Libc } { if told.board is .Some(board) { board.is_noted(.NoScope) } else { told.without } }
+
+/// Notes that commands run without a scope from now on. True if nobody said so yet.
+fn Told.give_up(mut told: Told) -> bool needs { dev.process.Libc } {
+    if told.board is .Some(board) { return board.note(.NoScope) }
+    let first = !told.without
+    told.without = true
+    first
+}
+
+/// Notes that some limits are not set. True if nobody said so yet.
+fn Told.miss_limits(mut told: Told) -> bool needs { dev.process.Libc } {
+    if told.board is .Some(board) { return board.note(.NoLimits) }
+    let first = !told.limits
+    told.limits = true
+    first
+}
 
 /// The command cannot get a scope.
 struct Refused { why: str }
@@ -327,7 +348,7 @@ fn apply(signals: dev.process.Signals, cwd: str, scope: Scope, cgroup: str) -> V
 /// Starts `command` in `scope`. `None` if that is not possible: nothing of the command ran then, and
 /// the caller starts it without a scope.
 pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Scope, mut told: Told) -> Option<Begun> needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.process.Stopped } {
-    if told.without { return .None }
+    if told.gave_up() { return .None }
     try {
         let waiting = dev.process.start_waiting(signals, command) catch {
             // The caller finds the same and reports it.
@@ -339,8 +360,7 @@ pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Sc
         try {
             let problems = apply(signals, command.cwd, scope, enter(signals, command.cwd, scope, waiting.pid)?)?
             waiting.release()
-            if !problems.is_empty() && !told.limits {
-                told.limits = true
+            if !problems.is_empty() && told.miss_limits() {
                 std.sys.Stdio.eprintln("dev: some limits are not set: ${std.text.join(problems, "; ")}")
             }
             .Some(Begun { leader: waiting.pid, stopped_by: .None })
@@ -353,8 +373,7 @@ pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Sc
         }
     } catch {
         Refused { why } => {
-            told.without = true
-            std.sys.Stdio.eprintln("dev: $why. This runs outside a systemd scope, so the limits of the machine do not hold")
+            if told.give_up() { std.sys.Stdio.eprintln("dev: $why. This runs outside a systemd scope, so the limits of the machine do not hold") }
             .None
         }
         _ => ?,

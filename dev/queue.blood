@@ -57,7 +57,18 @@ pub struct Unavailable { pub why: str }
 @derive(Copy)
 pub struct Holder { pub pid: u64, pub exclusive: bool }
 
-fn note(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dev: $message") }
+/// Tells the user `message`, also while the output of the step `place` is kept back.
+fn note(place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, dev.process.Libc } {
+    if place is .Some(step) { step.say(message) } else { std.sys.Stdio.eprintln("dev: $message") }
+}
+
+/// Whether another step of the call around `place` runs in the queue. Its end is only a matter of time,
+/// so the wait limit does not count until then.
+fn runs_beside(entries: Vec<Entry>, place: Option<dev.output.Place>) -> bool needs { std.sys.Fs } {
+    let .Some(step) = place else { return false }
+    for entry in entries { if !(entry.state is .Waiting) && dev.process.parent_of(entry.pid.to_i32()) == step.call { return true } }
+    false
+}
 
 /// The directory of the queue.
 pub fn directory() -> str needs { std.sys.Env } fails { Unavailable } {
@@ -325,7 +336,7 @@ enum Look { Started, Late, Waits { entries: Vec<Entry> } }
 
 /// Starts `ticket` if it is its turn. If it is `overdue` instead, a shared one runs without a slot.
 /// Both happen under the lock of the queue, so that no exclusive command starts in between.
-priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticket) -> Look needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
+priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticket, beside: Option<dev.output.Place>) -> Look needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
     let mutex = lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
@@ -338,29 +349,31 @@ priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticke
         set_state(ticket, .Running)?
         return .Started
     }
-    if !overdue { return .Waits { entries: found.entries.clone() } }
+    if !overdue || runs_beside(found.entries, beside) { return .Waits { entries: found.entries.clone() } }
     if exclusive { fail .Busy }
     set_state(ticket, .Overtime)?
     .Late
 }
 
-/// Waits until `ticket` may start or its time is up. `place` is what the user knows about its place.
+/// Waits until `ticket` may start or its time is up. `place` is what the user knows about its place, and
+/// `beside` the step that waits if its call has several.
 // @mara implements REQ-QUEUE-FAILURE
 // @mara implements REQ-WAIT-SIGNALS
-fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str) needs { std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
+fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str, beside: Option<dev.output.Place>) needs { std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
     let started = std.perf.now_ns()
     let shown = place.clone()
     while true {
         if dev.process.pause(signals, POLL_NS) is .Some(signal) { fail .Interrupted { signal } }
-        let waited = (std.perf.now_ns() - started) / 1_000_000_000
-        let overdue = waited >= seconds
         let entries: Vec<Entry> = []
         // Most looks need no lock. A look that fails says nothing, so the next step finds out more.
         if (try scan(dir, false)) is .Ok(found) { entries = found.entries.clone() }
+        if runs_beside(entries, beside) { started = std.perf.now_ns() }
+        let waited = (std.perf.now_ns() - started) / 1_000_000_000
+        let overdue = waited >= seconds
         let there = false
         for entry in entries { there = there || entry.sequence == ticket.sequence }
         if overdue || !there || may_start(entries, ticket.sequence, slots) {
-            let step: Look = look(dir, slots, exclusive, overdue, ticket) catch {
+            let step: Look = look(dir, slots, exclusive, overdue, ticket, beside) catch {
                 Unavailable { .. } => {
                     if !overdue { continue }
                     if exclusive { fail .Busy }
@@ -372,31 +385,32 @@ fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, sec
             match step {
                 .Started => return,
                 .Late => {
-                    note("waited ${waited}s for a slot (wait_shared_secs), so this runs without one")
+                    note(beside, "waited ${waited}s for a slot (wait_shared_secs), so this runs without one")
                     return
                 }
                 .Waits { entries: now } => entries = now.clone(),
             }
         }
         let next = place_of(entries, ticket.sequence) ?? shown.clone()
-        if next != shown { note(next) }
+        if next != shown { note(beside, next) }
         shown = next
     }
 }
 
-/// Takes a slot for `work`, and waits for it as long as needed and allowed.
+/// Takes a slot for `work`, and waits for it as long as needed and allowed. `beside` is the step that asks
+/// if its call has several.
 // @mara implements REQ-TASK-SLOTS
 // @mara implements ADR-OWN-QUEUE
-pub fn take(signals: dev.process.Signals, settings: dev.machine.Settings, exclusive: bool, work: Work) -> Ticket needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
+pub fn take(signals: dev.process.Signals, settings: dev.machine.Settings, exclusive: bool, work: Work, beside: Option<dev.output.Place>) -> Ticket needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
     let dir = directory() catch { Unavailable { why } => fail .Unavailable { why } }
     let Placed { ticket, place } = enqueue(dir, settings.slots, exclusive, Work { command: shortened(work.command), ..work.clone() }) catch {
         Unavailable { why } => fail .Unavailable { why }
         _ => ?,
     }
     if place is .Some(text) {
-        note(text)
+        note(beside, text)
         let seconds = if exclusive { settings.wait_exclusive_secs } else { settings.wait_shared_secs }
-        let waited = try wait(signals, dir, settings.slots, exclusive, seconds, ticket, text)
+        let waited = try wait(signals, dir, settings.slots, exclusive, seconds, ticket, text, beside)
         if waited is .Err(why) {
             ticket.release()
             fail why

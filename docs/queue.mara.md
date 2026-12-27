@@ -149,7 +149,7 @@ At most the configured number of shared slots is in use. A waiting exclusive tas
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-If the machine configuration or the queue is unavailable, or the wait limit expires, `dev` warns and runs a shared task without a slot. Under the same conditions, it does not run a top-level exclusive task and exits with status 75. A settings file with an unknown key or a wrong value counts as unavailable. A shared task that runs after its wait limit still delays exclusive ones.
+If the machine configuration or the queue is unavailable, or the wait limit expires, `dev` warns and runs a shared task without a slot. The limit does not run while [another step of the same call](task-order.mara.md#01MAT5N01PZQ1D5SDEXRZ1QV15) runs in the queue. Under the same conditions, it does not run a top-level exclusive task and exits with status 75. A settings file with an unknown key or a wrong value counts as unavailable. A shared task that runs after its wait limit still delays exclusive ones.
 
 ---
 
