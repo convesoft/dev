@@ -123,14 +123,14 @@ class Extensions(DevTest):
     # @mara verifies REQ-EXTENSION
     # @mara verifies REQ-RUN-TASK
     def test_tasks_and_commands_of_dev_win(self):
-        names = ("tool", "list", "setup", "cleanup", "doctor", "release", "init", "status")
+        names = ("tool", "list", "setup", "cleanup", "doctor", "release", "init", "status", "exec")
         for name in names:
-            self.program(f"dev-{name}", "#!/bin/sh\necho extension\n")
+            self.program(f"dev-{name}", "#!/bin/sh\necho the program ran\n")
         for name in names:
             for flag in ([], ["--help"], ["--plan"]):
                 with self.subTest([name, *flag]):
                     # The program is there, so only the rule keeps it from running.
-                    self.assertNotIn("extension", self.extension(name, *flag).stdout)
+                    self.assertNotIn("the program ran", self.extension(name, *flag).stdout)
         self.assertIn("the task", self.extension("tool", "--plan").stdout)
         # A reserved name that is no command yet is not free for a program either.
         self.assertIn("there is no task init", self.extension("init").stderr)
