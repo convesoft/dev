@@ -11,6 +11,9 @@ format = 1
 [task.test]
 run = "cargo test"
 
+[task.test.variant.affected]
+run = "cargo affected run"
+
 [task.build]
 run = "cargo build"
 

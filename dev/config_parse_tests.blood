@@ -302,8 +302,12 @@ test "args need a command that gets them" {
 test "affected is refused with the variant to write instead" {
     refuses("[task.test]\nrun = \"a\"\naffected = \"b\"", "task.test", "[task.test.variant.affected]")
     refuses("[task.test]\nrun = \"a\"\naffected = \"b\"", "task.test", "dev test --variant affected")
+    refuses("[task.test]\nrun = \"a\"\naffected = \"b\"\n[task.test.variant.affected]\nrun = \"c\"", "task.test", "[task.test.variant.affected-2]")
+    refuses("[task.\"test:unit\"]\nrun = \"a\"\naffected = \"b\"", "task.test:unit", "[task.\"test:unit\".variant.affected]")
     refuses("[task.test]\nrun = \"a\"\n[task.test.variant.fast]\naffected = \"b\"", "task.test.variant.fast", "[task.test.variant.fast-affected]")
     refuses("[task.test]\nrun = \"a\"\n[task.test.variant.fast]\naffected = \"b\"", "task.test.variant.fast", "dev test --variant fast-affected")
+    refuses("[task.test]\nrun = \"a\"\n[task.test.variant.\"linux.x86\"]\naffected = \"b\"", "task.test.variant.linux.x86", "[task.test.variant.\"linux.x86-affected\"]")
+    refuses("[task.test]\nrun = \"a\"\n[task.test.variant.fast]\naffected = \"b\"\n[task.test.variant.fast-affected]\nrun = \"c\"", "task.test.variant.fast", "[task.test.variant.fast-affected-2]")
 }
 
 // @mara verifies REQ-RELEASE-SECTION

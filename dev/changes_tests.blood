@@ -3,7 +3,8 @@ namespace dev.changes
 fn run_git(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
     for word in words { all.push(word.clone()) }
-    std.text.from_utf8(dev.checkout.ask(dir, all)?)?.trim()
+    let got = dev.checkout.answer_with(dir, all, [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])?
+    std.text.from_utf8(got.out)?.trim()
 }
 
 // @mara verifies REQ-AFFECTED-CHANGES

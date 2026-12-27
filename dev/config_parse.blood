@@ -155,8 +155,29 @@ fn check_step(at: str, run: Option<Vec<Command>>, has_args: bool, needs: Option<
     fail invalid(at, "has args and several commands. Write {args} as a word of its own in the command that gets them.")
 }
 
+/// A TOML key segment, quoted when it holds characters outside bare keys.
+fn toml_key(name: str) -> str {
+    let bare = !name.is_empty()
+    for c in name.chars() {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { bare = false }
+    }
+    if bare { return name.clone() }
+    let escaped = name.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
+}
+
+/// A variant name starting from `preferred` that is not in `taken`.
+fn free_variant(taken: Vec<str>, preferred: str) -> str {
+    if !taken.contains(preferred) { return preferred.clone() }
+    let n: u64 = 2
+    while taken.contains("$preferred-$n") { n += 1 }
+    "$preferred-$n"
+}
+
 fn variants_of(task: str, at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
     let .Table(entries) = value else { fail invalid("$at.variant", "must be a table, such as [$at.variant.release].") }
+    let taken = [entry.key.clone() for entry in entries]
     let variants: Vec<Variant> = []
     for entry in entries {
         check_name("variant", at, entry.key)?
@@ -165,8 +186,8 @@ fn variants_of(task: str, at: str, value: toml.Value) -> Vec<Variant> fails { In
         let settings = no_settings()
         for field in fields {
             if field.key == "affected" {
-                let replacement = "${entry.key}-affected"
-                fail invalid(here, "has the key \"affected\", which dev no longer accepts. Write a variant of its own instead, such as [$at.variant.$replacement] with run = ..., and call ${dev.call.to_shell(["dev", task.clone(), "--variant", replacement])}.")
+                let replacement = free_variant(taken, "${entry.key}-affected")
+                fail invalid(here, "has the key \"affected\", which dev no longer accepts. Write a variant of its own instead, such as [task.${toml_key(task)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", task.clone(), "--variant", replacement])}.")
             }
             if !settings.set(here, field.key, field.value)? { fail unknown_key(here, field.key, SETTINGS) }
         }
@@ -194,12 +215,19 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     let .Table(entries) = value else {
         fail invalid(at, "must be a command or a table. Write a list of commands as run in [$at].")
     }
+    let taken: Vec<str> = []
+    for entry in entries {
+        if entry.key == "variant" {
+            if entry.value is .Table(vs) { for v in vs { taken.push(v.key.clone()) } }
+        }
+    }
     let variants: Vec<Variant> = []
     for entry in entries {
         if entry.key == "variant" {
             variants = variants_of(name, at, entry.value)?
         } else if entry.key == "affected" {
-            fail invalid(at, "has the key \"affected\", which dev no longer accepts. Write a variant instead: [$at.variant.affected] with run = ..., and call ${dev.call.to_shell(["dev", name.clone(), "--variant", "affected"])}.")
+            let replacement = free_variant(taken, "affected")
+            fail invalid(at, "has the key \"affected\", which dev no longer accepts. Write a variant instead: [task.${toml_key(name)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", name.clone(), "--variant", replacement])}.")
         } else if !settings.set(at, entry.key, entry.value)? {
             fail unknown_key(at, entry.key, "$SETTINGS, variant")
         }
