@@ -140,4 +140,5 @@ Before the merge:
 - [ ] Build, run all tests, and repeat those of `Parallel` and `Needs`
 - [ ] Show that `test_ctrl_c_cancels_a_call_that_only_prints` fails with a build of e06fa86
 - [ ] Close dev-7t3bs5, dev-ph1vdg and dev-pvh2zh if `test_lost_lines_of_dev_fail_no_step`, `test_dev_says_when_nothing_can_read_on` and `test_no_process_left_to_print` pass
+- [ ] After a run of the tests, no process of theirs is left. The loops of the tests waited for ever if their folder was deleted first, so they now end without `dev.toml`
 - [ ] Fresh independent review of the pushed commit

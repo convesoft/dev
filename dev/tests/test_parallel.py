@@ -23,7 +23,7 @@ from support import DevTest, alive, queue_environment, scoped
 
 # Says that it runs, and ends when the file `end-NAME` exists.
 HOLD = """echo $$ >"pid-$1"; echo "$1" >>started
-until [ -e "end-$1" ]; do sleep .02; done
+until [ -e "end-$1" ] || [ ! -e dev.toml ]; do sleep .02; done
 echo "$1" >>ended; echo "output of $1"; exit "${2:-0}\""""
 
 # Says how often each signal arrived.
@@ -283,7 +283,7 @@ needs = ["mixed", "binary", "silent"]
     # @mara verifies REQ-PARALLEL-STEPS
     def test_large_output_blocks_no_step_and_fills_no_memory(self):
         size = 200_000_000
-        text = f'[task.large]\nrun = "sh -c \'head -c {size} /dev/zero; echo large >>ended; until [ -e go ]; do sleep .02; done\'"\nweight = "light"\n'
+        text = f'[task.large]\nrun = "sh -c \'head -c {size} /dev/zero; echo large >>ended; until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done\'"\nweight = "light"\n'
         self.prepare(group({"a": "light"}, needs=["large"], text=text))
         # Nobody reads the output of `dev` until every step has written all of it.
         call = subprocess.Popen([self.dev, "all"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment, start_new_session=True)
@@ -362,7 +362,7 @@ run = "sh hold other"
 needs = ["build", "next", "other"]
 """)
         # Both the command and what it left running hold the output until the end of the test.
-        pathlib.Path("leave").write_text("setsid sh -c 'until [ -e stop ]; do sleep .02; done' & echo text; echo build >>started; until [ -e stop ]; do sleep .02; done")
+        pathlib.Path("leave").write_text("setsid sh -c 'until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done' & echo text; echo build >>started; until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done")
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         self.end("other")
         with open("shown", "w") as file:
@@ -447,7 +447,7 @@ needs = ["a"]
     # @mara verifies ADR-STEP-PROCESS
     def test_quiet_steps_cost_nothing(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
-        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ]; do sleep .02; done' & echo a >>started")
+        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done' & echo a >>started")
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         call = self.begin("b")
         self.until_started("a", "b")
@@ -625,7 +625,7 @@ needs = ["a", "b", "stubborn"]
     def test_process_left_behind_can_write_on(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\nweight = "light"\n[task.b]\nrun = "true"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
         # It writes more than a pipe holds after `dev` has ended.
-        pathlib.Path("leave").write_text("(until [ -e go ]; do sleep .02; done; head -c 300000 /dev/zero && echo wrote >>ended; until [ -e stop ]; do sleep .02; done) & echo first")
+        pathlib.Path("leave").write_text("(until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done; head -c 300000 /dev/zero && echo wrote >>ended; until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done) & echo first")
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         call = self.begin("all")
         # Nothing keeps the output of `dev` open, so its caller goes on.
@@ -638,7 +638,7 @@ needs = ["a", "b", "stubborn"]
     # @mara verifies REQ-TASK-SLOTS
     def test_reader_that_waits_for_a_slot_gets_the_output(self):
         # The output of `a` fills the pipe, and its reader starts only when `b` gives its slot back.
-        text = '[task.other]\nrun = "sh hold other"\n[task.a]\nrun = "sh -c \'until [ -e go ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
+        text = '[task.other]\nrun = "sh hold other"\n[task.a]\nrun = "sh -c \'until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
         self.prepare(group({"b": "shared"}, needs=["a"], text=text), "slots = 1\nwait_shared_secs = 60\n")
         other = self.begin("other")
         self.until_started("other")
@@ -691,8 +691,8 @@ needs = ["daemon"]
 
     # @mara verifies REQ-PARALLEL-STEPS
     def test_silent_step_does_not_wait_for_the_reader_of_another(self):
-        silent = '[task.b]\nrun = "sh -c \'until [ -e end-b ]; do sleep .02; done\'"\nweight = "light"\n[task.c]\nrun = "sh hold c"\nweight = "light"\nneeds = ["b"]\n'
-        large = '[task.a]\nrun = "sh -c \'until [ -e end-a ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
+        silent = '[task.b]\nrun = "sh -c \'until [ -e end-b ] || [ ! -e dev.toml ]; do sleep .02; done\'"\nweight = "light"\n[task.c]\nrun = "sh hold c"\nweight = "light"\nneeds = ["b"]\n'
+        large = '[task.a]\nrun = "sh -c \'until [ -e end-a ] || [ ! -e dev.toml ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
         self.prepare(f'format = 1\n{large}{silent}[task.all]\nneeds = ["a", "b", "c"]\n')
         errors = pathlib.Path("errors")
         with errors.open("w") as file:
@@ -710,7 +710,7 @@ needs = ["daemon"]
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STOP-GROUP
     def test_blocked_output_spares_what_the_step_left_running(self):
-        leave = "import os, time\nif os.fork(): os.write(1, bytes(1000000)); os._exit(0)\nwhile not os.path.exists('go'): time.sleep(.02)\nos.write(1, b'daemon'); open('ended', 'w').write('wrote')"
+        leave = "import os, time\nif os.fork(): os.write(1, bytes(1000000)); os._exit(0)\nwhile os.path.exists('dev.toml') and not os.path.exists('go'): time.sleep(.02)\nos.write(1, b'daemon'); open('ended', 'w').write('wrote')"
         self.prepare('format = 1\n[task.a]\nrun = "python3 leave"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
         pathlib.Path("leave").write_text(leave)
         self.addCleanup(lambda: pathlib.Path(self.root, "go").touch())
@@ -865,7 +865,7 @@ needs = ["b", "a"]
     # @mara verifies ADR-ONE-PRINTER
     def test_dev_says_when_nothing_can_read_on(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
-        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ]; do sleep .02; done' & echo a >>started")
+        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done' & echo a >>started")
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         call = self.begin("b")
         self.until_started("a", "b")
@@ -950,7 +950,7 @@ weight = "light"
 needs = ["a"]
 """, None)
         # `b` is one long command, because Bash can miss Ctrl-C at the end of a short one.
-        pathlib.Path("later").write_text("until [ -e go ]; do sleep .02; done; echo text && echo wrote >>ended")
+        pathlib.Path("later").write_text("until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done; echo text && echo wrote >>ended")
         script = '"$DEV" b; echo prompt; read x; touch go; until [ -e ended ] || [ $((i += 1)) = 100 ]; do sleep .05; done; cat ended; exit'
         # The first key is Ctrl-C for `dev`. The line after it is for the shell.
         shown = self.terminal(["bash", "--norc", "-ic", "trap : INT; " + script], b"\x03\n", ready=lambda: self.names("started") == ["b"], limit=20)[1]
