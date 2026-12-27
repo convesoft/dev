@@ -449,6 +449,18 @@ class Release(DevTest):
         self.assertEqual(self.next(), "2.0.0")
 
     # @mara verifies REQ-RELEASE-NOTES
+    def test_explanation_of_a_breaking_change(self):
+        git("tag", "v0.1.0")
+        # A squashed message holds the description of the pull request.
+        text = "BREAKING CHANGE: `--old` is gone. Call:\n\n```sh\ndev test --new\n```"
+        fix, feat = self.add("fix: a", f"feat: b (#7)\n\n## Why\n\nIt was slow.\n\n{text}\n\n## Verification\n\nIt ran.\n\nCo-authored-by: Bea <b@example.invalid>")
+        shown = f"- b (#7) ({feat})\n\n  `--old` is gone. Call:\n\n  ```sh\n  dev test --new\n  ```\n\n### 🩹 Fixes\n\n- a ({fix})\n"
+        plan = self.plan()
+        self.assertEqual(plan["next"], "0.2.0")
+        self.assertIn(f"### ⚠️ Breaking Changes\n\n{shown}", plan["notes"])
+        self.assertIn(shown, self.call("release", "plan").stdout)
+
+    # @mara verifies REQ-RELEASE-NOTES
     def test_date_of_the_commit_in_utc(self):
         for made, shown in {"2020-01-01T01:00:00+0900": "2019-12-31", "2019-12-31T22:00:00-0500": "2020-01-01"}.items():
             tree = git("rev-parse", "HEAD^{tree}")

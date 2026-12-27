@@ -104,17 +104,23 @@ pub fn strongest(commits: Vec<Commit>) -> Kind {
     if feature { .Feature } else { .Other }
 }
 
-/// `text` for one line of a terminal. A control character becomes a space, and so does one that
-/// changes the direction of the text, which could show the hash of a commit backwards. No space is
-/// left at the ends, because Markdown shows no bold text that starts with one.
+/// `c`, or a space for a control character and for one that changes the direction of the text, which
+/// could show the hash of a commit backwards.
+fn visible(c: std.text.Char) -> std.text.Char {
+    let control = c < ' ' || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+    if control { ' ' } else { c }
+}
+
+/// `text` for one line of a terminal, with only visible characters. No space is left at the ends,
+/// because Markdown shows no bold text that starts with one.
 fn plain(text: str) -> str {
     let out = ""
     let end: u64 = 0
     for c in text.chars() {
-        let control = c < ' ' || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
-        let space = control || std.text.is_whitespace(c)
+        let shown = visible(c)
+        let space = std.text.is_whitespace(shown)
         if space && out.is_empty() { continue }
-        out.push_scalar(if control { ' ' } else { c })
+        out.push_scalar(shown)
         if !space { end = out.len() }
     }
     out[0..end].clone()
@@ -138,9 +144,12 @@ fn starts_emoji(text: Vec<std.text.Char>, at: u64) -> bool {
 ///
 /// GitHub looks for `@name` and `:emoji:` after it removed the backslashes, so an invisible character
 /// (U+200B) splits these. It reads `$a$` as a formula unless each `$` has an element of its own.
-fn literal(text: str) -> str {
+fn literal(text: str) -> str { escaped(plain(text)) }
+
+/// Like `literal`, for a part of a line that is `plain` already. It keeps the spaces at the ends.
+fn escaped(text: str) -> str {
     let all: Vec<std.text.Char> = []
-    for c in plain(text).chars() { all.push(c) }
+    for c in text.chars() { all.push(c) }
     let out = ""
     // Whether the text so far can be the number of a list, or its start.
     let number = true
@@ -178,6 +187,207 @@ fn line_of(commit: Commit, kind: Kind) -> str {
     // The colon belongs to the scope, because both together can be the name of an emoji.
     let start = if scope.is_empty() { "" } else { "**${literal("$scope:")}** " }
     "- $start${literal(found.about)} (${commit.hash})"
+}
+
+/// A list around a line. The text of its item starts at the column `from` in the message and at `to`
+/// in the notes.
+@derive(Copy)
+struct Level { from: u64, to: u64 }
+
+/// The first line of a code block: how many of which sign, and the language.
+struct Fence { sign: u8, size: u64, language: str }
+
+/// How many times the byte at `at` stands there in a row.
+fn run_at(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() && text.byte(end) == text.byte(at) { end += 1 }
+    end - at
+}
+
+/// The column where the text of `line` starts. A tab reaches to the next multiple of four.
+fn column(line: str) -> u64 {
+    let width: u64 = 0
+    for c in line.chars() {
+        if c == ' ' { width += 1 } else if c == '\t' { width += 4 - width % 4 } else { return width }
+    }
+    width
+}
+
+fn fence_of(text: str) -> Option<Fence> {
+    if !text.starts_with("```") && !text.starts_with("~~~") { return .None }
+    let size = run_at(text, 0)
+    let info = text[size..text.len()].trim()
+    // Such a line is code within a line, such as ```a```.
+    if text.byte(0) == '`' && info.contains("`") { return .None }
+    let word = info.split(" ")[0].clone()
+    .Some(Fence { sign: text.byte(0), size, language: if is_word(word) { word } else { "" } })
+}
+
+/// The line after `at` that closes `fence`, in an item whose text starts at the column `from`.
+fn closing_line(lines: Vec<str>, at: u64, fence: Fence, from: u64) -> Option<u64> {
+    for i in at + 1..lines.len() {
+        let text = plain(lines[i])
+        if text.is_empty() || text.byte(0) != fence.sign || column(lines[i]) >= from + 4 { continue }
+        let size = run_at(text, 0)
+        if size == text.len() && size >= fence.size { return .Some(i) }
+    }
+    .None
+}
+
+/// A line of a code block without the first `width` columns of its indentation.
+fn code_line(line: str, width: u64) -> str {
+    let out = ""
+    let skipped: u64 = 0
+    for c in line.chars() {
+        if skipped < width && (c == ' ' || c == '\t') {
+            skipped += if c == ' ' { 1 } else { 4 - skipped % 4 }
+            continue
+        }
+        skipped = width
+        out.push_scalar(if c == '\t' { c } else { visible(c) })
+    }
+    std.text.trim_end(out)
+}
+
+/// Adds a code block to `out`. `lead` starts its first line, and `indent` the others. The fence is
+/// longer than any in `code`.
+fn push_code(mut out: Vec<str>, lead: str, indent: str, language: str, code: Vec<str>) {
+    let size: u64 = 3
+    for line in code {
+        let at: u64 = 0
+        while at < line.len() {
+            let run = run_at(line, at)
+            if line.byte(at) == '`' && run >= size { size = run + 1 }
+            at += run
+        }
+    }
+    let fence = std.text.repeat("`", size)
+    out.push("$lead$fence$language")
+    for line in code { out.push(if line.is_empty() { "" } else { "$indent$line" }) }
+    out.push("$indent$fence")
+}
+
+/// Markdown for a line of text that is `plain`. Code within the line stays code, and the rest shows as
+/// written.
+fn inline(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let size = run_at(text, at)
+        let end = at + size
+        if text.byte(at) == '`' {
+            while end < text.len() && (text.byte(end) != '`' || run_at(text, end) != size) { end += run_at(text, end) }
+            if end < text.len() {
+                out.push(escaped(text[start..at]))
+                out.push(text[at..end + size])
+                start = end + size
+                end = start
+            } else { end = at + size }
+        }
+        at = end
+    }
+    out.push(escaped(text[start..text.len()]))
+    // Below another line, these would make a heading or a table of it.
+    if out.starts_with("=") || out.starts_with(":") { "\\$out" } else { out }
+}
+
+/// The sign or the number with which `text` starts an item of a list, if it does.
+fn marker_of(text: str) -> Option<str> {
+    let end: u64 = 0
+    while end < text.len() && is_digit(text.byte(end).to_u32()) { end += 1 }
+    if end > 9 || end + 1 >= text.len() || text.byte(end + 1) != ' ' { return .None }
+    let sign = text.byte(end)
+    let fits = if end == 0 { sign == '-' || sign == '*' || sign == '+' } else { sign == '.' || sign == ')' }
+    if fits { .Some(text[0..end + 1].clone()) } else { .None }
+}
+
+/// Whether the explanation of a breaking change ends before `line`.
+fn ends_explanation(line: str) -> bool {
+    if names_breaking(line.replace("\r", "")) || std.text.ascii_lower_str(line).starts_with(CO_AUTHOR) { return true }
+    let text = plain(line)
+    if text.is_empty() || column(line) > 3 { return false }
+    let size = run_at(text, 0)
+    if text.byte(0) == '-' { return size >= 3 && size == text.len() }
+    text.byte(0) == '#' && size <= 6 && (size == text.len() || text.byte(size) == ' ')
+}
+
+/// Adds the explanation that starts in the line `first` to `out`, and returns the line where it ends.
+///
+/// It writes the lists and code blocks anew, with an indentation of its own, and every other line as
+/// it is. So GitHub cannot read more into the text than this function did.
+fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
+    let levels: Vec<Level> = []
+    // Whether the last line is text that the next line can continue.
+    let open = false
+    let gap = !out.is_empty()
+    let at = first
+    while at < lines.len() && (at == first || !ends_explanation(lines[at])) {
+        let line = if at == first { lines[at][BREAKING[0].len()..lines[at].len()].trim() } else { lines[at].clone() }
+        let text = plain(line)
+        at += 1
+        if text.is_empty() {
+            open = false
+            gap = true
+            continue
+        }
+        let from = column(line)
+        // How many of the lists the line belongs to, by its indentation.
+        let depth: u64 = 0
+        while depth < levels.len() && levels[depth].from <= from { depth += 1 }
+        let marker = marker_of(text)
+        // Within a paragraph, only the number 1 starts a list, because a sentence can break before a number.
+        let sentence = open && depth == levels.len() && marker is .Some(sign) && is_digit(sign.byte(0).to_u32()) && sign != "1." && sign != "1)"
+        if sentence { marker = .None }
+        let fence = fence_of(text)
+        if !open || marker.is_some() || fence.is_some() { levels.truncate(depth) }
+        if gap && !out.is_empty() { out.push("") }
+        gap = false
+        let inside = if levels.is_empty() { Level { from: 0, to: 2 } } else { levels[levels.len() - 1] }
+        if !open && from >= inside.from + 4 {
+            // Code without a fence. The blank lines after it do not belong to it.
+            let end = at
+            for i in at..lines.len() {
+                if plain(lines[i]).is_empty() { continue }
+                if column(lines[i]) < inside.from + 4 { break }
+                end = i + 1
+            }
+            let indent = std.text.repeat(" ", inside.to)
+            push_code(mut out, indent, indent, "", [code_line(lines[i], inside.from + 4) for i in at - 1..end])
+            at = end
+            continue
+        }
+        let lead = std.text.repeat(" ", inside.to)
+        while marker is .Some(sign) {
+            let rest = text[sign.len()..text.len()].trim()
+            from += text.len() - rest.len()
+            inside = Level { from, to: inside.to + sign.len() + 1 }
+            levels.push(inside)
+            lead.push("$sign ")
+            text = rest
+            marker = marker_of(text)
+            fence = fence_of(text)
+        }
+        if fence is .Some(found) && closing_line(lines, at - 1, found, inside.from) is .Some(end) {
+            push_code(mut out, lead, std.text.repeat(" ", inside.to), found.language, [code_line(lines[i], from) for i in at..end])
+            at = end + 1
+            open = false
+            continue
+        }
+        out.push("$lead${inline(text)}")
+        open = true
+    }
+    at
+}
+
+/// What the message of a breaking change says after the words for it, as lines below its item.
+// @mara implements REQ-RELEASE-NOTES
+fn explanation(message: str) -> str {
+    let lines = message.trim().lines()
+    let out: Vec<str> = []
+    let at: u64 = 1
+    while at < lines.len() { at = if names_breaking(lines[at].replace("\r", "")) { push_explanation(mut out, lines, at) } else { at + 1 } }
+    if out.is_empty() { "" } else { "\n\n${std.text.join(out, "\n")}" }
 }
 
 /// The person in `line`, if it is like `Co-authored-by: Name <address>`. With several addresses, it is
@@ -235,7 +445,7 @@ pub fn write(version: str, date: str, commits: Vec<Commit>) -> str {
     let kinds: [(Kind, str); 4] = [(.Breaking, "⚠️ Breaking Changes"), (.Feature, "🚀 Features"), (.Fix, "🩹 Fixes"), (.Other, "🏡 Other Changes")]
     for (kind, title) in kinds {
         let lines: Vec<str> = []
-        for commit in commits { if kind_of(commit.message) == kind { lines.push(line_of(commit, kind)) } }
+        for commit in commits { if kind_of(commit.message) == kind { lines.push("${line_of(commit, kind)}${if kind is .Breaking { explanation(commit.message) } else { "" }}") } }
         if !lines.is_empty() { parts.push("### $title\n\n${std.text.join(lines, "\n")}") }
     }
     let names = ["- ${literal(name)}" for name in names_of(commits)]

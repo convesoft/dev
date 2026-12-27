@@ -125,3 +125,75 @@ test "a name shows as written" {
     let commits: Vec<Commit> = [by("*A* <b>\u{202e} @name", "a@x.y", "a"), by("1. B", "b@x.y", "b\n\nCo-authored-by: [C](http://x.y) <c@x.y>")]
     assert write("1.0.0", "2026-12-27", commits).ends_with("### ❤️ Thank You\n\n- \\*A\\* \\<b\\>  @&#8203;name\n- 1\\. B\n- \\[C\\](http\\://x.y)")
 }
+
+/// The notes of a breaking change whose message goes on with `text`, and of another one after it.
+/// Only what stands between the two is left.
+fn below(text: str) -> str {
+    let notes = write("1.0.0", "2026-12-27", [commit("1", "fix!: a\n\n$text"), commit("2", "feat!: b")])
+    let start = "## 1.0.0 (2026-12-27)\n\n### ⚠️ Breaking Changes\n\n- a (1)"
+    let end = "\n- b (2)"
+    assert notes.starts_with(start) && notes.ends_with(end)
+    notes[start.len()..notes.len() - end.len()].clone()
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "the notes show what a breaking change asks of the user" {
+    for (text, shown) in [
+        ("BREAKING CHANGE: b", "\n\n  b"),
+        ("BREAKING-CHANGE: b\r\nc\r\n", "\n\n  b\n  c"),
+        ("body\n\nBREAKING CHANGE:\n\nb\n\n\nc", "\n\n  b\n\n  c"),
+        ("BREAKING CHANGE: b\n- c\n  d\n  * e\n\nf", "\n\n  b\n  - c\n    d\n    * e\n\n  f"),
+        ("BREAKING CHANGE: b\n1. c\n\n   d\n2. e\n   - f", "\n\n  b\n  1. c\n\n     d\n  2. e\n     - f"),
+        ("BREAKING CHANGE: it needs version\n2. Or 3", "\n\n  it needs version\n  2\\. Or 3"),
+        ("BREAKING CHANGE: b\n```sh\n# c\n\n\t`d` <e>  \n---\n```\nf", "\n\n  b\n  ```sh\n  # c\n\n  \t`d` <e>\n  ---\n  ```\n  f"),
+        ("BREAKING CHANGE: b\n- c\n\n  ~~~\n    d\n  ~~~", "\n\n  b\n  - c\n\n    ```\n      d\n    ```"),
+        ("BREAKING CHANGE: b\n1. ```sh\n   c\n   ```", "\n\n  b\n  1. ```sh\n     c\n     ```"),
+        ("BREAKING CHANGE: b\n\n    c\n\n      d\n\ne", "\n\n  b\n\n  ```\n  c\n\n    d\n  ```\n\n  e"),
+        ("BREAKING CHANGE: b\n\nBREAKING-CHANGE: c", "\n\n  b\n\n  c"),
+    ] { assert below(text) == shown }
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "the text of a breaking change ends where its explanation ends" {
+    for end in ["# c", "## c", "###### c", "  ## c", "#", "---", "-----  ", "Co-authored-by: C <noreply@x.y>", "co-authored-by: C"] {
+        assert below("BREAKING CHANGE: b\n\n$end\n\nd") == "\n\n  b"
+        assert below("BREAKING CHANGE: b\r\n$end\r\nd") == "\n\n  b"
+    }
+    for (line, shown) in [("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
+        assert below("BREAKING CHANGE: b\n$line\nd") == "\n\n  b\n  $shown\n  d"
+    }
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "a breaking change without an explanation is one line" {
+    for text in ["", "body\n\n- c", "BREAKING CHANGE:", "BREAKING CHANGE: \n \n\u{1}\n## c", " BREAKING CHANGE: b"] { assert below(text) == "" }
+    assert write("1.0.0", "2026-12-27", [commit("1", "fix: a\n\nbody")]) == "## 1.0.0 (2026-12-27)\n\n### 🩹 Fixes\n\n- a (1)"
+}
+
+// How GitHub shows these was checked with its Markdown API.
+// @mara verifies REQ-RELEASE-NOTES
+test "an explanation cannot hide or change the rest of the notes" {
+    for (text, shown) in [
+        // Open comments and elements, also those that end only at a certain text.
+        ("b <!-- c\n<!--\n<details>\n<![CDATA[", "b \\<!-- c\n  \\<!--\n  \\<details\\>\n  \\<!\\[CDATA\\["),
+        // An open code block is text, so what ends the explanation still does.
+        ("b\n```sh\nc\n## d", "b\n  \\`\\`\\`sh\n  c"),
+        ("b\n~~~\nc\n```\n---", "b\n  \\~\\~\\~\n  c\n  \\`\\`\\`"),
+        ("b\n````\n```\nCo-authored-by: C <noreply@x.y>\n````", "b\n  ````\n  ```\n  Co-authored-by: C <noreply@x.y>\n  ````"),
+        // A fence in the code is never as long as the one around it.
+        ("b\n~~~\n`````\n<!--\n~~~", "b\n  ``````\n  `````\n  <!--\n  ``````"),
+        ("b\n`````\n~~~~~~\n```\n`````\nc", "b\n  ````\n  ~~~~~~\n  ```\n  ````\n  c"),
+        ("b\n```<c>\nd\n```", "b\n  ```\n  d\n  ```"),
+        ("b\n- c\n  ```\nd\n  ```\ne", "b\n  - c\n    ```\n    d\n    ```\n  e"),
+        ("b `c", "b \\`c"),
+        ("b `` c` <d>", "b \\`\\` c\\` \\<d\\>"),
+        ("`<b>` ``c`<d>`` <e>", "`<b>` ``c`<d>`` \\<e\\>"),
+        // A name notifies nobody in text, and GitHub ignores it in code.
+        ("@name `@name`\n- @name\n```\n@name\n```", "@&#8203;name `@name`\n  - @&#8203;name\n  ```\n  @name\n  ```"),
+        // These would make a heading, a table, a quotation, a line or a link of the lines around them.
+        ("b\n===\n:--\n-\n> c\n***\n[d]: e", "b\n  \\===\n  \\:--\n  \\-\n  \\> c\n  \\*\\*\\*\n  \\[d\\]: e"),
+        ("b\n- # c\n- - -", "b\n  - \\# c\n  - - \\-"),
+        ("$$`b`$$ c\u{1b}[2J\u{202e}d", "<span>$$</span>`b`<span>$$</span> c \\[2J d"),
+        ("b\n```\n\u{1b}[2J\u{202e}c\rd\n```", "b\n  ```\n   [2J c d\n  ```"),
+    ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
+}
