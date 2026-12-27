@@ -63,6 +63,8 @@ cat >&2 <<'END'
 @COMMAND@: the install script of @NAME@ did not run, and it puts the program here. Allow it:
   npm install -g --allow-scripts=@NAME@ @NAME@
   pnpm add -g --allow-build=@NAME@ @NAME@
+  mise use -g 'npm:@NAME@[allow_builds=@NAME@]' && mise install -f npm:@NAME@
+If the settings of npm have ignore-scripts=true, also add --ignore-scripts=false to its command.
 END
 exit 127
 "#

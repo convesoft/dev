@@ -55,7 +55,7 @@ dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
 ```
 
-`publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/dev-npm.md) does the work, so you need no script of your own. `dev npm init` creates the packages before the first release, and lets your workflow publish them. `dev npm pack` makes the tarballs from the programs and files that you built, and `dev npm publish` publishes them.
+`publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/package/README.md) does the work, so you need no script of your own. `dev npm init` creates the packages before the first release, and lets your workflow publish them. `dev npm pack` makes the tarballs from the programs and files that you built, and `dev npm publish` publishes them.
 
 A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
 
@@ -65,11 +65,21 @@ A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` run
 
 `dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else.
 
-Install `dev` with npm:
+Install `dev` with npm, pnpm or mise:
 
 ```sh
-npm install -g @convesoft/dev
+npm install -g --allow-scripts=@convesoft/dev @convesoft/dev
+pnpm add -g --allow-build=@convesoft/dev @convesoft/dev
+mise use -g 'npm:@convesoft/dev[allow_builds=@convesoft/dev]'
 ```
+
+An install script puts the program in the place of the command, so nothing runs between you and `dev`. Without the permission in these commands, `dev` only says that the script did not run, and exits with 127. To update:
+
+- **npm:** run the same command again, because npm 12 forgets the permission. To keep it for `npm update -g`, run `npm config set allow-scripts=@convesoft/dev --location=user` once. This replaces the list that `npm config get allow-scripts` shows, so add its packages, separated by commas. If your settings have `ignore-scripts=true`, add `--ignore-scripts=false` to the command.
+- **pnpm:** `pnpm update -g` keeps the permission.
+- **mise:** `mise upgrade` keeps it.
+
+Up to version 0.4.1-rc.1, `dev` needed no permission. To update from there with npm or pnpm, use the command for a new installation. With mise, run its command too, and then `mise upgrade npm:@convesoft/dev`. If mise already installed a version whose script did not run, end with `mise install -f npm:@convesoft/dev` instead.
 
 Or download the latest release from GitHub, which needs curl:
 

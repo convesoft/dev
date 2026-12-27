@@ -20,6 +20,8 @@ Use `$increment` for each issue. This file takes precedence.
 
 They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `dev-lint` below `$XDG_CACHE_HOME`, or `~/.cache` without it.
 
+In this repository, `dev` must be later than 0.4.0, because 0.4.0 refuses the table `[extension.npm]` in `dev.toml`.
+
 `dev build` builds the static programs of a release, `dev` and `dev-npm`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests both, as CI does.
 
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
@@ -49,7 +51,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 ## The packages on npm
 
-All six packages exist and let `release.yml` publish them. For a new one, the operator runs `dev npm init`, which needs `[extension.npm]` in `dev.toml`. Add that table only after `.github/tools` pins a `dev` later than 0.4.0, because 0.4.0 refuses it (dev-z5r4re). A release must follow within two days, or npm drops the permission.
+All six packages exist and let `release.yml` publish them. For a new one, add it to `[extension.npm]` in `dev.toml`, and the operator runs `dev npm init`. A release must follow within two days, or npm drops the permission.
 
 ## Delegation
 

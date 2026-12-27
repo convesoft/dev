@@ -15,7 +15,11 @@ runs:
         key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/tools/package-lock.json') }}
     - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
       shell: bash
-      run: npm ci --prefix .github/tools --ignore-scripts --no-audit --no-fund
+      # Only the install scripts of dev and dev-npm may run, which put the programs in place. npm 11 would
+      # run every script, and npm 12 also needs `allowScripts` in package.json.
+      run: |
+        npm ci --prefix .github/tools --ignore-scripts --no-audit --no-fund
+        npm rebuild --prefix .github/tools --ignore-scripts=false @convesoft/dev @convesoft/dev-npm
     - shell: bash
       run: |
         echo "$GITHUB_WORKSPACE/.github/tools/node_modules/.bin" >>"$GITHUB_PATH"

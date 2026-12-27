@@ -18,8 +18,7 @@ import time
 from support import DevTest, alive, git
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PACK = ROOT / "scripts/pack-npm.sh"
-PACK_RELEASE = ROOT / "scripts/pack-release.sh"
+REGISTRY = ROOT / "dev/tests/npm_tarball_registry.py"
 # What `clang` calls the processors.
 TARGETS = {"x64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 OWN, OTHER = ("arm64", "x64") if platform.machine() == "aarch64" else ("x64", "arm64")
@@ -215,6 +214,23 @@ class NpmTest(DevTest):
 
 
 class Packages(NpmTest):
+    """Packs a copy of this repository, with the programs that a test gives."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.folder / "R&D files"
+        for name in ("docs", "scripts", "npm/package"):
+            shutil.copytree(ROOT / name, self.source / name)
+        (self.source / "dev").mkdir()
+        for name in ("dev.toml", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "dev/help.blood"):
+            shutil.copy(ROOT / name, self.source / name)
+        git("init", "-q", cwd=self.source)
+        git("remote", "add", "origin", "git@github.com:convesoft/dev.git", cwd=self.source)
+        (self.folder / "bin").mkdir()
+        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"])):
+            (self.folder / "bin" / command).symlink_to(program)
+        self.environment["PATH"] = f"{self.folder / 'bin'}:{self.environment['PATH']}"
+
     def program(self, cpu, version="1.2.3", command="dev"):
         """Compiles a program for `cpu` that prints `version`. Only the one for this machine can run."""
         file = self.folder / f"{command}-{cpu}-{version}"
@@ -225,38 +241,42 @@ class Packages(NpmTest):
             subprocess.run(["clang", *options, "-x", "c", "-", "-o", file], input=code, text=True, check=True)
         return file
 
-    def programs(self, cpu, version="1.2.3"):
-        return {command: self.program(cpu, version, command) for command in COMMANDS}
+    def build(self, version="1.2.3", own=None):
+        """Writes what scripts/build.sh writes for both processors. `own` holds the programs for this one."""
+        for cpu, folder in FOLDERS.items():
+            built = self.source / "dist" / folder
+            built.mkdir(parents=True, exist_ok=True)
+            for command in COMMANDS:
+                program = own[command] if own and cpu == OWN else self.program(cpu, version, command)
+                shutil.copy(program, built / command)
+                # An artifact of a workflow does not keep the mode.
+                (built / command).chmod(0o644)
+            (built / "THIRD-PARTY-NOTICES.txt").write_text(f"notices {folder}\n")
 
-    def build(self, cpu, programs, version="1.2.3"):
-        """Writes what scripts/build.sh writes for `cpu`. `programs` holds a file for each command."""
-        folder = self.folder / FOLDERS[cpu]
-        folder.mkdir(exist_ok=True)
-        recorded = ""
-        for command, program in programs.items():
-            shutil.copy(program, folder / command)
-            # An artifact of a workflow does not keep the mode.
-            (folder / command).chmod(0o644)
-            recorded += f"{command} {version}\n{hashlib.sha256(program.read_bytes()).hexdigest()}  -\n"
-        (folder / "THIRD-PARTY-NOTICES.txt").write_text(f"notices {FOLDERS[cpu]}\n")
-        (folder / "VERSION").write_text(recorded)
+    def pack(self, version="1.2.3", launcher="direct", **options):
+        """Packs what is built as the release `version`."""
+        self.assertEqual(self.run_script(self.source / "scripts/version.sh", version).returncode, 0)
+        settings = (ROOT / "dev.toml").read_text()
+        self.assertEqual(settings.count('launcher = "direct"'), 2)
+        (self.source / "dev.toml").write_text(settings.replace('"direct"', f'"{launcher}"'))
+        return self.run_script("scripts/pack-release.sh", cwd=self.source, **options)
 
-    def pack(self, *version, script=PACK, **options):
-        """Packs what is built. Returns the folder of the tarballs."""
-        self.packed = self.run_script(script, self.folder, *version, **options)
-        return self.folder / "npm"
+    def packed(self, *arguments, **options):
+        ran = self.pack(*arguments, **options)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return self.source / "dist/npm"
 
-    def pack_both(self, version="1.2.3"):
-        for cpu in FOLDERS:
-            self.build(cpu, self.programs(cpu, version), version)
-        tarballs = self.pack(version)
-        self.assertEqual(self.packed.returncode, 0, self.packed.stderr)
-        return tarballs
+    def pack_real(self, launcher="direct"):
+        """Packs the programs under test, with others for the other processor."""
+        self.version = subprocess.check_output([self.dev, "--version"], text=True).split()[1]
+        self.build(self.version, {"dev": self.dev, "dev-npm": os.environ["DEV_NPM"]})
+        return self.packed(self.version, launcher)
 
-    def install(self, *tarballs, prefix="prefix"):
-        """Installs `tarballs` like `npm install -g`, without a network. Returns the command `dev`."""
-        words = ["npm", "install", "-g", "--offline", "--no-audit", "--no-fund", "--prefix", self.folder / prefix, *tarballs]
-        ran = self.run_script(*words)
+    def install(self, prefix="prefix"):
+        """Installs both commands as the job `install` of release.yml does. Returns the command `dev`."""
+        names = ("@convesoft/dev", "@convesoft/dev-npm")
+        words = ["npm", "install", "--global", "--no-audit", "--no-fund", "--prefix", self.folder / prefix, f"--allow-scripts={','.join(names)}", *names]
+        ran = self.run_script(sys.executable, REGISTRY, self.source / "dist/npm", *words)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         return self.folder / prefix / "bin/dev"
 
@@ -265,18 +285,20 @@ class Packages(NpmTest):
         return [f"@convesoft/{command}-linux-x64", f"@convesoft/{command}-linux-arm64", f"@convesoft/{command}"]
 
     def install_probe(self, prefix="prefix"):
-        """Installs the packages, and puts the probe in the place of the program. Returns both paths."""
-        tarballs = self.pack_both()
-        installed = self.install(tarballs / "convesoft-dev-1.2.3.tgz", tarballs / f"convesoft-dev-linux-{OWN}-1.2.3.tgz", prefix=prefix)
-        program = self.folder / prefix / f"lib/node_modules/@convesoft/dev-linux-{OWN}/1.2.3/dev"
+        """Installs the packages with a shell launcher, and puts the probe in the place of the program. Returns both paths."""
+        self.build()
+        self.packed(launcher="shell")
+        installed = self.install(prefix)
+        program = self.folder / prefix / f"lib/node_modules/@convesoft/dev/node_modules/@convesoft/dev-linux-{OWN}/1.2.3/dev"
         self.assertTrue(program.exists())
         script(program, PROBE)
         return installed, program
 
-    # @mara verifies REQ-NPM-PACKAGES
+    # @mara verifies REQ-NPM-PACK
     # @mara verifies REQ-NPM-DOCS
-    def test_packages_hold_the_program_and_its_licences(self):
-        tarballs = self.pack_both()
+    def test_packages_hold_the_program_the_pages_and_the_licences(self):
+        self.build()
+        tarballs = self.packed()
         files = {name: tarballs / f"convesoft-{name.removeprefix('@convesoft/')}-1.2.3.tgz" for command in COMMANDS for name in self.names(command)}
         self.assertEqual(sorted(tarballs.iterdir()), sorted(files.values()))
         common = {"LICENSE-APACHE": 0o644, "LICENSE-MIT": 0o644, "package.json": 0o644}
@@ -284,168 +306,43 @@ class Packages(NpmTest):
             with self.subTest(name), tarfile.open(file) as tar:
                 modes = {member.name.removeprefix("package/"): member.mode for member in tar}
                 manifest = json.load(tar.extractfile("package/package.json"))
-                self.assertEqual((manifest["name"], manifest["version"]), (name, "1.2.3"))
-                self.assertFalse({"dependencies", "scripts"} & set(manifest))
+                self.assertEqual((manifest["name"], manifest["version"], manifest["license"]), (name, "1.2.3", "MIT OR Apache-2.0"))
+                self.assertEqual(manifest["repository"]["url"], "git+https://github.com/convesoft/dev.git")
+                self.assertNotIn("dependencies", manifest)
                 command = "dev-npm" if name.startswith("@convesoft/dev-npm") else "dev"
                 if name == f"@convesoft/{command}":
                     pages = {f"docs/{page}": 0o644 for page in [*os.listdir(ROOT / "docs"), "VERSION"]} if command == "dev" else {}
-                    self.assertEqual(modes, {**common, **pages, "README.md": 0o644, f"{command}.sh": 0o755})
+                    self.assertEqual(modes, {**common, **pages, "README.md": 0o644, "install.sh": 0o644, f"bin/{command}": 0o755})
                     if pages:
                         self.assertEqual(tar.extractfile("package/docs/VERSION").read(), b"dev 1.2.3\n")
-                    self.assertEqual(manifest["bin"], {command: f"{command}.sh"})
+                    readme = ROOT / ("README.md" if command == "dev" else "npm/package/README.md")
+                    self.assertEqual(tar.extractfile("package/README.md").read(), readme.read_bytes())
+                    self.assertEqual(manifest["bin"], {command: f"bin/{command}"})
                     self.assertEqual(manifest["optionalDependencies"], {other: "1.2.3" for other in self.names(command)[:2]})
                     continue
                 cpu = name.rsplit("-", 1)[1]
                 self.assertEqual(modes, {**common, "THIRD-PARTY-NOTICES.txt": 0o644, f"1.2.3/{command}": 0o755})
                 self.assertEqual((manifest["os"], manifest["cpu"]), (["linux"], [cpu]))
-                self.assertNotIn("libc", manifest)
-                notices = tar.extractfile("package/THIRD-PARTY-NOTICES.txt").read().decode()
-                self.assertEqual(notices, f"notices {FOLDERS[cpu]}\n")
-
-        # Packing again gives the same bytes, also with another umask, and with settings that change
-        # what npm does or where `cd` goes.
-        before = {file.name: (file.read_bytes(), file.stat().st_ino) for file in tarballs.iterdir()}
-        settings = {"npm_config_dry_run": "true", "NPM_CONFIG_USAGE": "true", "CDPATH": self.misleading_cdpath()}
-        self.pack(script="scripts/pack-npm.sh", cwd=ROOT, umask=0o077, env={**self.environment, **settings})
-        self.assertEqual(self.packed.returncode, 0, self.packed.stderr)
-        after = {file.name: (file.read_bytes(), file.stat().st_ino) for file in tarballs.iterdir()}
-        self.assertEqual({name: content for name, (content, _) in after.items()}, {name: content for name, (content, _) in before.items()})
-        self.assertNotEqual(after, before, "the tarballs are still the old ones")
-
-    # @mara verifies REQ-NPM-PACK
-    def test_declared_packages_match_those_of_the_script(self):
-        """A repository that declares the packages of this one gets the same content without a script."""
-        script_made = self.pack_both()
-        repository = self.folder / "declared"
-        (repository / "dist").mkdir(parents=True)
-        for name in ("README.md", "LICENSE-APACHE", "LICENSE-MIT"):
-            shutil.copy(ROOT / name, repository)
-        shutil.copytree(ROOT / "docs", repository / "docs")
-        (repository / "docs/VERSION").write_text("dev 1.2.3\n")
-        for folder in FOLDERS.values():
-            shutil.copytree(self.folder / folder, repository / "dist" / folder)
-        # The two packages have different pages on npm, so the second one has a folder of its own.
-        (repository / "npm/package").mkdir(parents=True)
-        shutil.copy(ROOT / "npm/dev-npm.md", repository / "npm/package/README.md")
-        about = {"name": "@convesoft/dev-npm", "version": "0.0.0", "description": "Publishes finished npm tarballs in the order of their dependencies"}
-        (repository / "npm/package/package.json").write_text(json.dumps(about))
-        common = 'launcher = "shell"\nplatforms = ["linux-x64", "linux-arm64"]\nplatform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]\n'
-        (repository / "dev.toml").write_text(f"""format = 1
-[extension.npm]
-license = "MIT OR Apache-2.0"
-
-[[extension.npm.package]]
-name = "@convesoft/dev"
-description = "One command to set up, build, test, check and release any repository"
-program = "dist/{{platform}}/dev"
-files = ["docs"]
-{common}
-[[extension.npm.package]]
-name = "@convesoft/dev-npm"
-from = "npm/package"
-program = "dist/{{platform}}/dev-npm"
-{common}""")
-        git("init", "-q", cwd=repository)
-        git("remote", "add", "origin", "git@github.com:convesoft/dev.git", cwd=repository)
-        ran = self.run_script(os.environ["DEV_NPM"], "pack", "1.2.3", "dist/npm", cwd=repository)
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-
-        def content(file):
-            with tarfile.open(file) as tar:
-                files = {member.name: (member.mode, tar.extractfile(member).read()) for member in tar}
-            manifest = json.loads(files.pop("package/package.json")[1])
-            # The launchers differ only in their text. Other tests start both.
-            launchers = {name: files.pop(name)[0] for name in list(files) if name.count("/") == 1 and name.endswith(".sh")}
-            return manifest, launchers, files
-
-        names = sorted(file.name for file in script_made.iterdir())
-        self.assertEqual(sorted(os.listdir(repository / "dist/npm")), names)
-        for name in names:
-            with self.subTest(name):
-                self.assertEqual(content(repository / "dist/npm" / name), content(script_made / name))
-
-    # @mara verifies REQ-NPM-PACKAGES
-    def test_packages_can_go_to_any_folder(self):
-        self.folder = self.folder / "R&D files"
-        self.folder.mkdir()
-        self.assertEqual(len(list(self.pack_both().iterdir())), 6)
-
-    # @mara verifies REQ-NPM-PACKAGES
-    def test_refused_input_leaves_the_old_packages(self):
-        tarballs = self.pack_both()
-        before = {file.name: file.read_bytes() for file in tarballs.iterdir()}
-        entries = sorted(os.listdir(self.folder))
-
-        def refuses(message, *version, **options):
-            with self.subTest(message):
-                self.pack(*version, **options)
-                self.assertEqual(self.packed.returncode, 1)
-                self.assertIn(message, self.packed.stderr)
-                self.assertEqual({file.name: file.read_bytes() for file in tarballs.iterdir()}, before)
-                self.assertEqual(sorted(os.listdir(self.folder)), entries)
-
-        refuses("The program has the version 1.2.3, not 1.2.4.", "1.2.4")
-        # npm reports success, but wrote nothing.
-        idle = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
-        script(idle / "npm", "#!/bin/sh\n")
-        refuses("npm did not write convesoft-dev-linux-x64-1.2.3.tgz", env={**self.environment, "PATH": f"{idle}:{self.environment['PATH']}"})
-
-        others = self.programs(OTHER, "1.2.4")
-        own = self.program(OWN, "1.2.4", "dev-npm")
-        entries = sorted(os.listdir(self.folder))
-        for command in COMMANDS:
-            self.build(OTHER, {**self.programs(OTHER), command: self.program(OWN, command=command)})
-            refuses(f"{FOLDERS[OTHER]}/{command} is not a program for {OTHER}.")
-        self.build(OTHER, others, "1.2.4")
-        problem = f"{FOLDERS[OTHER]}/VERSION does not say that the programs beside it have the version 1.2.3"
-        refuses(problem)
-        for command in COMMANDS:
-            # This program came without its own file VERSION.
-            self.build(OTHER, self.programs(OTHER))
-            shutil.copy(others[command], self.folder / FOLDERS[OTHER] / command)
-            refuses(problem)
-        self.build(OTHER, self.programs(OTHER))
-        self.build(OWN, {**self.programs(OWN), "dev-npm": own})
-        refuses("The program dev-npm has the version 1.2.4, but dev has 1.2.3.")
+                self.assertFalse({"libc", "scripts"} & set(manifest))
+                self.assertEqual(tar.extractfile("package/THIRD-PARTY-NOTICES.txt").read().decode(), f"notices {FOLDERS[cpu]}\n")
 
     # @mara verifies REQ-NPM-DOCS
-    def test_missing_page_is_refused(self):
-        self.pack_both()
-        source = self.folder / "source"
-        for name in ("docs", "npm", "scripts"):
-            shutil.copytree(ROOT / name, source / name)
-        for name in ("README.md", "LICENSE-APACHE", "LICENSE-MIT"):
-            shutil.copy(ROOT / name, source)
-        # A name that is not ASCII, a locale without it, and a folder that nobody can write to.
-        (source / "docs/caf\u00e9.md").write_text("page")
-        (source / "docs").chmod(0o555)
-        self.pack(script=source / "scripts/pack-npm.sh", env={**self.environment, "LC_ALL": "C"})
-        (source / "docs").chmod(0o755)
-        self.assertEqual(self.packed.returncode, 0, self.packed.stderr)
-
-        def refuses(page):
-            with self.subTest(page):
-                self.pack(script=source / "scripts/pack-npm.sh")
-                self.assertEqual(self.packed.returncode, 1)
-                self.assertIn(f"{page} is missing from convesoft-dev-1.2.3.tgz.", self.packed.stderr)
-
-        # npm does not pack a link.
-        link = source / "docs/link.md"
-        link.symlink_to("index.mara.md")
-        refuses("docs/link.md")
-        link.unlink()
-        (source / "docs/index.mara.md").unlink()
-        refuses("docs/index.mara.md")
+    def test_page_that_npm_leaves_out_is_refused(self):
+        self.build()
+        (self.source / "docs/link.md").symlink_to("index.mara.md")
+        ran = self.pack()
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("docs/link.md is a link, and npm packs none.", ran.stderr)
+        self.assertFalse((self.source / "docs/VERSION").exists())
 
     def test_release_has_the_archives_and_their_checksums(self):
-        version = subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
-        for cpu in TARGETS:
-            self.build(cpu, self.programs(cpu, version), version)
-        ran = self.run_script(PACK_RELEASE, self.folder, env={**self.environment, "CDPATH": self.misleading_cdpath()})
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(len(list((self.folder / "npm").iterdir())), 6)
-        release = self.folder / "release"
-        names = [f"dev-{version}-linux-{cpu}.tar.gz" for cpu in ("arm64", "x86_64")]
+        self.build()
+        self.packed(env={**self.environment, "CDPATH": self.misleading_cdpath()}, umask=0o077)
+        # A `dev` near the checkout would take these docs for its own.
+        self.assertFalse((self.source / "docs/VERSION").exists())
+        self.assertEqual(len(list((self.source / "dist/npm").iterdir())), 6)
+        release = self.source / "dist/release"
+        names = [f"dev-1.2.3-linux-{cpu}.tar.gz" for cpu in ("arm64", "x86_64")]
         self.assertEqual(sorted(os.listdir(release)), ["SHA256SUMS", *names])
         sums = [f"{hashlib.sha256((release / name).read_bytes()).hexdigest()}  {name}\n" for name in names]
         self.assertEqual((release / "SHA256SUMS").read_text(), "".join(sums))
@@ -453,42 +350,83 @@ program = "dist/{{platform}}/dev-npm"
             with tarfile.open(release / name) as tar:
                 modes = {member.name: member.mode for member in tar}
                 self.assertEqual(modes, {"dev": 0o755, "THIRD-PARTY-NOTICES.txt": 0o644, "LICENSE-APACHE": 0o644, "LICENSE-MIT": 0o644})
-                self.assertEqual(tar.extractfile("dev").read(), self.program(cpu, version).read_bytes())
+                self.assertEqual(tar.extractfile("dev").read(), self.program(cpu).read_bytes())
 
         # Programs of another version than this checkout are refused, and the earlier files stay.
-        for cpu in TARGETS:
-            self.build(cpu, self.programs(cpu, "99.0.0"), "99.0.0")
-        ran = self.run_script(PACK_RELEASE, self.folder)
+        ran = self.pack("1.2.4")
         self.assertEqual(ran.returncode, 1)
-        self.assertIn(f"The program has the version 99.0.0, not {version}", ran.stderr)
+        self.assertIn("does not have the version 1.2.4", ran.stderr)
         self.assertEqual(sorted(os.listdir(release)), ["SHA256SUMS", *names])
+        self.assertEqual(sorted(os.listdir(self.source / "dist")), ["linux-arm64", "linux-x64", "npm", "release"])
 
-    # @mara verifies REQ-NPM-PACKAGES
-    # @mara verifies REQ-NPM-MISSING
-    def test_packed_publisher_starts(self):
-        """The real `dev-npm` starts from its packages, and says so if the one for the platform is missing."""
+    # @mara verifies REQ-NPM-TRANSPARENT
+    # @mara verifies ADR-NPM-OWN-LAUNCHER
+    def test_installed_commands_are_the_programs(self):
+        """Nothing stands between the caller and the program, because the command is the program."""
         self.pack_real()
-        main, own = (self.folder / f"npm/convesoft-dev-npm{suffix}-{self.version}.tgz" for suffix in ("", f"-linux-{OWN}"))
-        command = self.install(main, own).with_name("dev-npm")
-        ran = self.run_script(command, "--version")
-        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, f"dev-npm {self.version}\n", ""))
-        self.assertIn("dev-npm publish VERSION DIRECTORY", self.run_script(command, "--help").stdout)
-        ran = self.run_script(self.install(main, prefix="alone").with_name("dev-npm"), "--version")
-        self.assertEqual((ran.returncode, ran.stdout), (127, ""))
-        self.assertEqual(ran.stderr, f"dev-npm: the package @convesoft/dev-npm-linux-{OWN}@{self.version} is missing. Install it with `npm install -g --include=optional @convesoft/dev-npm`.\n")
+        installed = self.install()
+        for command, program in (("dev", self.dev), ("dev-npm", os.environ["DEV_NPM"])):
+            with self.subTest(command):
+                self.assertEqual(installed.with_name(command).read_bytes(), pathlib.Path(program).read_bytes())
+                ran = self.run_script(installed.with_name(command), "--version")
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, f"{command} {self.version}\n", ""))
 
-    def pack_real(self):
-        """Packs the programs under test, with others for the other processor."""
-        self.version = subprocess.check_output([self.dev, "--version"], text=True).split()[1]
-        self.build(OWN, {"dev": pathlib.Path(self.dev), "dev-npm": pathlib.Path(os.environ["DEV_NPM"])}, self.version)
-        self.build(OTHER, self.programs(OTHER, self.version), self.version)
-        # Programs that scripts/build.sh built have this file.
-        recorded = pathlib.Path(self.dev).parent / "VERSION"
-        if recorded.exists():
-            shutil.copy(recorded, self.folder / FOLDERS[OWN])
-        tarballs = self.pack()
-        self.assertEqual(self.packed.returncode, 0, self.packed.stderr)
-        return tarballs
+    # @mara verifies REQ-HELP-DOCS
+    # @mara verifies REQ-NPM-DOCS
+    # @mara verifies ADR-DOCS-LOOKUP
+    def test_help_names_the_installed_docs(self):
+        self.pack_real()
+        version = self.version
+        web = f"https://github.com/convesoft/dev/tree/v{version}/docs"
+
+        def names(command, **environment):
+            ran = self.run_script(command, "--help", env={**self.environment, **environment})
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+            return ran.stdout.split("Documentation of this version:\n  ")[1].rstrip("\n")
+
+        installed = self.install()
+        scope = self.folder.resolve() / "prefix/lib/node_modules/@convesoft"
+        docs = scope / "dev/docs"
+        self.assertEqual(names(installed), str(docs))
+        self.assertEqual((docs / "VERSION").read_text(), f"dev {version}\n")
+        self.assertTrue((docs / "index.mara.md").is_file())
+
+        # pnpm and mise keep each package in a folder of its own, and link the command to it.
+        main = self.folder.resolve() / "store/main/node_modules/@convesoft"
+        shutil.copytree(scope / "dev", main / "dev")
+        (self.folder / "linked").symlink_to(main / "dev/bin/dev")
+        self.assertEqual(names(self.folder / "linked"), str(main / "dev/docs"))
+
+        # One `dev` starts another, and each names its own docs. The command gets no new variable.
+        repository = self.folder / "repository"
+        (repository / ".git").mkdir(parents=True)
+        (repository / "dev.toml").write_text(f"""format = 1
+[task]
+other = {{ run = "'{self.folder / 'linked'}' --help", weight = "light" }}
+alone = {{ run = "'{self.dev}' --help", weight = "light" }}
+variables = {{ run = "env -0", weight = "light" }}
+""")
+        for task, place in (("other", main / "dev/docs"), ("alone", web)):
+            with self.subTest(task):
+                ran = self.run_script(installed, task, cwd=repository)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertTrue(ran.stdout.endswith(f"Documentation of this version:\n  {place}\n"), ran.stdout)
+
+        def variables(command):
+            ran = self.run_script(command, "variables", cwd=repository)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            return {line.partition("=")[0] for line in ran.stdout.split("\0")}
+
+        self.assertEqual(variables(installed), variables(self.dev))
+
+        # The program alone, docs of another version, and no docs.
+        self.assertEqual(names(self.dev), web)
+        (docs / "VERSION").write_text("dev 0.0.1\n")
+        self.assertEqual(names(installed), web)
+        shutil.rmtree(docs)
+        self.assertEqual(names(installed), web)
+
+    # The rest checks the launcher "shell", which other repositories use, with the packages of this one.
 
     # @mara verifies REQ-NPM-TRANSPARENT
     def test_program_gets_what_the_caller_gave(self):
@@ -500,7 +438,7 @@ program = "dist/{{platform}}/dev-npm"
             b"SHLVL": b"1",
             b"BYTES": b"\xff\xfe",
             # The launcher uses these names itself.
-            **dict.fromkeys((b"platform", b"name", b"folder", b"file", b"program", b"_dev_program"), b"mine"),
+            **dict.fromkeys((b"platform", b"names", b"name", b"folder", b"file", b"program"), b"mine"),
         }
         words = [b"\xff\x01\x7f", b"a b", b"", b"*", b"$HOME", b"-n", b"--", b"line\n"]
 
@@ -523,73 +461,10 @@ program = "dist/{{platform}}/dev-npm"
 
         self.assertEqual(seen(installed), seen(program))
 
-    def installable(self):
-        """Packs the programs under test. Returns the tarballs of `dev` that this machine needs."""
-        tarballs = self.pack_real()
-        return [tarballs / f"convesoft-{name}-{self.version}.tgz" for name in ("dev", f"dev-linux-{OWN}")]
-
-    # @mara verifies REQ-HELP-DOCS
-    # @mara verifies REQ-NPM-DOCS
-    def test_help_names_the_installed_docs(self):
-        tarballs = self.installable()
-        version = self.version
-        web = f"https://github.com/convesoft/dev/tree/v{version}/docs"
-
-        def names(command, **environment):
-            ran = self.run_script(command, "--help", env={**self.environment, **environment})
-            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-            return ran.stdout.split("Documentation of this version:\n  ")[1].rstrip("\n")
-
-        installed = self.install(*tarballs)
-        scope = self.folder.resolve() / "prefix/lib/node_modules/@convesoft"
-        docs = scope / "dev/docs"
-        self.assertEqual(names(installed), str(docs))
-        self.assertEqual((docs / "VERSION").read_text(), f"dev {version}\n")
-        self.assertTrue((docs / "index.mara.md").is_file())
-
-        # pnpm keeps each package in its own folder of the store, and links the platform package beside
-        # the main one.
-        store = self.folder.resolve() / "store"
-        main, program = (store / name / "node_modules/@convesoft" for name in ("main", "program"))
-        shutil.copytree(scope / "dev", main / "dev")
-        shutil.copytree(scope / f"dev-linux-{OWN}", program / f"dev-linux-{OWN}")
-        (main / f"dev-linux-{OWN}").symlink_to(program / f"dev-linux-{OWN}")
-        (self.folder / "linked").symlink_to(main / "dev/dev.sh")
-        self.assertEqual(names(self.folder / "linked"), str(main / "dev/docs"))
-
-        # One `dev` starts another, and each names its own docs. The command gets no new variable.
-        repository = self.folder / "repository"
-        (repository / ".git").mkdir(parents=True)
-        (repository / "dev.toml").write_text(f"""format = 1
-[task]
-other = {{ run = "'{self.folder / 'linked'}' --help", weight = "light" }}
-alone = {{ run = "'{self.dev}' --help", weight = "light" }}
-variables = {{ run = "env -0", weight = "light" }}
-""")
-        for task, place in (("other", main / "dev/docs"), ("alone", web)):
-            with self.subTest(task):
-                ran = self.run_script(installed, task, cwd=repository)
-                self.assertEqual(ran.returncode, 0, ran.stderr)
-                self.assertTrue(ran.stdout.endswith(f"Documentation of this version:\n  {place}\n"), ran.stdout)
-
-        def variables(command):
-            ran = self.run_script(command, "variables", cwd=repository)
-            self.assertEqual(ran.returncode, 0, ran.stderr)
-            # The shell of the launcher can set these. RISK-NPM-ENVIRONMENT accepts that.
-            return {line.partition("=")[0] for line in ran.stdout.split("\0")} - {"PWD", "OLDPWD", "SHLVL", "_"}
-
-        self.assertEqual(variables(installed), variables(self.dev))
-
-        # The program alone, docs of another version, and no docs.
-        self.assertEqual(names(self.dev), web)
-        (docs / "VERSION").write_text("dev 0.0.1\n")
-        self.assertEqual(names(installed), web)
-        shutil.rmtree(docs)
-        self.assertEqual(names(installed), web)
-
     # @mara verifies REQ-NPM-TRANSPARENT
     def test_installed_command_passes_the_process_tests(self):
-        installed = self.install(*self.installable())
+        self.pack_real("shell")
+        installed = self.install()
         # Several at a time, because they mostly sleep.
         groups = [["stream", "terminal", "exit_status"], ["ctrl_z", "suspend"], ["ctrl_c", "each_signal", "ignored", "closed_pipe", "caller_can_kill"]]
         running = []
@@ -616,43 +491,21 @@ variables = {{ run = "env -0", weight = "light" }}
                 self.assertIn("[b'word']", ran.stdout)
 
     # @mara verifies REQ-NPM-MISSING
-    def test_missing_program_gets_a_message(self):
-        tarballs = self.pack_both()
-        installed = self.install(tarballs / "convesoft-dev-1.2.3.tgz")
-        ran = self.run_script(installed, "list")
-        self.assertEqual((ran.returncode, ran.stdout), (127, ""))
-        self.assertIn(f"the package @convesoft/dev-linux-{OWN}@1.2.3 is missing", ran.stderr)
-        self.assertIn("npm install -g --include=optional @convesoft/dev", ran.stderr)
-
-        # `uname` names the other processor, and then another system.
-        fake = self.folder / "fake"
-        fake.mkdir()
-        environment = {**self.environment, "PATH": f"{fake}:{self.environment['PATH']}"}
-        machine = {"x64": "x86_64", "arm64": "aarch64"}[OTHER]
-        script(fake / "uname", f"#!/bin/sh\n[ $1 = -s ] && echo Linux || echo {machine}\n")
-        self.assertIn(f"@convesoft/dev-linux-{OTHER}@1.2.3 is missing", self.run_script(installed, env=environment).stderr)
-        script(fake / "uname", "#!/bin/sh\n[ $1 = -s ] && echo Darwin || echo arm64\n")
-        ran = self.run_script(installed, "list", env=environment)
-        self.assertEqual((ran.returncode, ran.stdout), (127, ""))
-        self.assertIn("runs only on Linux with x86-64 or ARM64, and this is Darwin arm64", ran.stderr)
-
-
-    # @mara verifies REQ-NPM-MISSING
     def test_program_of_another_version_does_not_run(self):
-        installed = self.install(self.pack_both() / "convesoft-dev-1.2.3.tgz")
-        newer = self.install(self.pack_both("1.2.4") / f"convesoft-dev-linux-{OWN}-1.2.4.tgz", prefix="newer").parents[1]
-        modules = pathlib.Path("lib/node_modules")
-        package = pathlib.Path(f"@convesoft/dev-linux-{OWN}")
-        shutil.copytree(newer / modules / package, self.folder / "prefix" / modules / package)
-        ran = self.run_script(installed, "--version")
-        self.assertEqual((ran.returncode, ran.stdout), (127, ""))
-        self.assertIn(f"{package}@1.2.3 is missing", ran.stderr)
-
-        # The right version lies further up, behind the other one.
-        self.install(self.pack_both() / f"convesoft-dev-linux-{OWN}-1.2.3.tgz", prefix="right")
-        shutil.copytree(self.folder / "right" / modules / package, self.folder / "prefix/node_modules" / package)
+        self.build()
+        self.packed(launcher="shell")
+        installed = self.install()
+        own = self.folder / f"prefix/lib/node_modules/@convesoft/dev/node_modules/@convesoft/dev-linux-{OWN}"
+        # The right version lies further up, behind another one.
+        above = self.folder / f"prefix/node_modules/@convesoft/dev-linux-{OWN}"
+        shutil.copytree(own, above)
+        (own / "1.2.3").rename(own / "1.2.4")
         ran = self.run_script(installed, "--version")
         self.assertEqual((ran.returncode, ran.stdout), (0, "dev 1.2.3\n"), ran.stderr)
+        shutil.rmtree(above)
+        ran = self.run_script(installed, "--version")
+        self.assertEqual((ran.returncode, ran.stdout), (127, ""))
+        self.assertIn(f"@convesoft/dev-linux-{OWN}@1.2.3 is missing", ran.stderr)
 
 
 class Publish(NpmTest):

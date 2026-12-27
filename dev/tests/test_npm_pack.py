@@ -721,7 +721,7 @@ class Direct(LaunchTest):
         ran = self.run_script(command, "--version")
         self.assertEqual((ran.returncode, ran.stdout), (127, ""))
         self.assertIn("the install script of @me/tool did not run", ran.stderr)
-        self.assertIn("\n  npm install -g --allow-scripts=@me/tool @me/tool\n  pnpm add -g --allow-build=@me/tool @me/tool\n", ran.stderr)
+        self.assertIn("\n  npm install -g --allow-scripts=@me/tool @me/tool\n  pnpm add -g --allow-build=@me/tool @me/tool\n  mise use -g 'npm:@me/tool[allow_builds=@me/tool]' && mise install -f npm:@me/tool\n", ran.stderr)
 
     # @mara verifies REQ-NPM-LAUNCHERS
     # @mara verifies REQ-NPM-TRANSPARENT

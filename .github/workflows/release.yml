@@ -101,8 +101,6 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
-    env:
-      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,12 +113,13 @@ jobs:
         with:
           name: release
           path: dist
-      - name: Install without a network
+      # npm allows an install script only for a package from a registry, so this one serves dist/npm here.
+      - name: Install from a registry on this machine
         run: |
           version="$(scripts/version.sh)"
-          npm install --global --offline --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
-            "dist/npm/convesoft-dev-$version.tgz" "dist/npm/convesoft-dev-$PLATFORM-$version.tgz" \
-            "dist/npm/convesoft-dev-npm-$version.tgz" "dist/npm/convesoft-dev-npm-$PLATFORM-$version.tgz"
+          python3 dev/tests/npm_tarball_registry.py dist/npm \
+            npm install --global --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
+            --allow-scripts=@convesoft/dev,@convesoft/dev-npm "@convesoft/dev@$version" "@convesoft/dev-npm@$version"
           [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
           [ "$("$RUNNER_TEMP/npm/bin/dev-npm" --version)" = "dev-npm $version" ]
       - uses: ./.github/actions/tools

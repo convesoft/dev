@@ -1,33 +1,34 @@
 # npm
 
-`npm install -g @convesoft/dev` installs `dev`. Six packages share each version:
+`npm install -g --allow-scripts=@convesoft/dev @convesoft/dev` installs `dev`. Six packages share each version:
 
 | Package | Content |
 | --- | --- |
 | `@convesoft/dev-linux-x64` | The static program for x86-64 |
 | `@convesoft/dev-linux-arm64` | The static program for ARM64 |
-| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it, and `docs/` |
+| `@convesoft/dev` | The install script that puts the program in the place of the command, and `docs/` |
 | `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
 | `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
-| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which sets up, packs and publishes the packages of any repository |
+| `@convesoft/dev-npm` | The same install script for `dev-npm`, which sets up, packs and publishes the packages of any repository |
 
 With `@convesoft/dev` or `@convesoft/dev-npm`, npm installs only the platform package that fits the machine.
 
 ```sh
-scripts/build.sh dist/linux-x64                          # on x86-64, and dist/linux-arm64 on ARM64
-scripts/pack-npm.sh dist                                 # packs all six as dist/npm/*.tgz
-scripts/pack-release.sh dist                             # the same, and dist/release for GitHub
-dist/linux-x64/dev-npm publish 0.3.0 dist/npm --dry-run  # shows what it would publish
-dist/linux-x64/dev-npm publish 0.3.0 dist/npm            # publishes it
+scripts/build.sh dist/linux-x64              # on x86-64, and dist/linux-arm64 on ARM64
+dev pack                                     # packs all six as dist/npm/*.tgz, and dist/release for GitHub
+dev npm publish 0.5.0 dist/npm --dry-run     # shows what it would publish
+dev npm publish 0.5.0 dist/npm               # publishes it
 ```
 
-Another repository needs none of these scripts. It declares its packages in `dev.toml`, and `dev npm pack` makes them. This one still packs with `scripts/pack-npm.sh`, because the `dev` that `.github/tools` pins refuses `[extension.npm]`.
+This repository declares its packages in `dev.toml`, and `dev npm pack` makes them, as for any other. `scripts/pack-release.sh` adds only what npm does not cover: `docs/VERSION`, which `dev --help` needs, and the archives for GitHub. The packages are made and published by the `dev-npm` that `.github/tools` pins, not by the one that is released.
 
-As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. The workflows run it with the version of `@convesoft/dev-npm` that `.github/tools` pins, because this repository cannot install its own unpublished version. [npm/dev-npm.md](../npm/dev-npm.md) shows the same for another repository.
+`@convesoft/dev-npm` has a README of its own, so `from` names its folder `npm/package/`.
+
+As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. The workflows run it with the version of `@convesoft/dev-npm` that `.github/tools` pins, because this repository cannot install its own unpublished version. [npm/package/README.md](../npm/package/README.md) shows the same for another repository.
 
 The source of `dev-npm` is the Blood package in `npm/`. It uses the package `dev` to run programs and to find `dev.toml`. Nothing in `dev` uses it.
 
-The program drops the settings of npm and pnpm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. Settings in files stay, because they can hold the login. So each call names the registry, also that of the scope, and every other setting that could change the answer. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
+The program drops the settings of npm and pnpm in the environment that change what a command does, such as `npm_config_tag`. Settings in files stay, because they can hold the login. So each call names the registry, also that of the scope, and every other setting that could change the answer. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
 
 npm 10, 11 and 12 answer from their cache, with success, if the registry cannot be reached or answers with 503. So each question to npm gets an empty cache folder in `$TMPDIR`, which the program removes. pnpm 12 fails instead, so it keeps its cache.
 
@@ -41,24 +42,24 @@ Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 
 
 npm 10 and 11 run every install script. So `verify` installs with `--ignore-scripts`, and `npm rebuild NAME@VERSION` then runs those of the checked package. npm 12 also needs the package in `allowScripts` of `package.json`. pnpm takes the same from `allowBuilds`, and refuses a version of the last day without `minimumReleaseAge: 0`. A pnpm that does not know `PNPM_CONFIG_HOME`, such as 12.1, can still send a login that `pnpm login` saved.
 
+The workflows do the same for the programs in `.github/tools`: `npm ci --ignore-scripts`, and then `npm rebuild` for `@convesoft/dev` and `@convesoft/dev-npm` only. npm takes `--allow-scripts` only for a package from a registry. So the job `install` of `release.yml` runs `dev/tests/npm_tarball_registry.py`, which serves the packed files on the machine itself.
+
+Tried on 2026-12-27 against such a registry, from 0.4.0 to a version with `launcher = "direct"`, and from there to the next:
+
+| Client | Update from 0.4.0 | The next update |
+| --- | --- | --- |
+| npm 10.9 and 11.21 | Works, and npm 11 warns about the script | The same |
+| npm 12.2 | `npm update -g` succeeds and warns. `dev` then says how to allow the script | The same again, unless `allow-scripts` is in `.npmrc` |
+| pnpm 12.30 | `pnpm update -g` succeeds and names the blocked script. `dev` then says how to allow it | Works, because pnpm keeps the permission |
+| mise 2026.12 | `mise upgrade` succeeds without a word. `dev` then names the commands to allow it | Works, because `allow_builds` is in the settings of mise |
+
+With `ignore-scripts=true` in `.npmrc`, `--allow-scripts` alone changes nothing. It also needs `--ignore-scripts=false`.
+
+`npx` of npm 10 and 11 runs the script. That of npm 12 needs `--allow-scripts`, and keeps a blocked installation in its cache, where the option no longer helps. `pnpm dlx` allows the script of the package that it starts.
+
 npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
-
----
-
-<a id="01MAVHNQMXMAPT45R55YFP927S"></a>
-
-### Pack one package for each platform
-
-| Type | Requirement |
-| --- | --- |
-| ID | REQ-NPM-PACKAGES |
-| Status | Accepted |
-| Enforcement | Behavioral |
-| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
-
-For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, and a main package, which depends optionally on exactly this version of both. Each package has both licences, and each program has its third-party notices. The version is the one that both programs for this machine print. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of each program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
 
 ---
 
@@ -73,7 +74,7 @@ For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a prog
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`@convesoft/dev` holds every file of `docs/`, and `docs/VERSION` with what `dev --version` prints. Packing fails if one is missing from the tarball. `dev --help` finds them in the folders that npm and pnpm make.
+`@convesoft/dev` holds every file of `docs/`, and `docs/VERSION` with what `dev --version` prints. Packing fails if one is missing from the tarball. `dev --help` finds them in the folders that npm, pnpm and mise make.
 
 ---
 
@@ -88,7 +89,7 @@ For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a prog
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-With `launcher = "shell"` or `"direct"`, and for `dev` and `dev-npm` themselves, the program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
+With `launcher = "shell"` or `"direct"`, which `dev` and `dev-npm` themselves use, the program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
 
 ---
 
@@ -298,7 +299,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 
 - `"shell"`: a script for `/bin/sh` becomes the program. It needs no Node and no install script, and works on Linux and macOS.
 - `"node"`: Node starts the program and waits for it. The program gets the arguments, the streams and the signals, and Node ends with its exit status, or by the same signal. A signal to the whole process group, such as from `kill -- -PID`, can reach the program twice. It also works on Windows.
-- `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm and with pnpm, and exits with 127.
+- `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm, pnpm and mise, and exits with 127.
 
 Without `launcher`, `dev-npm` adds no command.
 
@@ -338,13 +339,13 @@ Only the checked package in this version can run install scripts. No setting of 
 | Accepts | [RISK-NPM-ENVIRONMENT](#01MAVHNQMXJMFA3MGCGXYVVJC7) |
 | Justifies | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
 
-The launcher is a `/bin/sh` script that ends in `exec`, so it works with every version of Node.
+The launcher `"shell"` is a `/bin/sh` script that ends in `exec`, so it works with every version of Node. `dev` and `dev-npm` used it up to 0.4.1-rc.1. Since then they use `"direct"`, see [ADR-NPM-OWN-LAUNCHER](#01MAWDSZ0N3EP3HW70A1YQ191H).
 
 Rejected:
 
 - `process.execve` of Node: it needs Node 22.15 or later. Node also stops ignoring signals that the caller ignored, as `nohup` does, ignores SIGPIPE, raises the limit of open files and changes arguments that are not UTF-8. The program inherits all of that.
 - A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
-- An install script that replaces the launcher with the program: many people turn install scripts off. A repository can choose it with `launcher = "direct"`, see [ADR-NPM-LAUNCHER-CHOICE](#01MAW9CR7H7AVMFP51BNAZ7BSJ).
+- An install script that replaces the launcher with the program, for everyone: many people turn install scripts off. A repository can choose it with `launcher = "direct"`, see [ADR-NPM-LAUNCHER-CHOICE](#01MAW9CR7H7AVMFP51BNAZ7BSJ).
 
 ---
 
@@ -359,9 +360,9 @@ Rejected:
 | Justifies | [REQ-HELP-DOCS](command-line.mara.md#01MAW63AC3JCC6FM41Y83N00AM) |
 | Justifies | [REQ-NPM-DOCS](#01MAW63AC3T08CC12D9BAJYSD5) |
 
-`dev` looks for `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`. So `dev` needs to know nothing about package managers, and the lookup also works if the program lies in the same package as `docs`.
+`dev` looks for `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. The program is `bin/dev` in the same package as `docs`, so its real path leads there with every package manager, also through the links of pnpm and mise.
 
-If a package manager puts the platform package further up than `@convesoft/dev`, the help names the web page.
+`argv[0]` is for a program that a launcher starts from another package, as with `launcher = "shell"`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`.
 
 Rejected:
 
@@ -468,6 +469,27 @@ Rejected:
 
 ---
 
+<a id="01MAWDSZ0N3EP3HW70A1YQ191H"></a>
+
+### Start dev and dev-npm without a launcher
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-OWN-LAUNCHER |
+| Status | Accepted |
+| Justifies | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
+
+`dev` runs before every task, so it starts directly, with `launcher = "direct"` for both commands. If the install script is blocked, the command says how to allow it, and does not start the program in another way. The operator decided this on 2026-12-27.
+
+The price is one more step for people whose package manager blocks install scripts. So the README allows the script in the first command.
+
+Rejected:
+
+- `launcher = "shell"`, as up to 0.4.1-rc.1: it needs no permission, but a shell runs before every call of `dev`, and drops some variables ([RISK-NPM-ENVIRONMENT](#01MAVHNQMXJMFA3MGCGXYVVJC7)).
+- A shell launcher until the script ran: nobody would notice that the script is blocked.
+
+---
+
 <a id="01MAW9CR7HQD3KBHS1J54XETNW"></a>
 
 ### Pack with npm from declared files
@@ -509,7 +531,7 @@ A prerelease does not count for its release: `1.2.3-rc.1` in a program is not `1
 
 Rejected:
 
-- A file beside each program with its version and checksum, as `scripts/build.sh` writes: every repository would have to write one, and it proves only what the build wrote down.
+- A file beside each program with its version and checksum, as this repository had up to 0.4.1-rc.1: every repository would have to write one, and it proves only what the build wrote down.
 - No check: a program that is left from the last release would go unnoticed.
 
 ## Risks
@@ -527,7 +549,7 @@ Rejected:
 | Kind | Operational |
 | Threatens | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
 
-Dash, which is `/bin/sh` on Debian and Ubuntu, does not pass on a variable whose name is not a shell name, such as `a.b` or a function that Bash exported. A shell can also set or correct `PWD`, `OLDPWD` and `SHLVL`, and drop `_`. The program from the GitHub release has no launcher and gets everything.
+Dash, which is `/bin/sh` on Debian and Ubuntu, does not pass on a variable whose name is not a shell name, such as `a.b` or a function that Bash exported. A shell can also set or correct `PWD`, `OLDPWD` and `SHLVL`, and drop `_`. With `launcher = "direct"`, as for `dev` itself, no shell runs before the program, and it gets everything.
 
 ---
 
