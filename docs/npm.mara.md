@@ -196,7 +196,7 @@ Without a login, it first finds out what npm lacks. After the login, it asks aga
 
 A new package gets no usable version. A package that exists keeps its publishers. If one of them is the declared workflow, there is nothing to do. If there are only others, the program changes nothing there, says what to do and fails at the end, after the other packages.
 
-After a stop at any point, the same command continues with what is left. While it waits for npm, it says for what. At the end, the program compares what npm says with the settings, unless npm would ask for another confirmation. It says so if it could not compare. It also names the time in which the first release must follow, and the next command.
+After a stop at any point, the same command continues with what is left. While it waits for npm, it says for what. After the wait, it rings the bell of the terminal, because the link for the confirmation expires. At the end, the program compares what npm says with the settings, unless npm would ask for another confirmation. It says so if it could not compare. It also names the time in which the first release must follow, and the next command.
 
 ---
 

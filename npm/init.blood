@@ -137,17 +137,19 @@ fn is_staged(folder: str, name: str) -> bool needs { Machine } fails { Failure, 
     false
 }
 
-/// Waits until npm shows the package `name`, because it accepts no publisher before.
+/// Waits until npm shows the package `name`, because it accepts no publisher before. Returns whether that
+/// took a while.
 // @mara implements REQ-NPM-INIT
-fn wait_until_there(name: str) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+fn wait_until_there(name: str) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
     let start = std.sys.Clock.now()
     let is_first = true
     while ask(.Npm, name, "latest", "version")? is .NoPackage {
         if std.sys.Clock.now() - start >= LONGEST_WAIT { fail failure("npm does not show $name yet. Run this again later. It continues with what is left.") }
-        if is_first { print("waiting until npm shows $name. This can take several minutes. If you stop here, run this again later")? }
+        if is_first { print("waiting until npm shows $name. This can take several minutes. Stay here, because npm then asks you to confirm. If you stop, run this again later")? }
         is_first = false
         Machine.pause(BETWEEN)?
     }
+    !is_first
 }
 
 /// Reads what `npm trust list --json` printed: one object after the other, or nothing.
@@ -231,7 +233,10 @@ fn set_up(folder: str, publisher: Publisher, packages: Vec<Target>) -> Vec<str> 
     let missing = [package.name.clone() for package in packages if package.is_missing && is_really_missing(folder, package.name)?]
     let created = [name.clone() for name in missing if create(folder, publisher, name)?]
     if !missing.is_empty() { print("npm keeps the placeholder $PLACEHOLDER of each new package. Nobody has to approve it.\n")? }
-    for name in missing { wait_until_there(name)? }
+    let is_late = false
+    for name in missing { if wait_until_there(name)? { is_late = true } }
+    // The link for the confirmation expires after some minutes, so this rings the bell of the terminal.
+    if is_late { print("\u{7}npm shows the new packages. Now confirm in the browser.\n")? }
     let conflicts: Vec<str> = []
     let changed: Vec<str> = []
     for package in packages {

@@ -1,18 +1,19 @@
 ---
 title: Create npm packages and their Trusted Publisher with dev npm init
-status: in-progress
+status: done
 type: feature
 parent: dev-a5z5we
 blocked_by:
   - dev-wtgxh5
 created_at: 2026-12-27T16:29:32Z
+closed_at: 2026-12-27T18:27:07Z
 ---
 
 Goal: the operator sets up all packages of a repository with one command and a passkey. They are tired of the steps by hand, so this is the most wanted part.
 
 - [x] It finds the packages of the repository that npm does not have, and shows what it will do before it starts
-- [ ] It logs in through the browser, creates each missing package, and lets the workflow and environment of the repository publish it
-- [ ] It checks the result, can be run again after a stop, and says that npm drops an unused permission after two days
+- [x] It logs in through the browser, creates each missing package, and lets the workflow and environment of the repository publish it
+- [x] It checks the result, can be run again after a stop, and says that npm drops an unused permission after two days
 - [x] It never asks for a password or a code itself
 
 Find out first, in the documentation of npm: how often npm asks for the passkey, and whether `npm stage publish` makes the placeholder version unnecessary. A guide of a third party says so since October 2026.
@@ -61,11 +62,14 @@ What the source and documentation of npm say, beyond the findings above:
 
 Rejected: publishing a placeholder, a pseudo terminal around npm, setting a publisher without a look at the others, a pause between packages, and a login in the settings of the user. The reasons are in the two decisions.
 
-Only a real run can show:
+## First real run
 
-- that npm accepts the staged placeholder for a new package in the scope, and how soon `npm trust` works after it
-- how often npm really asks, and whether the 5 minutes cover both `npm trust github` and `npm trust list`, and calls with captured output
-- the text and code when npm refuses a version that is staged already
-- that `npm logout` revokes the login of the browser
-- whether `npm trust list` still shows a publisher that expired. `init` would then take it for a valid one
-- that a release with Trusted Publishing works from the workflow and environment that `init` named
+On 2026-12-27, the operator ran `init` for the six packages of this repository, with npm 11.21.3 and a build of cd4c51d. It created `@convesoft/dev-npm-linux-x64` and `@convesoft/dev-npm-linux-arm64`, and all six now accept `release.yml` with the environment `release`. `dev-npm check` passes for all six.
+
+- npm accepts the staged placeholder for a new package. The registry answered 404 for about 4 minutes after it, although `/-/package/NAME/dist-tags` already named `0.0.0-stage`.
+- The operator missed the link for the confirmation after this wait. It expired within about 5 minutes with E404 on `/-/v1/done`. `init` failed with a clear message, and the second run did only what was left.
+- The second run needed one login and one confirmation for all six packages. The 5 minutes cover `npm trust github` and `npm trust list`, also with captured output.
+- Both logouts succeeded, but nobody looked whether the token is gone on the website.
+- After this, `init` says what it waits for (#41), announces the confirmation, and rings the bell of the terminal.
+
+Still unknown: whether `npm trust list` shows a publisher that expired, and how npm refuses a version that is staged already. The next release shows whether the workflow can publish.
