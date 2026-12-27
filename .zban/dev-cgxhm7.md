@@ -14,3 +14,5 @@ mara and zban each do this in their own way, and `dev` does not do it.
 
 - [ ] It installs the version from npm into a new folder, starts the program and compares the version it prints
 - [ ] The releases of `dev` and zban use it
+
+A package without a command, such as ripple or nx-rust, has no program to start by name. There it installs the package and checks its version and that Node can load it.
