@@ -129,10 +129,32 @@ test "a prerelease gets the number after the highest one with its label" {
     assert next_of("1.0.0", ["1.0.0"], [], .Feature, pre("rc")) == "1.1.0-rc.1"
     assert next_of("1.0.0", ["1.0.0", "1.1.0-rc.9", "1.1.0-rc.10", "1.1.0-beta.20"], [], .Feature, pre("rc")) == "1.1.0-rc.11"
     assert next_of("1.0.0", ["1.0.0"], ["1.1.0-rc.4"], .Feature, pre("rc")) == "1.1.0-rc.5"
-    assert next_of("1.0.0", ["1.0.0", "1.1.0-rc", "1.1.0-rc.x", "1.1.0-rc.7.1", "1.0.1-rc.8"], [], .Feature, pre("rc")) == "1.1.0-rc.1"
+    assert next_of("1.0.0", ["1.0.0", "1.1.0-rc", "1.0.1-rc.8"], ["1.1.0-rc.x", "1.1.0-rc.7.1"], .Feature, pre("rc")) == "1.1.0-rc.1"
     assert next_of("0.1.0", [], [], .Fix, pre("rc")) == "0.1.0-rc.1"
     assert next_of("0.1.0-rc.1", ["0.1.0-rc.1"], [], .Fix, pre("rc")) == "0.1.0-rc.2"
     for label in ["", "-rc", "rc.1", "r c", "ü", "rc+1"] { assert (try prerelease(label)).is_err() }
+}
+
+// @mara verifies REQ-RELEASE-OVERRIDE
+test "a prerelease is never lower than a version that the current commit contains" {
+    assert next_of("1.0.0", ["1.0.0", "1.1.0-rc.1"], [], .Feature, pre("beta")) == "version 1.1.0-beta.1 is not higher than 1.1.0-rc.1, which the current commit contains"
+    assert next_of("1.0.0", ["1.0.0", "1.1.0-alpha.1", "1.1.0-beta.1"], [], .Feature, pre("alpha")) == "version 1.1.0-alpha.2 is not higher than 1.1.0-beta.1, which the current commit contains"
+    assert next_of("1.0.0", ["1.0.0", "1.1.0-rc.x"], [], .Feature, pre("rc")).contains("not higher than 1.1.0-rc.x")
+    // A tag on another commit takes only its own name.
+    assert next_of("1.0.0", ["1.0.0"], ["1.1.0-rc.1"], .Feature, pre("beta")) == "1.1.0-beta.1"
+}
+
+// @mara verifies REQ-RELEASE-OVERRIDE
+test "alpha, beta, rc and the release follow each other" {
+    let contained: Vec<str> = ["1.0.0"]
+    for label in ["alpha", "beta", "rc"] {
+        for number in ["1", "2"] {
+            let version = "1.1.0-$label.$number"
+            assert next_of("1.0.0", contained, [], .Feature, pre(label)) == version
+            contained.push(version)
+        }
+    }
+    assert next_of("1.0.0", contained, [], .Feature, .Next) == "1.1.0"
 }
 
 // @mara verifies REQ-RELEASE-SECTION

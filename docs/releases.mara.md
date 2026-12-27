@@ -283,7 +283,9 @@ In a shallow clone, or if the remote has a tag that fits `tag` and is missing he
 `plan` and `apply` accept `--version <version>` or `--pre <label>`, but not both.
 
 - `--version` takes a semantic version without build metadata. It must be higher than each release and prerelease that the current commit contains, and its tag must be free. It cannot be `0.0.0`.
-- `--pre rc` adds `-rc.1` to the next version, or the number after the highest `rc` tag of that version.
+- `--pre rc` adds `-rc.1` to the next version, or the number after the highest `rc` tag of that version. The result must also be higher than each release and prerelease that the current commit contains, or `plan` and `apply` stop with an error that names both versions.
+
+A label holds only letters, digits and hyphens, and starts with no hyphen, such as `alpha`, `beta` or `rc`. A number with a zero in front, such as `01`, is no label. Each label counts on its own, so `rc.1` can follow `beta.3`. Semantic versioning compares labels with a letter as text. `alpha`, `beta`, `rc` and then the release therefore work in this order, but `beta` after `rc` of the same version does not. `dev npm publish` treats all labels alike. It gives them the dist-tag `next`, or `old` if `next` is on a higher version, as [REQ-NPM-PUBLISH](npm.mara.md#01MAVHNQMXXF03PGXEXX2WJVQM) describes.
 
 A prerelease version makes a GitHub prerelease.
 
@@ -528,6 +530,8 @@ A list can hold several of these. All must have the same version, and `dev relea
 4. It creates the GitHub release after all of them have passed.
 
 If one named task fails, the others finish, and there is no GitHub release yet. A rerun repeats all of them, so each one skips what is already published. If the release is finished, no task runs. If neither the root nor a project has the task, `dev` stops before any change.
+
+`dev release publish --dry-run` runs each named task that calls an extension with `--dry-run`, and shows what it says. If one fails, the dry run fails. It only prints the other tasks, because `dev` does not know whether their commands can run without a change.
 
 Every task of the release gets the version in the variable `DEV_VERSION`, and `{version}` in its `run` becomes the version. The named task runs only as part of a release. A direct call of it starts nothing and names `dev release publish`. Without this line in `[release]`, no name of a task has a special meaning. A command in `publish` works as before.
 

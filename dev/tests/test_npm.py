@@ -44,7 +44,8 @@ print(resource.getrlimit(resource.RLIMIT_NOFILE), os.umask(0), os.getcwd(), os.l
 # error, and after a space the number of times, or nothing for always. Like npm, `npm` then answers from
 # its cache if it can. The file `confused` holds the name of a package about which the registry answers
 # with success, and an error in the place of the content. While the file `hold` exists, the command that it names does not end, and says in
-# the file `held` that it began.
+# the file `held` that it began. Like pnpm 12.12.1 to 12.26, `pnpm` says on standard output how it logs in as
+# a workflow. The file `workflow` holds the command of each call that could do so.
 CLIENT = f"""#!{sys.executable} -IS
 import atexit, base64, hashlib, json, os, pathlib, signal, sys, tarfile, time
 fake = pathlib.Path(os.environ["FAKE"])
@@ -56,6 +57,12 @@ with open(fake / "calls", "a") as calls:
     print(client, *sys.argv[1:], file=calls)
 with open(fake / "settings", "a") as settings:
     print(json.dumps(sorted(name for name in os.environ if name.lower().startswith(("npm_config_", "pnpm_config_")) or name in ("TAR_OPTIONS", "GZIP"))), file=settings)
+can_log_in = [name for name in ("GITHUB_ACTIONS", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "NPM_ID_TOKEN") if name in os.environ]
+if can_log_in:
+    with open(fake / "workflow", "a") as workflow:
+        print(sys.argv[1], *can_log_in, file=workflow)
+    if client == "pnpm" and sys.argv[1] in ("dist-tag", "publish"):
+        print("GET https://token.example/?audience=npm 200 1ms" if len(can_log_in) > 1 else "[WARN] Skipped OIDC: Incorrect permissions")
 number = len((fake / "calls").read_text().splitlines())
 def stop(when):
     if os.environ.get("STOP") == f"{{number}} {{when}}":
@@ -907,6 +914,24 @@ class Publish(NpmTest):
         self.assertEqual(ran.returncode, 2)
         self.assertIn(f'{settings}: extension.npm has the unknown key "tag"', ran.stderr)
         self.assertEqual(self.calls(), [])
+
+    # @mara verifies REQ-NPM-ASK
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_only_publishing_can_log_in_as_the_workflow(self):
+        request = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret"}
+        for client in ("npm", "pnpm"):
+            (self.repository / "dev.toml").write_text(f'format = 1\n[extension.npm]\nclient = "{client}"\n')
+            for variables in ({"GITHUB_ACTIONS": "true"}, {"GITHUB_ACTIONS": "true", **request}, {"NPM_ID_TOKEN": "secret"}):
+                with self.subTest(client=client, variables=list(variables)):
+                    self.reset()
+                    (self.folder / "workflow").unlink(missing_ok=True)
+                    for name in NAMES:
+                        self.put(name, "1.2.2")
+                    # Those of the workflow that runs this test must not count.
+                    self.environment = {name: value for name, value in self.environment.items() if name != "GITHUB_ACTIONS" and not name.startswith("ACTIONS_") and name != "NPM_ID_TOKEN"}
+                    ran = self.publish(**variables)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertEqual((self.folder / "workflow").read_text().splitlines(), [" ".join(["publish", *variables])] * 3)
 
     def test_missing_client_is_explained(self):
         (self.folder / "bin/npm").unlink()

@@ -43,6 +43,8 @@ extension = "cargo"
 - [ ] `dev release plan` and `--dry-run` show these tasks in their order, and which of them run before the tag
 - [ ] `version` accepts a list of files
 - [ ] `dev npm version` reads and writes `package.json`, for `version = { extension = "npm" }`. No repository of the operator has its version there yet, so a test repository is enough
+- [ ] `dev release publish --dry-run` calls each `publish` task of an extension with `--dry-run`, so that a missing package, a wrong file or a client that is too old shows before the tag. The operator suggested this on 2026-12-27. Decide what it does if the packed files are not there yet: say that they were not checked, and never count that as a pass
+- [ ] Each extension with `publish` accepts `--dry-run` and changes nothing with it
 - [ ] `dev npm publish` takes the version from `DEV_VERSION`, and finds the packed files without a folder in the call
 - [ ] A command in `publish` of `[release]` works as before, so `dev` and zban change nothing
 - [ ] ADR-EXTENSION, REQ-EXTENSION-SETTINGS, REQ-RELEASE-SECTION, REQ-RELEASE-PUBLISH and REQ-RELEASE-ARGUMENTS change with the code
