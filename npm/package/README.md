@@ -121,7 +121,7 @@ from = "packages/library"                       # or "." if package.json is besi
 - `pack` checks that each program is for its platform and has the version. It starts those for this machine with `--version`, and looks for the version as text in the others. It also checks that every file is in its tarball.
 - If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else, and must not be in a folder that `files` or `platform_files` names.
 - On Windows, the file of the program ends in `.exe`. Leave that out in `program`.
-- `pack` needs npm, also with `client = "pnpm"`.
+- `pack` uses npm, or only pnpm with `client = "pnpm"`. See [Use pnpm](#use-pnpm).
 
 ## Check a published version
 
@@ -136,11 +136,21 @@ In a workflow, run it in a job after the one that publishes. That job needs no r
 
 ## Use pnpm
 
-By default, `publish`, `check` and `verify` use npm. To use pnpm, say so in the `dev.toml` of the repository:
+By default, every command uses npm. To use pnpm for all but `init`, say so in the `dev.toml` of the repository:
 
 ```toml
 [extension.npm]
 client = "pnpm"
 ```
 
-This needs pnpm 12.1 or later. Only `verify` needs Node then, for a package without a command. Nobody has tried Trusted Publishing on npm with it here yet.
+This needs pnpm 12.1 or later, and `pack` needs 12.23 or later. Only `verify` needs Node then, for a package without a command. Nobody has tried Trusted Publishing on npm with it here yet.
+
+`pack` then calls `pnpm pack`, which turns the notations of pnpm in `package.json` into what npm understands:
+
+- `workspace:*`, `workspace:^` and `workspace:~` become the version that you pack, also if the `package.json` of the other package has another one. `dev.toml` must declare that package. In `devDependencies`, any package of the workspace can stand.
+- `workspace:^1.0.0` and `workspace:../other` are errors, because they do not follow the version of the release.
+- `catalog:` becomes the version in `pnpm-workspace.yaml`.
+- Fields such as `main` in `publishConfig` replace those at the top. `directory` and `name` there are errors.
+- `packageManager`, the settings in `pnpm` and scripts such as `prepack` are not in the package.
+
+No script and no hook of the repository runs, such as `prepack` or `.pnpmfile.cjs`. The pnpm on the `PATH` packs, not the version in `packageManager`. pnpm chooses the same files as npm, with one difference that can surprise: if a package of a workspace has its own `.npmignore` or `.gitignore`, the file at the root of the workspace does not count for it.

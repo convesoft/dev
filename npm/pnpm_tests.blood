@@ -1,0 +1,78 @@
+namespace npm
+
+/// What `check_conversion` says about `source` and `converted`, or "".
+fn conversion(source: str, converted: str) -> str {
+    try {
+        check_conversion("package.json", json(source), json(converted))?
+        ""
+    } catch { Failure { message } => message }
+}
+
+// @mara verifies REQ-NPM-PACK-PNPM
+test "order and the way to write a number do not count" {
+    for (a, b) in [
+        (r#"{"a": 1, "b": [1.50, {"c": 1e3, "d": null}]}"#, r#"{"b": [1.5, {"d": null, "c": 1000}], "a": 1}"#),
+        (r#"{"a": 1, "a": 2}"#, r#"{"a": 2}"#),
+    ] { assert is_same(json(a), json(b)) }
+    for (a, b) in [("[1, 2]", "[2, 1]"), ("[1]", "[1, 2]"), (r#"{"a": null}"#, "{}"), (r#"{"a": 1}"#, r#"{"b": 1}"#), ("1", "\"1\""), ("1.5", "1.51"), ("[]", "{}"), ("true", "false")] {
+        assert !is_same(json(a), json(b))
+        assert !is_same(json(b), json(a))
+    }
+}
+
+// @mara verifies REQ-NPM-PACK-PNPM
+test "pnpm may only make the changes that it makes for publishing" {
+    for (source, converted) in [
+        (r#"{"packageManager": "pnpm@12", "pnpm": {"overrides": {}}}"#, "{}"),
+        (r#"{"pnpm": {"overrides": {}, "config": "a.json"}}"#, r#"{"pnpm": {"config": "a.json"}}"#),
+        (r#"{"scripts": {"prepare": "a", "prepublishOnly": "b", "prepublish": "c", "install": "d"}}"#, r#"{"scripts": {"prepublish": "c", "install": "d"}}"#),
+        (r#"{"main": "a", "publishConfig": {"main": "b", "types": "c", "tag": "old"}}"#, r#"{"main": "b", "types": "c", "publishConfig": {"tag": "old"}}"#),
+        (r#"{"publishConfig": {"main": "b"}}"#, r#"{"main": "b"}"#),
+        (r#"{"name": "@me/tool", "bin": "a.js"}"#, r#"{"name": "@me/tool", "bin": {"tool": "a.js"}}"#),
+        (r#"{"peerDependenciesMeta": {"a": {}, "b": {"optional": true}}}"#, r#"{"peerDependenciesMeta": {"a": {"optional": false}, "b": {"optional": true}}}"#),
+        (r#"{"repository": "github:me/tool"}"#, r#"{"repository": {"type": "git", "url": "github:me/tool"}}"#),
+        (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#),
+        (r#"{"repository": {"type": "git", "url": "https://github.com/me/tool/tree/main/a", "directory": "a"}}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git#main", "directory": "a"}}"#),
+        (r#"{"repository": {"type": "git", "url": "git@github.com:me/tool.git"}}"#, r#"{"repository": {"type": "git", "url": "git+ssh://git@github.com/me/tool.git"}}"#),
+    ] { assert conversion(source, converted) == "" }
+    for (source, converted, key) in [
+        ("{}", r#"{"hooked": true}"#, "hooked"),
+        (r#"{"type": "module"}"#, "{}", "type"),
+        (r#"{"pnpm": {"overrides": {}, "config": "a.json"}}"#, r#"{"pnpm": {"config": "b.json"}}"#, "pnpm"),
+        (r#"{"scripts": {"prepare": "a", "install": "d"}}"#, r#"{"scripts": {}}"#, "scripts"),
+        (r#"{"publishConfig": {"main": "b"}}"#, r#"{"main": "c"}"#, "main"),
+        (r#"{"publishConfig": {"tag": "old", "main": "b"}}"#, r#"{"main": "b"}"#, "publishConfig"),
+        (r#"{"publishConfig": {"tag": "old"}}"#, "{}", "publishConfig"),
+        (r#"{"name": "@me/tool", "bin": "a.js"}"#, r#"{"name": "@me/tool", "bin": {"other": "a.js"}}"#, "bin"),
+        (r#"{"peerDependenciesMeta": {"a": {}}}"#, r#"{"peerDependenciesMeta": {"a": {"optional": true}}}"#, "peerDependenciesMeta"),
+        (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/other.git"}}"#, "repository"),
+        (r#"{"repository": {"type": "git", "url": "me/tool", "directory": "a"}}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#, "repository"),
+    ] { assert conversion(source, converted).starts_with("pnpm changed \"$key\" of package.json") }
+}
+
+/// The version for the tarball, or why it is refused.
+fn version_for(table: str, name: str, wanted: str, shown: str) -> str {
+    let dependency = Dependency { table: table.clone(), name: name.clone(), wanted: wanted.clone(), shown: shown.clone() }
+    released("@me/tool", "package.json", dependency, ["@me/tool", "@me/near"], "1.2.3") catch { Failure { message } => message }
+}
+
+// @mara verifies REQ-NPM-PACK-PNPM
+test "a dependency in the workspace gets the version of the release" {
+    for (wanted, version) in [
+        ("workspace:*", "1.2.3"), ("workspace:", "1.2.3"), ("workspace:^", "^1.2.3"), ("workspace:~", "~1.2.3"),
+    ] { assert version_for("dependencies", "@me/near", wanted, "0.4.2") == version }
+    assert version_for("dependencies", "alias", "workspace:@me/near@^", "npm:@me/near@^0.4.2") == "npm:@me/near@^1.2.3"
+    for wanted in ["workspace:^0.4.0", "workspace:../near", "^1 || workspace:^"] { assert version_for("dependencies", "@me/near", wanted, "0.4.2").ends_with("Write workspace:*, workspace:^ or workspace:~.") }
+    for (name, wanted) in [("other", "workspace:*"), ("@me/near", "workspace:other@*")] { assert version_for("dependencies", name, wanted, "0.4.2").contains("dev.toml does not declare other") }
+    assert version_for("devDependencies", "other", "workspace:*", "0.4.2") == "0.4.2"
+    assert version_for("devDependencies", "@me/near", "workspace:*", "0.4.2") == "1.2.3"
+    assert version_for("dependencies", "far", "^1.0.0", "^1.0.0") == "^1.0.0"
+    assert version_for("dependencies", "far", "^1.0.0", "^1.0.1").starts_with("pnpm changed the dependency on far")
+    assert version_for("dependencies", "@a/b", "jsr:^1.0.0", "npm:@jsr/a__b@^1.0.0") == "npm:@jsr/a__b@^1.0.0"
+}
+
+// @mara verifies REQ-NPM-PACK-PNPM
+test "a catalog says what a dependency means" {
+    let catalogs = json(r#"{"default": {"far": "^3.0.0"}, "old": {"far": "workspace:*"}}"#)
+    for (wanted, meant) in [("catalog:", "^3.0.0"), ("catalog:default", "^3.0.0"), ("catalog:old", "workspace:*"), ("catalog:none", "catalog:none"), ("^1.0.0", "^1.0.0")] { assert without_catalog("far", wanted, catalogs) == meant }
+}

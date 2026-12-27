@@ -1,0 +1,272 @@
+/// Packs with pnpm, and knows what pnpm changes in `package.json` for publishing.
+namespace npm
+
+/// The first pnpm that can pack here. Those before do not say how they change `package.json`. The first ones of
+/// version 12 also need an installation for `workspace:`, and forget that a file is a program.
+const OLDEST_PACKING_PNPM: str = "12.23.0"
+
+/// Runs the pnpm on the PATH. Without this option, it downloads and starts the version in `packageManager` of
+/// the repository, and writes a lockfile there.
+const OWN_PNPM: str = "--config.pm-on-fail=ignore"
+
+/// The options of each call of `pnpm pack`. `pnpm-workspace.yaml` could change the last two, and hooks and
+/// scripts of the repository could change everything. pnpm before 12.31 has no option `--ignore-scripts` here.
+const PNPM_OPTIONS: [str; 6] = ["--json", OWN_PNPM, "--config.ignore-scripts=true", "--config.ignore-pnpmfile=true", "--config.embed-readme=false", "--config.skip-manifest-obfuscation=false"]
+
+// @mara implements REQ-NPM-PACK-PNPM
+fn pnpm_pack_call(words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["pnpm", "pack"]
+    for word in words { all.push(word.clone()) }
+    for option in PNPM_OPTIONS { all.push(option.clone()) }
+    all
+}
+
+/// Whether pnpm removes the script `name`, because it has a meaning only before publishing.
+fn is_publish_script(name: str) -> bool { name is "prepublishOnly" | "prepack" | "prepare" | "postpack" | "publish" | "postpublish" }
+
+/// Whether pnpm moves the field `key` from `publishConfig` to the top.
+fn is_moved(key: str) -> bool { key is "bin" | "engines" | "type" | "imports" | "main" | "module" | "typings" | "types" | "exports" | "browser" | "esnext" | "es2015" | "unpkg" | "umd:main" | "os" | "cpu" | "libc" | "typesVersions" }
+
+/// The tables with dependencies. The first three count for whoever installs the package.
+const DEPENDENCIES: [str; 4] = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]
+
+/// The members of an object, the last one of each name, or nothing for any other value.
+fn members_in(value: std.json.Value) -> Vec<Member> {
+    let out: Vec<Member> = []
+    if value is .Object { keys, values } { for i in 0..keys.len() { put(mut out, Member { key: keys.get(i).clone(), value: values.get(i).clone() }) } }
+    out
+}
+
+fn value_of(all: Vec<Member>, key: str) -> Option<std.json.Value> {
+    for member in all { if member.key == key { return .Some(member.value.clone()) } }
+    .None
+}
+
+/// Whether two values mean the same in JSON. The order of members and the way to write a number do not count.
+// @mara implements REQ-NPM-PACK-PNPM
+fn is_same(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { .. } => {
+            if !(b is .Object { .. }) { return false }
+            let left = members_in(a)
+            let right = members_in(b)
+            if left.len() != right.len() { return false }
+            for member in left {
+                let .Some(other) = value_of(right, member.key) else { return false }
+                if !is_same(member.value, other) { return false }
+            }
+            true
+        }
+        .List { items: left } => {
+            let .List { items: right } = b else { return false }
+            if left.len() != right.len() { return false }
+            for i in 0..left.len() { if !is_same(left.get(i), right.get(i)) { return false } }
+            true
+        }
+        .Number { .. } => {
+            if !(b is .Number { .. }) { return false }
+            if "$a" == "$b" { return true }
+            let left = std.num.parse_f64("$a") catch { std.Malformed { .. } => return false }
+            let right = std.num.parse_f64("$b") catch { std.Malformed { .. } => return false }
+            left == right
+        }
+        _ => a == b,
+    }
+}
+
+/// Whether both have the same value, or both have none.
+fn is_same_field(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    if a is .Some(left) && b is .Some(right) { return is_same(left, right) }
+    a.is_none() && b.is_none()
+}
+
+/// Whether `url` in `after` is another way to write that of `before`. Since 12.31, pnpm writes addresses on
+/// known hosts such as `me/tool` in full.
+fn is_same_repository(before: std.json.Value, after: std.json.Value) -> bool {
+    let old = members_in(before)
+    let from = text_in(before, "url")
+    if before is .Str(url) {
+        set_member(mut old, "type", json_text("git"))
+        from = url.clone()
+    }
+    let to = text_in(after, "url")
+    set_member(mut old, "url", json_text(to))
+    if !is_same(object_of(old), after) { return false }
+    if from == to { return true }
+    // `me/tool` of `git+https://github.com/me/tool.git#main`.
+    let end = to.find(".git#") ?? if to.ends_with(".git") { to.len() - 4 } else { return false }
+    let start = to.find("://") catch { NotFound { .. } => return false }
+    let path = to.find_from("/", start + 3) catch { NotFound { .. } => return false }
+    path + 1 < end && from.contains(to[path + 1..end])
+}
+
+/// Whether pnpm may turn the field `key` from `before` into `after` for the package `name`.
+// @mara implements REQ-NPM-PACK-PNPM
+fn is_known_change(key: str, name: str, before: Option<std.json.Value>, after: Option<std.json.Value>) -> bool {
+    if is_same_field(before, after) { return true }
+    let .Some(old) = before else { return false }
+    let .Some(new) = after else { return key is "packageManager" | "pnpm" }
+    match key {
+        // Another package can read its settings from `pnpm.config`.
+        "pnpm" => is_same(new, object_of([member.clone() for member in members_in(old) if member.key == "config"])),
+        "scripts" => is_same(new, object_of([member.clone() for member in members_in(old) if !is_publish_script(member.key)])),
+        "bin" => if old is .Str(path) { is_same(new, object_of([Member { key: last_of(name), value: json_text(path) }])) } else { false },
+        "repository" => is_same_repository(old, new),
+        "peerDependenciesMeta" => {
+            let all: Vec<Member> = []
+            for member in members_in(old) {
+                let own = members_in(member.value)
+                if member.value is .Object { .. } && !has_member(own, "optional") { set_member(mut own, "optional", std.json.Value.Bool { value: false }) }
+                all.push(Member { key: member.key.clone(), value: if member.value is .Object { .. } { object_of(own) } else { member.value.clone() } })
+            }
+            is_same(new, object_of(all))
+        }
+        _ => false,
+    }
+}
+
+/// Refuses what pnpm made of `package.json` if it differs in more than the known changes. The dependencies
+/// follow in `released`.
+// @mara implements REQ-NPM-PACK-PNPM
+fn check_conversion(file: str, source: std.json.Value, converted: std.json.Value) fails { Failure } {
+    let before = members_in(source)
+    let after = members_in(converted)
+    let config = members_in(source.get("publishConfig") ?? .Null)
+    let moved = [member.clone() for member in config if is_moved(member.key)]
+    let kept = [member.clone() for member in config if !is_moved(member.key)]
+    if !moved.is_empty() {
+        for member in moved { put(mut before, member) }
+        before = [member.clone() for member in before if member.key != "publishConfig"]
+        if !kept.is_empty() { set_member(mut before, "publishConfig", object_of(kept)) }
+    }
+    let name = text_in(converted, "name")
+    let keys = [member.key.clone() for member in before]
+    for member in after { if !keys.contains(member.key) { keys.push(member.key.clone()) } }
+    for key in keys {
+        if key is "dependencies" | "optionalDependencies" | "peerDependencies" | "devDependencies" { continue }
+        // An empty `publishConfig` goes too.
+        if key == "publishConfig" && kept.is_empty() && !has_member(after, key) { continue }
+        if !is_known_change(key, name, value_of(before, key), value_of(after, key)) { fail failure("pnpm changed \"$key\" of $file in a way that dev-npm does not know. Pack with another version of pnpm.") }
+    }
+}
+
+/// A dependency on a package of the workspace: the name there, and the sign before its version.
+struct Near { target: str, sign: str }
+
+/// Reads `workspace:*`, `workspace:^`, `workspace:~` and `workspace:other@*`. Anything else, such as a range or a
+/// path, does not follow the version of a release.
+// @mara implements REQ-NPM-PACK-PNPM
+fn near_of(name: str, wanted: str) -> Option<Near> {
+    if !wanted.starts_with("workspace:") { return .None }
+    let rest = wanted["workspace:".len()..wanted.len()].clone()
+    let target = name.clone()
+    let parts = rest.split("@")
+    // The first `@` can belong to a scope.
+    if parts.len() > 2 || (parts.len() == 2 && !parts[0].is_empty()) {
+        target = std.text.join(parts.slice(0, parts.len() - 1), "@")
+        rest = parts[parts.len() - 1].clone()
+    }
+    match rest {
+        "" | "*" => .Some(Near { target, sign: "" }),
+        "^" | "~" => .Some(Near { target, sign: rest }),
+        _ => .None,
+    }
+}
+
+/// What the entry `wanted` of a table with dependencies means, if it names one of the `catalogs`.
+fn without_catalog(name: str, wanted: str, catalogs: std.json.Value) -> str {
+    if !wanted.starts_with("catalog:") { return wanted.clone() }
+    let own = wanted["catalog:".len()..wanted.len()].trim().clone()
+    let catalog = catalogs.get(if own.is_empty() { "default" } else { own }) ?? .Null
+    let found = text_in(catalog, name)
+    if found.is_empty() { wanted.clone() } else { found }
+}
+
+/// An entry of the table with dependencies `table`. `wanted` is its version in `package.json` or in the catalog, and
+/// `shown` what pnpm made of it.
+struct Dependency { table: str, name: str, wanted: str, shown: str }
+
+/// The version of `dependency` for the tarball of `package`. pnpm takes the version of another package from its
+/// `package.json`, but it is that of this release.
+// @mara implements REQ-NPM-PACK-PNPM
+fn released(package: str, file: str, dependency: Dependency, packages: Vec<str>, version: str) -> str fails { Failure } {
+    let Dependency { table, name, wanted, shown } = dependency.clone()
+    if wanted.contains("workspace:") {
+        let near = near_of(name, wanted)
+        if near is .Some(found) && packages.contains(found.target) {
+            let own = "${found.sign}$version"
+            return if found.target == name { own } else { "npm:${found.target}@$own" }
+        }
+        // Nobody who installs the package gets these.
+        if table == "devDependencies" { return shown.clone() }
+        let advice = if near is .Some(found) { "dev.toml does not declare ${found.target}, so this release does not publish it. Declare it, or write a version." } else { "that does not follow the version of the release. Write workspace:*, workspace:^ or workspace:~." }
+        fail failure("$package depends on $name as \"$wanted\" in $file, but $advice")
+    }
+    // `check_dependencies` refuses a path from a catalog.
+    let is_known = shown == wanted || (wanted.starts_with("jsr:") && shown.starts_with("npm:@jsr/")) || wanted.starts_with("file:") || wanted.starts_with("link:")
+    if !is_known { fail failure("pnpm changed the dependency on $name in $file from \"$wanted\" to \"$shown\", which dev-npm does not know.") }
+    shown.clone()
+}
+
+/// The catalogs of the workspace, if one of the dependencies in `source` needs them.
+fn catalogs_for(folder: str, source: std.json.Value) -> std.json.Value needs { Machine } fails { Failure, Stopped } {
+    let is_needed = false
+    for table in DEPENDENCIES { for member in members_in(source.get(table) ?? .Null) { if member.value is .Str(wanted) && wanted.starts_with("catalog:") { is_needed = true } } }
+    if !is_needed { return .Null }
+    let answer = Machine.ask_in(folder, ["pnpm", "config", "get", "catalogs", "--json", OWN_PNPM, "--config.ignore-pnpmfile=true"], [], .None)? ?? fail failure("pnpm did not end.")
+    if answer.status != 0 { fail failure("pnpm does not show the catalogs of the workspace${reason(answer)}") }
+    std.json.decode(std.text.from_utf8_lossy(answer.out)) catch { std.json.Bad { .. } => fail failure("pnpm does not show the catalogs of the workspace as JSON.") }
+}
+
+/// The `package.json` of the package `name` for this release: `converted`, which pnpm made of `source`, with the
+/// version of the release for each dependency on one of the `packages`.
+// @mara implements REQ-NPM-PACK-PNPM
+// @mara implements ADR-NPM-PACK-PNPM
+fn released_manifest(folder: str, file: str, name: str, source: std.json.Value, converted: std.json.Value, packages: Vec<str>, version: str) -> std.json.Value needs { Machine } fails { Failure, Stopped } {
+    check_conversion(file, source, converted)?
+    let catalogs = catalogs_for(folder, source)?
+    let all = members_in(converted)
+    for table in DEPENDENCIES {
+        let before = members(file, source, table)?
+        let after = members(file, converted, table)?
+        if before.len() != after.len() { fail failure("pnpm changed which packages \"$table\" in $file names.") }
+        if before.is_empty() { continue }
+        for member in before {
+            let shown = value_of(after, member.key) ?? fail failure("pnpm removed the dependency on ${member.key} in $file.")
+            if member.value is .Str(own) && shown is .Str(text) {
+                set_member(mut after, member.key, json_text(released(name, file, Dependency { table: table.clone(), name: member.key.clone(), wanted: without_catalog(member.key, own, catalogs), shown: text.clone() }, packages, version)?))
+            } else if !is_same(member.value, shown) { fail failure("pnpm changed the dependency on ${member.key} in $file.") }
+        }
+        set_member(mut all, table, object_of(after))
+    }
+    object_of(all)
+}
+
+/// Whether pnpm took the file `path` from the root of the workspace, because `folder` has no licence. `pack` adds
+/// those beside `dev.toml` itself. Links do not count either: pnpm packs them, but npm leaves them out, and does
+/// not install them.
+// @mara implements REQ-NPM-PACK-PNPM
+fn is_left_out(folder: str, path: str) -> bool needs { std.sys.Fs } {
+    let lower = std.text.ascii_lower_str(path)
+    let stat = std.sys.Fs.lstat(std.path.join(folder, path)) catch { std.sys.IoError { kind, .. } => return kind is .NotFound && (lower.starts_with("licen") || lower.starts_with("copying")) && !path.contains("/") }
+    stat.kind is .Symlink
+}
+
+/// Lets pnpm pack each of `stages` into the folder `new`. It runs apart from the workspace around them.
+// @mara implements REQ-NPM-PACK-PNPM
+fn pack_with_pnpm(stages: Vec<Stage>, new: str) needs { Machine } fails { Failure, Stopped } {
+    for stage in stages {
+        let answer = Machine.ask_in(stage.root, pnpm_pack_call(["--pack-destination=$new", "--ignore-workspace"]), [], .None)? ?? fail failure("pnpm did not end.")
+        if answer.status != 0 { fail failure("pnpm could not pack ${stage.name}${reason(answer)}") }
+        let packed = read_listing(.Pnpm, answer, stage.name) ?? fail failure("pnpm does not say which files of ${stage.name} it packed.")
+        for path in packed.files { if !stage.files.contains(path) { fail failure("pnpm added $path to the tarball of ${stage.name}.") } }
+    }
+}
+
+/// Whether the `package.json` that pnpm wrote says the same as the one that it got.
+// @mara implements REQ-NPM-PACK-PNPM
+fn is_same_manifest(packed: Vec<u8>, own: Vec<u8>) -> bool {
+    let left: std.json.Value = std.json.decode(std.text.from_utf8_lossy(packed)) catch { std.json.Bad { .. } => return false }
+    let right: std.json.Value = std.json.decode(std.text.from_utf8_lossy(own)) catch { std.json.Bad { .. } => return false }
+    is_same(left, right)
+}

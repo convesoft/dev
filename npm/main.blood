@@ -30,7 +30,7 @@ const HELP: str = """
 
     Settings in dev.toml. publish, and check and verify with a NAME, need none:
       [extension.npm]
-      client = "pnpm"          # what publish, check and verify use. The default is npm
+      client = "pnpm"          # what each command but init uses. The default is npm
       workflow = "release.yml" # the file in .github/workflows that publishes
       environment = "release"  # its environment on GitHub, if it has one
       license = "MIT"          # for package.json

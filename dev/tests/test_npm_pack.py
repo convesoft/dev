@@ -156,8 +156,7 @@ class Pack(PackTest):
         self.pack_tool("shell", NOTICES + 'files = ["docs"]\n')
         before = self.bytes()
         inode = self.tarballs.stat().st_ino
-        # Other settings, another umask, other modes and times, and pnpm as the client.
-        self.declare(self.tool("shell", more=NOTICES + 'files = ["docs"]\n'), top='client = "pnpm"\n')
+        # Other settings, another umask, other modes and times.
         self.program(f"linux-{OWN}").chmod(0o755)
         settings = {"npm_config_dry_run": "true", "NPM_CONFIG_JSON": "true", "npm_config_pack_destination": "/nowhere", "TAR_OPTIONS": "--exclude=*"}
         self.packed(umask=0o077, env={**self.environment, **settings})
