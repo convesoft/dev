@@ -39,7 +39,9 @@ fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.s
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys, dev.process.Libc } {
         try {
-            let request = dev.call.parse(dev.call.read(std.os.args_bytes())?)?
+            let raw = std.os.args_bytes()
+            dev.extension.run(raw)?
+            let request = dev.call.parse(dev.call.read(raw)?)?
             match request {
                 // Help about `dev` itself also works outside a repository.
                 .Help { topic: .None } => show(dev.help.general()),
