@@ -157,8 +157,17 @@ pub struct Lane { priv out: std.sys.PipePair, priv err: std.sys.PipePair, priv n
 
 const NO_PIPE: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
 
-/// Whether both outputs of `dev` lead to the same place, such as a terminal.
-pub fn is_together() -> bool needs { std.sys.Fs } {
+/// Whether both outputs of `dev` lead to the same place, such as a terminal. They are one from then on.
+///
+/// The caller can have opened a file twice, as in `>log 2>log`. Each output then has a position of its own,
+/// so what goes to one would overwrite what went to the other.
+pub fn join() -> bool needs { std.sys.Fs, dev.process.Libc } {
+    let together = is_together()
+    if together { let _: i32 = dev.process.Libc.dup2(dev.process.STDERR, dev.process.STDOUT) ?? 0 }
+    together
+}
+
+fn is_together() -> bool needs { std.sys.Fs } {
     let .Ok(out) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/1"))) else { return false }
     let .Ok(err) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/2"))) else { return false }
     out.dev == err.dev && out.inode == err.inode
@@ -319,9 +328,7 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, call: i32
         last = err.print(dev.process.STDERR, mut part)?
     } catch { std.os.Errno { code } => failed = code }
     try {
-        // The caller can have opened the same file twice, as in `>log 2>log`. Each then has a position of its
-        // own, so what `dev` writes to one would overwrite what went to the other.
-        let end = out.print(if l.together { dev.process.STDERR } else { dev.process.STDOUT }, mut part)?
+        let end = out.print(dev.process.STDOUT, mut part)?
         if l.together { last = end }
     } catch { std.os.Errno { code } => failed = code }
     if last != '\n' { write(dev.process.STDERR, std.bytes.of_str("\n")) catch { std.os.Errno { code } => failed = code } }

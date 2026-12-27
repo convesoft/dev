@@ -92,3 +92,7 @@ Proof: `dev checks` passed with 403 program tests, and the tests of steps passed
 The seventh review found one defect, fixed with a test: with `>log 2>log`, lines of `dev` overwrote the output of steps, because the file was opened twice. Now everything goes through one of the two if both lead to the same place.
 
 Proof: `dev checks` passed with 406 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The eighth review found that the same case still lost output if a `long_running` step took part. Now `dev` joins both outputs at the start of a call with several steps if they lead to the same place, so steps, servers and its own lines share one position. Two tests needed three CPU threads and now need two.
+
+Proof: `dev checks` passed with 407 program tests, and the tests of steps passed 24 times in a row, 6 suites at once, and with two CPUs.

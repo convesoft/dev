@@ -198,7 +198,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
         std.sys.Stdio.eprintln("dev: cannot run several steps (error $code)")
         return 1
     } }
-    let together = dev.output.is_together()
+    let together = dev.output.join()
     let room = room()
     let names = [dev.config.label(step.task, step.variant) for step in steps]
     let states: Vec<State> = [.Waiting for _ in steps]

@@ -389,6 +389,25 @@ needs = ["a"]
                 ran = subprocess.run(["sh", "-c", f'"$0" b {redirection}', self.dev], env=self.environment, timeout=30)
                 self.assertEqual((ran.returncode, scoped(pathlib.Path("log").read_text())), (0, expected))
 
+    # @mara verifies REQ-LONG-RUNNING
+    # @mara verifies REQ-STREAMS
+    def test_server_and_steps_share_a_file(self):
+        self.prepare("""format = 1
+[task.build]
+run = "echo a warning that must stay in the log"
+[task.serve]
+run = "sh -c 'seq 1 60; echo error >&2; echo last'"
+weight = "long_running"
+needs = ["build"]
+""")
+        lines = "".join(f"{number}\n" for number in range(1, 61))
+        expected = f"a warning that must stay in the log\ndev: serve: started\n{lines}error\nlast\ndev: build: passed\ndev: serve: passed\n"
+        for redirection in (">log 2>&1", ">log 2>log"):
+            with self.subTest(redirection):
+                ran = subprocess.run(["sh", "-c", f'"$0" serve {redirection}', self.dev], env=self.environment, timeout=30)
+                self.assertEqual(ran.returncode, 0)
+                self.assertTrue(scoped(pathlib.Path("log").read_text()).endswith(expected), pathlib.Path("log").read_text())
+
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STREAMS
     def test_input_is_empty_except_for_a_server(self):
@@ -414,7 +433,7 @@ needs = ["a"]
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-GROUP-FAILURE
     def test_failure_stops_no_other_step(self):
-        text = '[task.bad]\nrun = "sh hold bad 4"\nweight = "light"\n[task.after]\nrun = "sh hold after"\nneeds = ["bad"]\n'
+        text = '[task.bad]\nrun = "sh hold bad 4"\nweight = "shared"\n[task.after]\nrun = "sh hold after"\nneeds = ["bad"]\n'
         self.prepare(group({"a": "light", "b": "light"}, needs=["bad", "after"], text=text))
         call = self.begin("all")
         self.until_started("a", "b", "bad")
@@ -461,7 +480,7 @@ weight = "light"
 needs = ["daemon"]
 [task.stubborn]
 run = "sh -c 'trap : TERM; echo stubborn text; echo $$ >>pids; while :; do sleep .1; done'"
-weight = "light"
+weight = "shared"
 needs = ["daemon"]
 [task.all]
 needs = ["a", "b", "stubborn"]
