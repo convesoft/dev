@@ -16,6 +16,7 @@ These commands do not exist yet. Their requirements are drafts:
 | Planned command | What it will do |
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
+| `dev exec <command>` | Run any command in the queue of this machine |
 | `dev status` | Show running and queued tasks on this machine |
 | `dev <task> --project <name>` | Run a task in one project of a repository |
 
@@ -206,6 +207,23 @@ programs = ["cargo", "cargo-nextest", "zban", "mara"]
 
 `dev init` writes a starting `dev.toml` and the worktree hooks in `t3.json`.
 
+---
+
+<a id="01MAVT8F4CXB4099FRP3EHR2A0"></a>
+
+### Queue a command that no task declares
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-EXEC |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+
+`dev exec cargo test slots` runs `cargo test slots` in one shared slot, and `dev exec --exclusive cargo bench` runs it alone. The flags of `dev` stand before the command, and every word from the command on is passed unchanged. A `--` before the command is accepted.
+
+The command runs in the caller's directory with the caller's environment and the `[env]` of the machine's settings. It gets nothing from `dev.toml`, and needs none. Everything else is as for a queued task: order, wait limits, nested calls, signals, scopes and the exit status. It appears in `dev status`.
+
 ## Decisions
 
 ---
@@ -221,3 +239,19 @@ programs = ["cargo", "cargo-nextest", "zban", "mara"]
 | Justifies | [REQ-RUN-TASK](#01MAT5N01PHAXGHB8HMZHZTC7Y) |
 
 A task is called as `dev <task>`. Rejected: a `dev run <task>` command.
+
+---
+
+<a id="01MAVT8F4C5P2EXYND4E1NAMGJ"></a>
+
+### Offer the queue to any command
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-EXEC |
+| Status | Accepted |
+| Justifies | [REQ-EXEC](#01MAVT8F4CXB4099FRP3EHR2A0) |
+
+Without Berth, a command that no task declares, or a repository without `dev.toml`, would have no way into the queue. `dev exec` runs what the caller names, so `dev.toml` still shows everything that the repository itself declares. A task is the better call where one exists, because it carries the weight and the environment of the project. The help says so.
+
+The separate word also keeps two things apart: `dev exec npm test` runs npm in the queue, and `dev npm` is an extension. Rejected: queuing `dev cargo test` directly, because an unknown name could then be a typing error, a command or an extension.
