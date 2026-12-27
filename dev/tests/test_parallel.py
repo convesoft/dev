@@ -864,8 +864,10 @@ needs = ["b", "a"]
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies ADR-ONE-PRINTER
     def test_dev_says_when_nothing_can_read_on(self):
-        self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
+        self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh silent"\nneeds = ["a"]\n')
         pathlib.Path("leave").write_text("sh -c 'until [ -e stop ] || [ ! -e dev.toml ]; do sleep .02; done' & echo a >>started")
+        # With output of its own, `b` would only end when a process can print it.
+        pathlib.Path("silent").write_text("echo b >>started; until [ -e end-b ] || [ ! -e dev.toml ]; do sleep .02; done; echo b >>ended")
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         call = self.begin("b")
         self.until_started("a", "b")
