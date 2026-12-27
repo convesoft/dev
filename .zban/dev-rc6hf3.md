@@ -14,4 +14,4 @@ Trigger: a CI workflow would use it.
 
 Items: REQ-PLAN, ADR-ONE-PLANNER.
 
-`dev checks --affected --plan --json` prints the steps that become jobs. `dev` does not generate the workflow (ADR-SCOPE).
+`dev checks --changed --plan --json` prints the steps that become jobs. `dev` does not generate the workflow (ADR-SCOPE).

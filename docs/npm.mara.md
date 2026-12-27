@@ -387,7 +387,7 @@ Rejected:
 
 The npm package `@convesoft/dev-npm` installs a program that publishes finished tarballs. A repository names it in `publish` of `[release]`, so `dev` itself knows nothing about npm. It needs no protocol, because `publish` is a plain command. The order of the packages comes from the dependencies between the tarballs, so there is nothing to configure.
 
-The program shares the version of `dev`, because a repository has one version until release groups exist. It is a static program in Blood, like `dev`, and shares its code to run programs and find `dev.toml`. So it needs no Node of its own, and nothing but its own two platform packages is installed where the right to publish is.
+The program shares the version of `dev`, because this version of `dev` knows only one release for each repository. It is a static program in Blood, like `dev`, and shares its code to run programs and find `dev.toml`. So it needs no Node of its own, and nothing but its own two platform packages is installed where the right to publish is.
 
 It leaves to other programs what they do already: npm or pnpm asks the registry and uploads, and `tar` reads the tarballs.
 

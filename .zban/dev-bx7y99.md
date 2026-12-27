@@ -9,7 +9,7 @@ created_at: 2026-12-26T21:57:15Z
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
 
-Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-PROJECT-SETTINGS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
+Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-PROJECT-SETTINGS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY, ADR-PROJECT-FILES, ADR-AFFECTED-BY, ADR-PROJECT-ROOT.
 
 The operator wants this version next, after the release with `dev npm`. It starts with steps side by side (dev-az0j4k), which mara needs too and which make several projects fast. Split the rest when its turn comes.
 
@@ -36,6 +36,8 @@ Nothing like `nx run-many` is needed. `dev test` already runs in every project, 
 
 Considered and dropped: running the full task in place of the variant if the change is outside the folder. The operator decided that the settings of the tool must name such files. Vitest has `forceRerunTriggers`, Turbo has `globalDependencies` and `$TURBO_ROOT$` in `inputs`. For the filter of pnpm by changes, its documentation shows no such setting.
 
+Considered and dropped: running the tasks of the root only after a change outside all projects. A check of the whole repository at the root, such as a linter, would then skip the changed file.
+
 Considered and dropped: a list of the projects at the root. The `dev.toml` in the folder says the same.
 
 ### Skip what already passed
@@ -50,7 +52,7 @@ An idea, not a requirement yet. A task opts in, for example with `skip_if_passed
 
 ## The first repository
 
-mara, as ADR-BUILD-ON-DEMAND requires a named one. The operator chose this on 2026-12-27. It has Rust at the root, JavaScript in `packages/mara-npm` and Soufflé, which is C++, in a new folder `souffle`. dev-5e2vdh has the files. mara uses found projects, a task that needs a task of another project, and running side by side. `--changed` helps it little, because the Rust code at the root belongs to no project.
+mara, as ADR-BUILD-ON-DEMAND requires a named one. The operator chose this on 2026-12-27. It has Rust in `crates`, JavaScript in `packages/mara-npm` and Soufflé, which is C++, in a new folder `souffle`. dev-5e2vdh has the files. mara uses found projects, a task that needs a task of another project, running side by side and `--changed`.
 
 ## What others do
 
@@ -63,8 +65,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 `dev` 0.4.0 in a scratch repository with two folders: `cwd` works, and so does a `dev.toml` in a folder when called from there. At the root, each task needs a name for each folder and a group, written by hand.
 
-## Open questions
-
-- When does the repository's own task run if only affected projects run?
+`--changed` keeps `--base`, for a pull request that builds on another branch. The operator decided this on 2026-12-27. No question about the behaviour is open.
 
 Versions for each package are in dev-ttdw0d and need no projects.
