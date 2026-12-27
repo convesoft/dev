@@ -7,6 +7,7 @@ const HELP: str = """
       dev-npm pack VERSION DIRECTORY
       dev-npm publish VERSION DIRECTORY [--dry-run]
       dev-npm check NAME...
+      dev-npm verify VERSION [NAME...]
 
     init     Creates the packages in dev.toml that npm lacks, and lets the workflow of the repository
              publish all of them. npm asks you to log in and to confirm. It is safe to repeat.
@@ -18,14 +19,17 @@ const HELP: str = """
              skips a package that npm already has, and stops if npm has it with other content.
              With --dry-run, it only shows what it would publish.
     check    Fails and names the packages that npm does not have.
+    verify   Installs VERSION of each package from npm into an empty folder, and starts its commands with
+             --version. Node loads a package without a command. Without a NAME, it checks each package
+             in dev.toml. It waits up to 30 minutes until npm shows VERSION.
 
     Options:
       --help     Shows this text
       --version  Shows the version
 
-    Settings in dev.toml, of which publish and check need none:
+    Settings in dev.toml. publish, check, and verify with a NAME need none:
       [extension.npm]
-      client = "pnpm"          # asks and uploads for publish and check. The default is npm
+      client = "pnpm"          # what publish, check and verify use. The default is npm
       workflow = "release.yml" # the file in .github/workflows that publishes
       environment = "release"  # its environment on GitHub, if it has one
       license = "MIT"          # for package.json
@@ -46,7 +50,7 @@ const HELP: str = """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, Version, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> } }
+pub enum Request { Help, Version, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -95,11 +99,23 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         "check" => {
             if dry_run { fail usage("check has no --dry-run.") }
             if given.is_empty() { fail usage("check needs the name of a package.") }
-            for name in given { if !is_name(name) { fail usage("Not the name of a package: $name") } }
+            check_names(given)?
             .Check { names: given }
+        }
+        "verify" => {
+            if dry_run { fail usage("verify has no --dry-run.") }
+            if given.is_empty() { fail usage("verify needs VERSION.") }
+            if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+            let names = given.slice(1, given.len())
+            check_names(names)?
+            .Verify { version: given[0].clone(), names }
         }
         _ => fail usage("Not a command: ${rest[0]}"),
     }
+}
+
+fn check_names(names: Vec<str>) fails { Usage } {
+    for name in names { if !is_name(name) { fail usage("Not the name of a package: $name") } }
 }
 
 fn is_version(text: str) -> bool {
@@ -117,6 +133,7 @@ fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process,
         .Pack { version, directory } => pack(settings_of(cwd)?, version, std.path.normalize(std.path.join(cwd, directory)))?,
         .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, std.path.normalize(std.path.join(cwd, directory)), dry_run)?,
         .Check { names } => check(settings_of(cwd)?.client, names)?,
+        .Verify { version, names } => verify(settings_of(cwd)?, version, names)?,
     }
 }
 

@@ -74,6 +74,9 @@ def error(code, text):
     print(json.dumps({{"error": {{"code": code, "summary" if client == "npm" else "message": text}}}}))
     sys.exit(1)
 def hold():
+    if "HANDLES" in os.environ:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(1))
     if (fake / "hold").exists() and (fake / "hold").read_text() == sys.argv[1]:
         (fake / "held").touch()
         while (fake / "hold").exists():
@@ -965,12 +968,12 @@ class Publish(NpmTest):
     def test_signal_stops_everything_that_would_follow(self):
         command = [os.environ["DEV_NPM"], "publish", "1.2.3", self.tarballs]
         signals = ((signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, -signal.SIGINT))
-        for (number, status), (held, before) in itertools.product(signals, (("view", []), ("publish", ["view"] * 6))):
-            with self.subTest(number, held=held):
+        for (number, status), handles, (held, before) in itertools.product(signals, ({}, {"HANDLES": "1"}), (("view", []), ("publish", ["view"] * 6))):
+            with self.subTest(number, held=held, **handles):
                 self.reset()
                 (self.folder / "held").unlink(missing_ok=True)
                 (self.folder / "hold").write_text(held)
-                process = subprocess.Popen(command, cwd=self.repository, env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                process = subprocess.Popen(command, cwd=self.repository, env={**self.environment, **handles}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 self.addCleanup(process.communicate)
                 self.addCleanup(process.kill)
                 self.wait_until((self.folder / "held").exists)

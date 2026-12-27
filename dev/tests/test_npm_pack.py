@@ -11,7 +11,7 @@ import tarfile
 import time
 import unittest
 
-from npm_registry import Registry
+from npm_tarball_registry import Registry
 from support import git
 from test_npm import CLIENT, OTHER, OWN, PROBE, NpmTest, script
 

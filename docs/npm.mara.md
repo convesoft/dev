@@ -31,11 +31,15 @@ The program drops the settings of npm and pnpm in the environment that change wh
 
 npm 10, 11 and 12 answer from their cache, with success, if the registry cannot be reached or answers with 503. So each question to npm gets an empty cache folder in `$TMPDIR`, which the program removes. pnpm 12 fails instead, so it keeps its cache.
 
-The dist-tags come from `npm dist-tag ls` or `pnpm dist-tag ls`, which works without a login. It shows a dist-tag also while the list of versions lacks its version, and `view NAME@latest` can then look like a missing dist-tag. It has the same answer for a missing package and a failed request, so `view` first tells whether the package exists. If the registry answers with success and an error in the place of the dist-tags, both clients print `error: Service unavailable` with status 0, so every line has to name a version.
+The dist-tags come from `npm dist-tag ls` or `pnpm dist-tag ls`, which works without a login. It shows a dist-tag also while the list of versions lacks its version, and `view NAME@latest` can then look like a missing dist-tag. It has the same answer for a missing package and a failed request, so the answer of `view` tells whether the package exists. Before an upload, a package counts as new only if the registry says twice that it lacks it. So one wrong answer cannot hide the dist-tags. If the registry answers with success and an error in the place of the dist-tags, both clients print `error: Service unavailable` with status 0, so every line has to name a version.
 
 pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 12.1 or later. Before 12.11, pnpm also ignores `fetch-retries=0` and repeats a failed request twice, which takes 70 seconds. With such a pnpm, it takes about five minutes until the program gives up on a registry that is down.
 
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
+
+`dev-npm verify` installs a published version and tries it. The job `verify` of `release.yml` runs it for both processors after publishing, with the program of the same release. The tag and the GitHub release exist by then and stay, also if it fails.
+
+npm 10 and 11 run every install script. So `verify` installs with `--ignore-scripts`, and `npm rebuild NAME@VERSION` then runs those of the checked package. npm 12 also needs the package in `allowScripts` of `package.json`. pnpm takes the same from `allowBuilds`, and refuses a version of the last day without `minimumReleaseAge: 0`. A pnpm that does not know `PNPM_CONFIG_HOME`, such as 12.1, can still send a login that `pnpm login` saved.
 
 npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
@@ -188,7 +192,7 @@ Two packages with the same name are an error, and so is any other key or value. 
 
 `dev-npm init` creates each declared package that npm lacks, and lets the declared workflow and environment of the repository publish all of them. The repository is the one on github.com to which the remote `origin` leads. The workflow must exist in `.github/workflows`. Another host, a missing workflow, no declared package and an npm older than 11.15 are errors. It always uses npm, also with `client = "pnpm"`.
 
-Without a login, it first finds out what npm lacks. It shows the packages, the repository, the workflow and the environment, and asks once whether to continue. Anything but yes changes nothing. With `--dry-run`, it stops before the question. Without a terminal for input and output, it refuses at once, except with `--dry-run`.
+Without a login, it first finds out what npm lacks. After the login, it asks again about these packages, because a private one looks missing before. It shows the packages, the repository, the workflow and the environment, and asks once whether to continue. Anything but yes changes nothing. With `--dry-run`, it stops before the question. Without a terminal for input and output, it refuses at once, except with `--dry-run`.
 
 A new package gets no usable version. A package that exists keeps its publishers. If one of them is the declared workflow, there is nothing to do. If there are only others, the program changes nothing there, says what to do and fails at the end, after the other packages.
 
@@ -277,6 +281,27 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 - `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm and with pnpm, and exits with 127.
 
 Without `launcher`, `dev-npm` adds no command.
+
+---
+
+<a id="01MAW96ATCHXS5K1N9JYCP9Q60"></a>
+
+### Check what npm hands out
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-VERIFY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev-npm verify VERSION [NAME...]` checks the named packages, or else the main packages that `dev.toml` declares. It succeeds only if all of them work. After a failure it checks the others too, and names each that failed.
+
+For each package, it installs exactly this version from `registry.npmjs.org` into a new project in a temporary folder, with an empty cache. The installed `package.json` must have the version. Each command of the package runs with `--version`. It must succeed, and its output must have the version as a whole word, also after a `v`. Node must be able to import a package without a command, if it has an entry point for Node. The program says what it checked.
+
+If npm does not show the version yet, or that of a dependency on exactly the same version, the program asks again for up to 30 minutes. npm can also hide a version again for a moment. So the program tries each package that fails once more, after all others, and then reports the failure with the output of the client. A command that runs for a minute gets SIGTERM, and SIGKILL 10 seconds later, and counts as failed.
+
+Only the checked package in this version can run install scripts. No setting of the user changes the registry, the cache, the folder or the scripts, and the program needs no login. The temporary folder is gone at the end, also after a failure or a signal. Only SIGKILL leaves it behind.
 
 ## Decisions
 
@@ -389,7 +414,7 @@ Rejected:
 | Status | Accepted |
 | Justifies | [REQ-NPM-LOGIN](#01MAW7TN40T3BVNP2YQX9T1QS0) |
 
-Each call of npm in `dev-npm init`, except `npm view`, names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
+Each call of npm in `dev-npm init`, except `npm view` before the login, names a settings file and a prefix in the temporary folder. So npm reads neither the settings of the user, the machine and the repository, nor a token in them. A token of the repository would outrank the new login, and `npm logout` would revoke it. For the same reason, these calls get no login from the environment. A proxy or a certificate for them has to be in the environment, such as `HTTPS_PROXY`.
 
 Rejected:
 

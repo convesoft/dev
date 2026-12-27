@@ -77,8 +77,8 @@ test "a wrong setting for the packages is an error that names it" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/a")?
         let at = "/repo/dev.toml: extension.npm"
-        for workflow in ["\"release\"", "\".github/workflows/release.yml\"", "\"a\\nb.yml\"", "\"-y.yml\"", "3"] { assert packages_in("workflow = $workflow")?.starts_with("$at.workflow must be the name of a file in .github/workflows") }
-        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "true"] { assert packages_in("environment = $environment")?.starts_with("$at.environment must be the name of an environment") }
+        for workflow in ["\"release\"", "\".github/workflows/release.yml\"", "\"a\\nb.yml\"", "\"-y.yml\"", "\" a.yml\"", "3"] { assert packages_in("workflow = $workflow")?.starts_with("$at.workflow must be the name of a file in .github/workflows") }
+        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "\"release \"", "\"\\u00a0\"", "\"release\\u00a0\"", "\"\\ufeffrelease\"", "true"] { assert packages_in("environment = $environment")?.starts_with("$at.environment must be the name of an environment") }
         for list in ["package = 1", "package = [1]", "package = { name = \"a\" }"] { assert packages_in(list)?.starts_with("$at.package must be a list of tables.") }
         assert packages_in("package = [{}]")?.starts_with("$at.package has an entry without a name.")
         for name in ["\"--yes\"", "\"a b\"", "\"\"", "1"] { assert packages_in("package = [{ name = $name }]")?.starts_with("$at.package.name must be the name of a package") }
@@ -130,5 +130,14 @@ test "a wrong setting for pack is an error that names it" {
             assert package_in("description = $text")?.contains("$at.description must be a text in one line")
         }
         for files in ["1", "\"docs\""] { assert package_in("files = $files")? == "$at.files must be a list of paths." }
+    }
+}
+
+// @mara verifies REQ-NPM-VERIFY
+test "the main packages are known without those of their platforms" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/dev.toml", "format = 1\n[extension.npm]\npackage = [{ name = \"@me/tool\", platforms = [\"linux-x64\"] }, { name = \"plain\" }]")?
+        assert [package.name.clone() for package in settings_of("/repo")?.declared] == ["@me/tool", "plain"]
     }
 }

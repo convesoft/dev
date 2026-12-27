@@ -18,23 +18,34 @@ struct Upload { tarball: Tarball, tag: str, shown: bool, at: u64 }
 /// error, and so is content that cannot be compared.
 // @mara implements REQ-NPM-PUBLISH
 fn is_shown(client: Client, tarball: Tarball) -> bool needs { Machine } fails { Failure, Stopped } {
-    let there = match ask(client, tarball.name, tarball.version, "dist.integrity")? {
-        .NoPackage | .NoVersion => return false,
-        .Value { value: .Str { value: sum } } => sum.trim(),
-        _ => "",
-    }
+    let found = ask(client, tarball.name, tarball.version, "dist.integrity")?
+    if found is .NoPackage | .NoVersion { return false }
+    check_content(tarball, found)?
+    true
+}
+
+/// Refuses what the registry `found` for the version of `tarball` if it has other content.
+// @mara implements REQ-NPM-PUBLISH
+fn check_content(tarball: Tarball, found: Found) fails { Failure } {
+    let there = if found is .Value { value: .Str { value: sum } } { sum.trim() } else { "" }
     if there.is_empty() { fail failure("npm already has ${tarball.name}@${tarball.version}, but shows no checksum to compare.") }
     if there != tarball.integrity { fail failure("npm already has ${tarball.name}@${tarball.version} with other content. Publish the tarballs of that release, or raise the version.") }
-    true
 }
 
 /// What the registry has of the package in `tarball`, before anything is uploaded. A package can lack
 /// every dist-tag that this program sets.
 // @mara implements REQ-NPM-PUBLISH
 fn look(client: Client, tarball: Tarball, channel: str) -> State needs { Machine } fails { Failure, Stopped } {
-    if is_shown(client, tarball)? { return State { found: true, current: .None } }
-    let current: Option<str> = if tags_of(client, tarball.name)? is .Some(tags) { tags.lookup(channel) } else { .None }
-    State { found: false, current }
+    match ask(client, tarball.name, tarball.version, "dist.integrity")? {
+        // One wrong answer must not hide the dist-tags. So a package is new only if the registry says it
+        // twice, and a package that it showed once is not asked for again.
+        .NoPackage => State { found: false, current: if tags_of(client, tarball.name)? is .Some(tags) { tags.lookup(channel) } else { .None } },
+        .NoVersion => State { found: false, current: tags_of_existing(client, tarball.name)?.lookup(channel) },
+        found => {
+            check_content(tarball, found)?
+            State { found: true, current: .None }
+        }
+    }
 }
 
 /// Whether version `one` is lower than version `other`.
