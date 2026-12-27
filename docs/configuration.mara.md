@@ -23,21 +23,24 @@ NX_DAEMON = "false"
 
 [task.test]
 run = "pnpm nx run-many -t test"
-affected = "pnpm nx affected -t test --base={base}"
+
+[task.test.variant.affected]
+run = "pnpm nx affected -t test --base=origin/main"
 
 [task.check]
 run = "pnpm nx run-many -t lint"
-affected = "pnpm nx affected -t lint --base={base}"
+
+[task.check.variant.affected]
+run = "pnpm nx affected -t lint --base=origin/main"
 ```
 
 | Key | Meaning |
 | --- | --- |
 | `run` | One command, or a list that runs in order and stops at the first failure |
-| `args` | Arguments added to `run` and `affected`, mostly for [variants](variants.mara.md) |
+| `args` | Arguments added to `run`, mostly for [variants](variants.mara.md) |
 | `env` | Environment variables, added to those of the top-level `[env]` |
 | `cwd` | Working directory |
 | `needs` | [Tasks that must succeed first](task-order.mara.md) |
-| `affected` | [Command used instead of `run` with `--affected`](projects.mara.md) |
 | `weight` | [How the task shares the machine](queue.mara.md) |
 
 `[extension.NAME]` holds the settings of the [extension](adapters.mara.md) `dev NAME`. `[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md), `[guard]`, which `dev` 0.4.0 and older refuse, in [Machine queue](queue.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).

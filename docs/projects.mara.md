@@ -173,13 +173,13 @@ A `needs` entry can name a task of another project. With `root = true` in place 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-CHANGES |
-| Status | Accepted |
+| Status | Draft |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`--affected` compares the working tree with the base commit. Uncommitted and untracked files count, ignored files do not. A change anywhere in the Git repository counts, also outside the directory of `dev.toml` and in submodules at any depth. An untracked directory that Git cannot read counts as a change.
+`--changed` compares the working tree with the base commit. Uncommitted and untracked files count, ignored files do not. A change anywhere in the Git repository counts, also outside the directory of `dev.toml` and in submodules at any depth. An untracked directory that Git cannot read counts as a change.
 
-The base commit is the merge base of `HEAD` and the default branch of the remote. `--base <revision>` uses that revision instead of the default branch. If branches were merged into each other, there can be several merge bases, and the one that `git merge-base` prints counts. `--base` without `--affected` is an error.
+The base commit is the merge base of `HEAD` and the default branch of the remote. `--base <revision>` uses that revision instead of the default branch. If branches were merged into each other, there can be several merge bases, and the one that `git merge-base` prints counts. `--base` without `--changed` is an error.
 
 ---
 
@@ -190,7 +190,7 @@ The base commit is the merge base of `HEAD` and the default branch of the remote
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-BASE |
-| Status | Accepted |
+| Status | Draft |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -207,7 +207,7 @@ If there is no such branch, no such revision or no merge base, `dev` starts noth
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-COMMAND |
-| Status | Accepted |
+| Status | Retired |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 
@@ -224,7 +224,7 @@ A variant that replaces `run` does not inherit `affected`, because it belongs to
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-REPOSITORY |
-| Status | Accepted |
+| Status | Retired |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -297,6 +297,20 @@ A project can use a single file of another one, also across languages. No packag
 | Justifies | [REQ-PROJECT-NEEDS](#01MAT5N01P327SGZWREQNBWFMH) |
 
 `root = true` cannot clash with the name of a folder, and it reads without a rule. Rejected: `"."`, which means the folder of the file in other keys, and `"/"`, which reads like the root of the disk. Rejected: `workspace`, which means all packages in Cargo and npm.
+
+---
+
+<a id="01MAWM29A8M3C1Y7Z4N6R2P5K9"></a>
+
+### Use a variant instead of an affected command
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-AFFECTED-VARIANT |
+| Status | Accepted |
+| Justifies | [REQ-VARIANT-KEYS](variants.mara.md#01MAT5N01PVDMTS3N080WRT91Y) |
+
+An `affected` key is a second command of a task under a fixed name, which is what a variant already does. Dropping `affected` and `--affected` leaves one mechanism for alternate commands, and frees project selection to use `--changed` without confusion. Tools such as Nx and cargo-affected find their own base commit. Rejected: keeping `affected` and `--affected` beside variants and `--changed`.
 
 ## Risks
 

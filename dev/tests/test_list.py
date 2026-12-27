@@ -33,8 +33,8 @@ needs = ["short", { task = "build", variant = "release" }]
 """
 
 
-def step(run, needs=(), weight="shared", affected=()):
-    return {"run": run, "affected": [list(command) for command in affected], "needs": [{"task": task, "variant": variant} for task, variant in needs], "weight": weight, "env": {}, "cwd": None}
+def step(run, needs=(), weight="shared"):
+    return {"run": run, "needs": [{"task": task, "variant": variant} for task, variant in needs], "weight": weight, "env": {}, "cwd": None}
 
 
 EXPECTED = [
@@ -204,32 +204,6 @@ needs = ["x"]
         self.assertEqual(x["variants"][0]["env"], {"A": "shared", "B": "task", "C": "variant"})
         self.assertEqual(group["env"], {})
         self.assertIn("    env: A=shared\n    env: B=task\n    env: C=variant\n", self.shown("list"))
-
-    # @mara verifies REQ-LIST
-    # @mara verifies REQ-AFFECTED-COMMAND
-    def test_list_shows_the_affected_command(self):
-        pathlib.Path("dev.toml").write_text("""format = 1
-[task.x]
-run = "all"
-affected = ["some --base={base}", "more {args} 'a b'"]
-args = ["1"]
-[task.x.variant.same]
-args = ["2"]
-[task.x.variant.own]
-affected = "own"
-[task.x.variant.other]
-run = "other"
-""")
-        x, = json.loads(self.shown("list", "--json"))["tasks"]
-        self.assertEqual([x["affected"], *(variant["affected"] for variant in x["variants"])], [
-            [["some", "--base={base}"], ["more", "1", "{args}", "a b"]],
-            [["some", "--base={base}"], ["more", "1", "2", "{args}", "a b"]],
-            [["own", "1"]],
-            [],
-        ])
-        text = self.shown("list")
-        self.assertIn("x\n  run: all 1\n  affected: some '--base={base}'\n  affected: more 1 {args} 'a b'\n  weight: shared\n", text)
-        self.assertIn("  --variant other\n    run: other\n    weight: shared\n", text)
 
     # @mara verifies REQ-LIST
     def test_list_refuses_other_words(self):
