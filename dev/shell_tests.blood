@@ -1,0 +1,153 @@
+namespace dev.shell
+
+/// The commands of `line` in `/r`, each as its words, with the directory in front if it is another.
+fn read(line: str) -> str {
+    let shown: Vec<str> = []
+    for found in commands(line, "/r", .Some("/home/me")) {
+        let words = std.text.join(found.words, "_")
+        shown.push(if found.dir == "/r" { words } else { "${found.dir}: $words" })
+    }
+    std.text.join(shown, " | ")
+}
+
+fn reads(cases: [(str, str)]) needs { std.test.Asserts } {
+    for (line, want) in cases { std.test.assert_eq(line, read(line), want) }
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "each command of a list is found" {
+    reads([
+        ("a b", "a_b"),
+        ("a && b || c; d & e | f\ng", "a | b | c | d | e | f | g"),
+        ("a \\\n b # c; d\ne", "a_b | e"),
+        ("(a; b) && { c; }", "a | b | c"),
+        ("if a; then b; else c; fi", "a | b | c"),
+        ("for x in 1 2; do a $$x; done", "for_x_in_1_2 | a_$$x"),
+        ("x=$$(a b) c \"$$(d)\"", "a_b | d | c_$$(d)"),
+        ("a <(b c) d", "b_c | a_<(b c)_d"),
+        ("a < <(b) c", "b | a_c"),
+        ("x=(a $$(b c)) d", "b_c | d"),
+        ("case $$x in a) b;; (c|d) e;; esac; f", "b | e | f"),
+        ("a $$((1 + $$(b)))", "b | a_$$((1 + $$(b)))"),
+        ("[[ -n $$(a) ]] && b", "a | [[ | b"),
+        ("", ""),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "text that is no command is left alone" {
+    reads([
+        ("echo 'a && b' \"c; d\" e\\;f", "echo_a && b_c; d_e;f"),
+        ("cat <<'E' >f\na b\nE\nc", "cat | c"),
+        ("cat <<-E\n\ta\n\tE\nc", "cat | c"),
+        ("git commit -m \"$$(cat <<'E'\nDon't a; b\nE\n)\" && c", "cat | git_commit_-m_$$(cat <<'E'\nDon't a; b\nE\n) | c"),
+        ("a <<<b 2>&1 >c &>d 2>/dev/null e", "a_e"),
+        ("x=(a b) c", "c"),
+        ("[[ $$x =~ ^(a|b)$$ && y > z ]] || c", "[[ | c"),
+        ("if [[ (a) ]]; then c; fi", "[[ | c"),
+        ("f() { a; b | c; }; d", "d"),
+        ("f() (a); d", "d"),
+        ("if a; then f() { b; }; fi; d", "a | d"),
+        ("{ f() { b; }; d; }", "d"),
+        ("case x in\n (a|b) c ;;\n # d)\n e) f ;;\nesac; g", "c | f | g"),
+        ("case x in esac; g", "g"),
+        ("case x\nin a|b) c;; esac", "c"),
+        ("if (( a )); then b; fi", "(( | b"),
+        ("for ((i = 0; i < 3; i++)); do a; done", "for_(( | a"),
+        ("((a); b)", "a | b"),
+        ("command -pv a", ""),
+        ("bash -s -- a", "bash_-s_--_a"),
+        ("bash -n -c 'a'", "bash_-n_-c_a"),
+        ("function f { a; }; d", "d"),
+        ("function f() { if a; then b; fi; }\nd", "d"),
+        ("echo $$((1 << 2)) $${x:-a; b} $$'it\\'s' `a; b`", "echo_$$((1 << 2))_$${x:-a; b}_$$'it\\'s'_`a; b`"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-OPEN
+test "a line that cannot be read has no commands" {
+    for line in ["a 'b", "a \"b", "a $$(b", "a $${b", "a `b", "a $$((1", "a $$'b", "a \"\\", "(a b", "((a) b", "a && (b"] { std.test.assert_eq(line, read(line), "") }
+    let deep = ""
+    for _ in 0..200 { deep.push("$$(") }
+    assert read(deep) == ""
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "assignments and wrappers are seen through" {
+    reads([
+        ("A=1 B= a b", "a_b"),
+        ("A=1", ""),
+        ("env -i -u X A=1 a", "a"),
+        ("env -S 'a b' c", "a_b_c"),
+        ("timeout -k 5 --signal=INT 60 a b", "a_b"),
+        ("/usr/bin/time -v nice -n 5 ionice -c3 nohup a", "a"),
+        ("time ! stdbuf -oL a", "a"),
+        ("setsid -w -- a b", "a_b"),
+        ("command a; command -v b", "a"),
+        ("timeout", ""),
+        ("env -u", ""),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "the text of a shell is read too" {
+    reads([
+        ("bash -lc 'a b && c'", "bash_-lc_a b && c | a_b | c"),
+        ("sh -eu -o pipefail -c \"sh -c 'a'\"", "sh_-eu_-o_pipefail_-c_sh -c 'a' | sh_-c_a | a"),
+        ("bash -x run.sh a", "bash_-x_run.sh_a | ./run.sh_a"),
+        ("bash", "bash"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "cd names the directory of the next commands" {
+    reads([
+        ("cd x && a; cd ../y; b", "cd_x | /r/x: a | /r/x: cd_../y | /r/y: b"),
+        ("cd ~/x && a", "cd_~/x | /home/me/x: a"),
+        ("cd && a", "cd | /home/me: a"),
+        ("(cd x; a); b", "cd_x | /r/x: a | b"),
+        ("cd /x && bash -c 'cd y; a'", "cd_/x | /x: bash_-c_cd y; a | /x: cd_y | /x/y: a"),
+        ("env -C x a", "/r/x: a"),
+        ("cd \"$$X\" && a; cd /b && c", "cd_$$X | /b: c"),
+        ("cd - && a", "cd_-"),
+        ("command cd x && a", "cd_x | /r/x: a"),
+        ("A=1 cd x; a", "cd_x | /r/x: a"),
+        ("cd x && a | b; c", "cd_x | /r/x: a | /r/x: b | /r/x: c"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "cd in a pipeline or in the background ends with it" {
+    reads([
+        ("cd x | a; b", "cd_x | a | b"),
+        ("a | cd x; b", "a | cd_x | b"),
+        ("a |\n cd x\nb", "a | cd_x | b"),
+        ("a |& cd x; b", "a | cd_x | b"),
+        ("cd x & a", "cd_x | a"),
+        ("cd x && a & b", "cd_x | /r/x: a | b"),
+        ("cd x && (a) & b", "cd_x | /r/x: a | b"),
+        ("a | while b; do cd x; done; c", "a | b | cd_x | c"),
+        ("while a; do cd x; done | b; c", "a | cd_x | b | c"),
+        ("{ cd x; a; } & b", "cd_x | /r/x: a | b"),
+        ("if a; then cd x; b; else c; fi; d; cd /y; e", "a | cd_x | /r/x: b | c | /y: e"),
+        ("for a in b; do (cd x; c); done; d", "for_a_in_b | cd_x | /r/x: c | d"),
+        ("case a in b) cd x;; c) d;; esac", "cd_x | d"),
+        ("if a; then cd x; else b \"$$(c)\"; fi", "a | cd_x | c | b_$$(c)"),
+        ("cd -P x/.. && a", "cd_-P_x/.."),
+        ("env -C x/.. a", ""),
+        ("sudo a", "sudo_a"),
+        ("a $$((b); cd x; c)", "b | cd_x | /r/x: c | a_$$((b); cd x; c)"),
+        ("a && cd x && b; c", "a | cd_x | /r/x: b"),
+        ("a || cd x && b", "a | cd_x"),
+        ("cd x && a || b; c", "cd_x | /r/x: a | /r/x: c"),
+        ("if cd .. && a; then b; else c; fi; d", "cd_.. | /: a | /: b"),
+        ("if a; then cd x; else b | c; fi", "a | cd_x | b | c"),
+        ("a && { cd x; b; }; c", "a | cd_x | /r/x: b"),
+        ("command -v cd x; a", "a"),
+        ("env -Cx a", "/r/x: a"),
+        ("command -- cd x && a", "cd_x | /r/x: a"),
+        ("$$(case a in a) cd x;; esac) b", "cd_x | $$(case a in a) cd x;; esac)_b"),
+        ("(cd x; a) | b; c", "cd_x | /r/x: a | b | c"),
+        ("cd x || a; b", "cd_x | /r/x: b"),
+    ])
+}

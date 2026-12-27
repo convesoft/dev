@@ -1,0 +1,237 @@
+/// The hook that agents call before each shell command. It refuses what `[guard]` lists.
+namespace dev.hook
+
+/// No agent sends more than this for one call.
+const LIMIT: u64 = 16_777_216
+
+/// A reason names at most this many calls.
+const CALLS: u64 = 5
+
+@derive(Copy)
+enum Agent { Claude, Codex, Antigravity }
+
+/// A shell command that an agent wants to run in `dir`.
+struct Event { line: str, dir: str }
+
+@derive(std.Json)
+struct Denial { hookEventName: str, permissionDecision: str, permissionDecisionReason: str }
+
+/// The answer for Claude Code and Codex.
+@derive(std.Json)
+struct Answer { hookSpecificOutput: Denial }
+
+/// The answer for Antigravity.
+@derive(std.Json)
+struct Decision { decision: str, reason: str }
+
+// @mara implements REQ-HELP
+pub fn help() -> str {
+    """
+    Tell agents which call of dev to use instead of a direct command.
+
+    Before each shell command, Claude Code, Codex and Antigravity ask the hook. It refuses a command
+    that starts with an entry of refuse in dev.toml, and names the task to call, or dev exec:
+
+      [guard]
+      refuse = ["cargo build", "cargo test"]
+
+    Everything else runs unchanged, also if the hook fails. Without install, or without [guard] in
+    dev.toml, nothing changes. dev 0.4.0 and older refuse a dev.toml with [guard].
+
+      install    Add the hook to the user settings of each of these agents on this machine. If a
+                 later version of dev has another path, run it again
+      uninstall  Remove it
+
+    Usage:
+      dev hook install [--dry-run]
+      dev hook uninstall [--dry-run]
+
+      --dry-run  Only say what would change
+
+    The agents call dev hook claude, dev hook codex and dev hook antigravity, with the event on
+    standard input.
+
+    Example: dev hook install --dry-run
+    """
+}
+
+fn agent_of(name: str) -> Option<Agent> {
+    match name {
+        "claude" => .Some(.Claude),
+        "codex" => .Some(.Codex),
+        "antigravity" => .Some(.Antigravity),
+        _ => .None,
+    }
+}
+
+/// The text of `key` in `node`, unless it is empty.
+fn text_at(node: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = node.get(key) else { return .None }
+    let .Some(text) = value.as_str() else { return .None }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// The shell command in `event`. `None` if it is about something else.
+fn read(agent: Agent, event: std.json.DocNode) -> Option<Event> needs { std.sys.FsSys } {
+    if agent is .Antigravity {
+        if !(text_at(event, "hookEventName") is .Some("PreToolUse")) { return .None }
+        let .Some(call) = event.get("toolCall") else { return .None }
+        if !(text_at(call, "name") is .Some("run_command")) { return .None }
+        let .Some(args) = call.get("args") else { return .None }
+        let .Some(line) = text_at(args, "CommandLine") else { return .None }
+        // The hook itself starts in the directory of its settings, which says nothing about the command.
+        let base = text_at(event, "cwd")
+        if base.is_none() && event.get("workspacePaths") is .Some(paths) && paths.at(0) is .Some(first) { base = first.as_str() }
+        let dir = std.path.join(base ?? "", text_at(args, "Cwd") ?? "")
+        return if dir.starts_with("/") { .Some(Event { line, dir }) } else { .None }
+    }
+    if !(text_at(event, "tool_name") is .Some("Bash")) { return .None }
+    let .Some(input) = event.get("tool_input") else { return .None }
+    let .Some(line) = text_at(input, "command") else { return .None }
+    let dir = text_at(event, "cwd") ?? (std.sys.cwd() catch { std.sys.IoError { .. } => return .None })
+    .Some(Event { line, dir })
+}
+
+/// Whether `word` starts the program that an entry of `refuse` names, by its name or the end of its path.
+fn is_program(word: str, name: str) -> bool {
+    if !name.contains("/") { return dev.shell.file_name(word) == name }
+    let path = if name.starts_with("./") { name[2..name.len()].clone() } else { name.clone() }
+    word == path || word.ends_with("/$path")
+}
+
+/// Whether `words` start with the words of `entry`.
+fn is_listed(words: Vec<str>, entry: Vec<str>) -> bool {
+    words.len() >= entry.len() && is_program(words[0], entry[0]) && words.slice(1, entry.len()) == entry.slice(1, entry.len())
+}
+
+/// The place that the arguments of a call get in a command.
+const ARGS: str = "{args}"
+
+/// Whether `a` and `b` surely start the same program in `dir`. A bare name can be any file on `PATH`,
+/// and `..` can leave the target of a symbolic link.
+fn same_program(a: str, b: str, dir: str) -> bool {
+    if !a.contains("/") || !b.contains("/") || a.split("/").contains("..") || b.split("/").contains("..") { return a == b }
+    std.path.normalize(std.path.join(dir, a)) == std.path.normalize(std.path.join(dir, b))
+}
+
+/// The only command that `line` starts in `dir`. `None` if there are more.
+fn only_command(line: str, dir: str) -> Option<dev.shell.Direct> {
+    let found = dev.shell.commands(line, dir, .None)
+    if found.len() == 1 { return .Some(found[0].clone()) }
+    // `bash FILE` counts as `FILE` too.
+    if found.len() == 2 && found[0].words.len() == found[1].words.len() + 1 && !found[0].words[1].starts_with("-") { return .Some(found[1].clone()) }
+    .None
+}
+
+/// Whether a shell can make something else of `word`, which `dev` passes on as it is.
+fn is_expanded(word: str) -> bool {
+    for c in word.chars() { if c == '*' || c == '?' || c == '[' || c == '{' || c == '~' || c == '$' || c == '`' { return true } }
+    false
+}
+
+/// How many of the words of `direct` a call that runs `commands` in `dir` has itself. The others are
+/// arguments of the call, if it `accepts` any. `None` unless the call surely runs the same command and
+/// no other: a wrong name is worse than none, because the agent follows it.
+fn fit(commands: Vec<dev.config.Command>, dir: str, accepts: bool, direct: dev.shell.Direct) -> Option<u64> {
+    if commands.len() != 1 { return .None }
+    let given = commands[0].words
+    let own: Vec<str> = []
+    for word in given {
+        if word == ARGS { continue }
+        if is_expanded(word) { return .None }
+        own.push(word.clone())
+    }
+    let .Some(command) = only_command(dev.call.to_shell(own), dir) else { return .None }
+    let count = command.words.len()
+    if command.dir != direct.dir || count > direct.words.len() { return .None }
+    if !same_program(command.words[0], direct.words[0], direct.dir) || command.words.slice(1, count) != direct.words.slice(1, count) { return .None }
+    // Without a place, the arguments of a call follow the command.
+    let at_end = own.len() == given.len() || (own.len() + 1 == given.len() && given[given.len() - 1] == ARGS)
+    if count < direct.words.len() && !(accepts && at_end) { return .None }
+    .Some(count)
+}
+
+/// The calls that have most words of a command themselves.
+struct Best { score: u64 = 0, calls: Vec<str> = [] }
+
+fn Best.offer(mut b: Best, score: Option<u64>, call: str) {
+    let .Some(new) = score else { return }
+    if new < b.score { return }
+    if new > b.score { b.calls.clear() }
+    b.score = new
+    b.calls.push(call.clone())
+}
+
+/// `dir` without symbolic links, as the root of a repository is written.
+fn resolved(dir: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
+}
+
+/// The calls of `dev` that run `direct`.
+fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
+    let best = Best {}
+    for task in config.tasks {
+        let choices: Vec<Option<str>> = [.None]
+        for variant in task.variants { choices.push(.Some(variant.name.clone())) }
+        for choice in choices {
+            let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
+            let named: Vec<str> = if choice is .Some(name) { [name.clone()] } else { [] }
+            let accepts = dev.help.refusal(config, task.name, named, ["ARGUMENT"]).is_none()
+            let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
+            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
+        }
+    }
+    if config.setup is .Some(setup) { best.offer(fit(setup.run, config.root, false, direct), "dev setup") }
+    best
+}
+
+/// What the agent reads instead of the output of its command.
+fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str needs { std.sys.Fs } {
+    let best = calls_for(config, direct)
+    let calls = best.calls
+    let listed = dev.call.to_shell(entry)
+    let start = "This repository runs `$listed` through dev."
+    // Without a task, the command itself still belongs in the queue of the machine.
+    let queued = "put `dev exec` in front of the command: `dev exec $listed ...`."
+    if calls.is_empty() { return "$start Look in `dev list` for a task that does the same. If there is none, $queued" }
+    if calls.len() > CALLS { return "$start Run `dev list` and call the task that fits: `dev TASK -- ARGUMENT...`. If none fits, $queued" }
+    let shown = std.text.join(["`${call}`" for call in calls], " or ")
+    let pass = if best.score < direct.words.len() { " Put the arguments that it does not have itself after `--`." } else { "" }
+    "$start Run $shown instead.$pass If no task fits (see `dev list`), $queued"
+}
+
+/// Why `event` is refused. `None` lets it run.
+// @mara implements REQ-GUARD-REFUSE
+fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    // Most lines stay in one directory.
+    let known: Map<str, Option<dev.config.Config>> = Map.new()
+    for found in dev.shell.commands(event.line, event.dir, std.sys.Env.var("HOME")) {
+        if !known.contains(found.dir) {
+            let result = try dev.config.load(found.dir)
+            known.insert(found.dir.clone(), result.ok())
+        }
+        let .Some(.Some(config)) = known.lookup(found.dir) else { continue }
+        for entry in config.refused {
+            if !is_listed(found.words, entry.words) { continue }
+            return .Some(reason(config, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }))
+        }
+    }
+    .None
+}
+
+/// The refusal of the event on standard input, as the agent reads it. `None` lets the command run.
+fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes(std.sys.Stdio.read_all_bytes(LIMIT)?)?
+    let .Some(event) = read(agent, doc.root()) else { return .None }
+    let .Some(why) = refusal(event) else { return .None }
+    if agent is .Antigravity { return .Some(std.json.encode(Decision { decision: "deny", reason: why })) }
+    .Some(std.json.encode(Answer { hookSpecificOutput: Denial { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } }))
+}
+
+/// Answers the agent `name`. Whatever fails, it prints nothing, and then the command runs.
+// @mara implements REQ-GUARD-OPEN
+pub fn answer(name: str) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+    let .Some(agent) = agent_of(name) else { return }
+    let result: Option<Option<str>> = try respond(agent)
+    if result is .Some(.Some(text)) { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return } }
+}
