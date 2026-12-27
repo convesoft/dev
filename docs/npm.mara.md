@@ -34,9 +34,11 @@ npm 10, 11 and 12 answer from their cache, with success, if the registry cannot 
 
 The dist-tags come from `npm dist-tag ls` or `pnpm dist-tag ls`, which works without a login. It shows a dist-tag also while the list of versions lacks its version, and `view NAME@latest` can then look like a missing dist-tag. It has the same answer for a missing package and a failed request, so the answer of `view` tells whether the package exists. Before an upload, a package counts as new only if the registry says twice that it lacks it. So one wrong answer cannot hide the dist-tags. If the registry answers with success and an error in the place of the dist-tags, both clients print `error: Service unavailable` with status 0, so every line has to name a version.
 
+pnpm since 12.12.1 uses Trusted Publishing for `dist-tag ls` too, and writes lines about it between the dist-tags, such as `GET https://... 200 1ms`. Up to 12.26, it writes one in each job of GitHub, also without `id-token: write`. So no call whose output the program reads gets `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` or `NPM_ID_TOKEN`. Neither do the commands that `verify` runs. Only a call whose output the user sees gets them, such as the upload.
+
 pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 12.1 or later. Before 12.11, pnpm also ignores `fetch-retries=0` and repeats a failed request twice, which takes 70 seconds. With such a pnpm, it takes about five minutes until the program gives up on a registry that is down.
 
-Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
+Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. With a token service on the machine too, pnpm 12.31 publishes with its token. `pnpm publish` with Trusted Publishing on npm itself is untried.
 
 `dev-npm verify` installs a published version and tries it. The job `verify` of `release.yml` runs it for both processors after publishing, with the programs that `.github/tools` pins. The tag and the GitHub release exist by then and stay, also if it fails.
 
@@ -142,7 +144,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-npm` asks `registry.npmjs.org` through the `view` and `dist-tag ls` of npm or pnpm. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A dist-tag counts also while the registry does not show its version. A package that was unpublished, a refusal, an answer that is not readable, an error that the registry sends with success, and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
+`dev-npm` asks `registry.npmjs.org` through the `view` and `dist-tag ls` of npm or pnpm. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. No question logs in as the workflow that runs the program. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A dist-tag counts also while the registry does not show its version. A package that was unpublished, a refusal, an answer that is not readable, an error that the registry sends with success, and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
 
 `dev-npm check [NAME...]` fails if the registry lacks one of the named packages, and names those that it lacks. Without a name, it checks every package that `dev.toml` declares, also those for each platform. It is an error if there is none.
 
