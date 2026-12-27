@@ -10,7 +10,7 @@ created_at: 2026-12-26T21:57:15Z
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
 
-Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
+Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
 
 Split this issue when the operator starts the version.
 
@@ -27,6 +27,12 @@ Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settin
 Not planned: reading the code to find dependencies, storing the output of builds, and installing tools such as Node or Python. These are what makes Nx complicated. Cargo, Go and Turbo have caches for builds.
 
 A `dev.toml` that is in a folder today becomes a project without a transition. The operator decided this on 2026-12-27, because only their own repositories use `dev` so far.
+
+The option for affected projects is `--changed`, so that nobody mixes it up with a variant called `affected`, which a tool of the project handles.
+
+Where a project lacks the variant that the call names, its task runs without it. Nx does the same with a configuration, by `resolveConfiguration` in its source on 2026-12-27, but it says nothing if no project has it. `dev` stops then.
+
+Considered and dropped: running the full task in place of the variant if the change is outside the folder. The operator decided that the settings of the tool must name such files. Vitest has `forceRerunTriggers`, Turbo has `globalDependencies` and `$TURBO_ROOT$` in `inputs`. For the filter of pnpm by changes, its documentation shows no such setting.
 
 Considered and dropped: a list of the projects at the root. The `dev.toml` in the folder says the same.
 
@@ -55,7 +61,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 - Which monorepo is the first? mara needs no projects (dev-5e2vdh), and ADR-BUILD-ON-DEMAND requires a named repository.
 - When does the repository's own task run if only affected projects run?
-- What is the option for affected projects called? `--affected` leaves `dev` before 1.0 (dev-yw30x7).
 - Do `[env]`, `[setup]` and `[doctor]` of the root count for the projects too?
 
 Steps side by side moved to dev-az0j4k. Versions for each package are in dev-ttdw0d and need no projects.
