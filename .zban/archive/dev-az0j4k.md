@@ -1,0 +1,56 @@
+---
+title: Run the members of a group side by side
+status: done
+type: feature
+parent: dev-bx7y99
+discovered_from: dev-922h16
+created_at: 2026-12-27T17:04:09Z
+closed_at: 2026-12-27T20:23:35Z
+---
+
+Goal: a group such as `checks` takes about as long as its slowest member, not the sum of all.
+
+Items: REQ-PARALLEL-STEPS, ADR-PARALLEL-SLOTS. The operator put it back into 0.5 on 2026-12-27 as the first part, because the projects of a monorepo run by the same rules (dev-bx7y99). It needs no projects itself, and mara needs it before it can leave Nx, which is the named repository that ADR-BUILD-ON-DEMAND asks for. Today mara runs `dev checks` as one Nx run, so that its checks run together and take one slot.
+
+- [x] Members of a group run side by side where `needs` and `weight` allow it
+- [x] The output of each member stays readable, and the memory limit of the machine holds for all of them together
+- [x] A signal reaches all of them, and a failed member stops no other, as REQ-GROUP-FAILURE says
+- [x] The JSON and the plan say the same with one or several at a time
+
+This starts and signals processes, so it gets `thermo-nuclear-review`.
+
+## Rules
+
+The operator agreed to them on 2026-12-27. REQ-PARALLEL-STEPS has them, and ADR-PARALLEL-SLOTS says why.
+
+For mara this means that its checks take a slot each, or none if they are `light`, when they leave the one Nx run (dev-5e2vdh).
+
+The operator gave the word to start on 2026-12-27. On the same day they decided that `shared` steps run one after another on a machine without a settings file, such as a CI runner.
+
+## Summary of Changes
+
+`dev` runs each step of a call that has several in a copy of itself, so slots, scopes, signals and cleanup work as for a single step. The first process decides what starts and holds no slot. A printer for each step moves its output from a pipe to a file without a name and prints the block. New files: `dev/parallel.blood`, `dev/output.blood` and `dev/tests/test_parallel.py`.
+
+Settled here, and written into the items:
+
+- Without a valid settings file, and inside the slot of a call above, `shared` steps run one after another. The operator decided the first part.
+- The input of the steps is empty. A `long_running` step runs last and alone, with the terminal, because nobody could see a server otherwise.
+- The wait limit of a step does not count while another step of the same call runs in the queue. Otherwise a long step would push the next one out of its turn, or let an `exclusive` one give up.
+- If `dev` cannot keep or print all output, the step fails.
+
+CI needs no change and no setting of its own. A workflow can write `slots` into the settings file. Not done, because the queue is off without that file: turning it off for `CI=true`.
+
+Proof: `dev checks` with the new program, all passed, with 386 program tests. The new tests passed 6 times in a row, 16 at once. The static program is tested by CI, because the machine used here has no musl.
+
+Measured on 2026-12-27, alone on the machine, 3 runs each:
+
+| Group | Before | After |
+| --- | --- | --- |
+| `dev checks` here | 26.3 to 26.6 s | 26.2 to 26.3 s |
+| Three `light` steps of 2 s (1 run) | 6.0 s | 2.0 s |
+
+This repository gains nothing worth naming: `test` takes 26.4 s of it, and the two other checks 0.2 s together.
+
+Ruled out: one process for all steps, because it cannot tell which step an orphan belongs to. A file as the output of a step, because `echo x >/dev/stderr` would empty it.
+
+Items: REQ-PARALLEL-STEPS, ADR-PARALLEL-SLOTS, ADR-STEP-PROCESS, REQ-STREAMS, REQ-SIGNALS, REQ-QUEUE-FAILURE, REQ-VARIANT-SELECT, ADR-CALLER-GROUP.
