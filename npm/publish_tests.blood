@@ -4,7 +4,7 @@ namespace npm
 struct Package { name: str, version: str, integrity: str, tag: str, hidden: u64 }
 
 /// The registry behind the fake client, and what the program did.
-struct World { packages: Vec<Package>, hidden: u64, broken: str, failures: u64, is_confused: bool, is_forgetful: bool, pauses: Vec<u64>, uploads: Vec<str> }
+struct World { packages: Vec<Package>, hidden: u64, broken: str, failures: u64, is_confused: bool, forgotten: str, pauses: Vec<u64>, uploads: Vec<str> }
 
 /// What a test can see and change.
 service Registry {
@@ -15,8 +15,8 @@ service Registry {
     fn break_for(name: str, times: u64);
     /// From now on, the registry answers with success and an error in the place of the content.
     fn confuse();
-    /// From now on, a question for a dist-tag is told that there is no package.
-    fn forget();
+    /// From now on, a question for a dist-tag is told that there is no package, or else one for a version.
+    fn forget(is_tag: bool);
     fn pauses() -> Vec<u64>;
     fn uploads() -> Vec<str>;
 }
@@ -42,7 +42,7 @@ fn view(mut world: World, spec: str, field: str) -> Answer {
     let wanted = spec[at + 1..spec.len()].clone()
     // npm finds no versions in an answer that is only an error.
     if world.is_confused { return if wanted == "latest" { said("") } else { error_of("E404", "No match found for version $wanted") } }
-    if world.is_forgetful && wanted == "latest" { return error_of("E404", "Not Found") }
+    if world.forgotten == wanted && world.uploads.is_empty() { return error_of("E404", "Not Found") }
     let is_known = false
     for i in 0..world.packages.len() {
         let package = world.packages[i].clone()
@@ -78,7 +78,7 @@ fn upload_in(mut world: World, words: Vec<str>, tarball: Tarball) {
 
 /// A machine whose clock moves only in a pause. Its registry answers only without a cache.
 layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestControl } {
-    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World { packages: [], hidden: 0, broken: "", failures: 0, is_confused: false, is_forgetful: false, pauses: [], uploads: [] })
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World { packages: [], hidden: 0, broken: "", failures: 0, is_confused: false, forgotten: "", pauses: [], uploads: [] })
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { tar_says(words) }
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } {
         std.sync.Shared.with_mutex(state) { (mut world: World) -> Answer => if words[1] == "dist-tag" { tags(world, words[3]) } else { view(mut world, words[2], words[3]) } }
@@ -104,7 +104,7 @@ layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestCont
             world.failures = times
         }
     }
-    fn forget() { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.is_forgetful = true } }
+    fn forget(is_tag: bool) { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.forgotten = if is_tag { "latest" } else { "1.2.3" } } }
     fn confuse() { std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.is_confused = true } }
     fn pauses() -> Vec<u64> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<u64> => world.pauses.clone() } }
     fn uploads() -> Vec<str> { std.sync.Shared.with_mutex(state) { (mut world: World) -> Vec<str> => world.uploads.clone() } }
@@ -220,13 +220,15 @@ test "a dist-tag on a version that npm does not show yet stays there" {
 }
 
 // @mara verifies REQ-NPM-PUBLISH
-test "a package that the registry hides after the first question keeps its dist-tag" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
-        write_set()?
-        Registry.put("part", "2.0.0", "sha512-old", "latest")
-        Registry.forget()
-        assert outcome() == "done"
-        assert Registry.uploads() == ["part as old", "main as latest"]
+test "a package that the registry hides once keeps its dist-tag" {
+    for is_tag in [true, false] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Machine.Fake } {
+            write_set()?
+            Registry.put("part", "2.0.0", "sha512-old", "latest")
+            Registry.forget(is_tag)
+            assert outcome() == "done"
+            assert Registry.uploads() == ["part as old", "main as latest"]
+        }
     }
 }
 
