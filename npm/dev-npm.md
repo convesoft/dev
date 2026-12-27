@@ -1,12 +1,13 @@
 # dev-npm
 
-Sets up npm packages with one command, and publishes finished npm tarballs in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
+Sets up npm packages with one command, publishes finished npm tarballs in the order of their dependencies, and checks what npm hands out afterwards. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
 npx --yes @convesoft/dev-npm@VERSION init                              # creates the packages and names their publisher
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm --dry-run  # shows what it would publish
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
 npx --yes @convesoft/dev-npm@VERSION check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
+npx --yes @convesoft/dev-npm@VERSION verify 1.2.3 @me/tool             # installs it from npm and starts it
 ```
 
 Replace `VERSION` with a fixed version, because the program runs where the right to publish is.
@@ -49,13 +50,24 @@ Then run `dev npm init`, or `dev npm init --dry-run` to only see the plan. It cr
 - The login is only for this run and ends with it. It does not touch your `.npmrc` and does not read it either. Behind a proxy, set `HTTPS_PROXY`.
 - A platform is `os-cpu` or `os-cpu-libc`, with `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl` for Linux.
 
-## Publish with pnpm
+## Check a published version
 
-For `publish` and `check`, npm asks the registry and uploads by default. To let pnpm do both, say so in the `dev.toml` of the repository:
+`dev npm verify 1.2.3` installs each package in `dev.toml` from npm into a new, empty folder, and fails if one does not work. With names after the version, it checks those and needs no `dev.toml`.
+
+- It starts each command of the package with `--version`. The command must succeed within a minute, and its output must have the version. Node imports a package without a command, if it has an entry point.
+- npm can take a while to show a new version. `verify` waits up to 30 minutes for it.
+- It needs no login, and your `.npmrc` does not change the result. Behind a proxy, set `HTTPS_PROXY`.
+- Only the package itself can run install scripts, not those that it depends on.
+
+In a workflow, run it in a job after the one that publishes. That job needs no right to publish, and can run on each kind of machine that you support.
+
+## Use pnpm
+
+By default, `publish`, `check` and `verify` use npm. To use pnpm, say so in the `dev.toml` of the repository:
 
 ```toml
 [extension.npm]
 client = "pnpm"
 ```
 
-This needs pnpm 12.1 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.
+This needs pnpm 12.1 or later. Only `verify` needs Node then, for a package without a command. Nobody has tried Trusted Publishing with it here yet.

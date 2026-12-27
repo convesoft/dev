@@ -88,6 +88,7 @@ layer Machine.Fake: Machine, Registry needs { std.sys.Fs, std.sys.Clock.TestCont
         std.sync.Shared.with_mutex(state) { (mut world: World) -> () => upload_in(mut world, words, tarball) }
         0
     }
+    fn ask_in(_folder: str, _words: Vec<str>, _more: Vec<str>, _limit: Option<u64>) -> Option<Answer> fails { Failure, Stopped } { .None }
     fn pause(ns: u64) fails { Stopped } {
         std.sys.Clock.Test.advance(std.time.Duration { ns: ns.to_i64() })
         std.sync.Shared.with_mutex(state) { (mut world: World) -> () => world.pauses.push(ns / SECOND) }
@@ -115,6 +116,7 @@ layer Machine.Tar: Machine needs { std.sys.Fs } {
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { tar_says(words) }
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } { tar_says(words) }
     fn show(_words: Vec<str>) -> u8 fails { Failure, Stopped } { 1 }
+    fn ask_in(_folder: str, _words: Vec<str>, _more: Vec<str>, _limit: Option<u64>) -> Option<Answer> fails { Failure, Stopped } { .None }
     fn pause(_ns: u64) fails { Stopped } {}
     fn has_terminal() -> bool { false }
     fn read_line() -> str { "" }

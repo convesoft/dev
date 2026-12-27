@@ -35,6 +35,10 @@ pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 
 
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
+`dev-npm verify` installs a published version and tries it. The job `verify` of `release.yml` runs it for both processors after publishing, with the program of the same release. The tag and the GitHub release exist by then and stay, also if it fails.
+
+npm 10 and 11 run every install script. So `verify` installs with `--ignore-scripts`, and `npm rebuild NAME@VERSION` then runs those of the checked package. npm 12 also needs the package in `allowScripts` of `package.json`. pnpm takes the same from `allowBuilds`, and refuses a version of the last day without `minimumReleaseAge: 0`. A pnpm that does not know `PNPM_CONFIG_HOME`, such as 12.1, can still send a login that `pnpm login` saved.
+
 npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
@@ -206,6 +210,27 @@ After a stop at any point, the same command continues with what is left. At the 
 The login of `dev-npm init` belongs to this one run. npm keeps it in a temporary folder that only the user can open. No login in a file or variable of the user is used for it, changed or revoked. Only the questions which packages exist are asked like those of `dev-npm check`, with the usual settings of npm. At the end, also after a failure or a signal, npm revokes the login and the program removes the folder. If npm cannot revoke it, the program says where to do it. Only SIGKILL leaves the folder behind.
 
 Every question for a password, a code or a passkey comes from npm itself, on the terminal of the user. The program never asks for one, and prints none.
+
+---
+
+<a id="01MAW96ATCHXS5K1N9JYCP9Q60"></a>
+
+### Check what npm hands out
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-VERIFY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev-npm verify VERSION [NAME...]` checks the named packages, or else the main packages that `dev.toml` declares. It succeeds only if all of them work. After a failure it checks the others too, and names each that failed.
+
+For each package, it installs exactly this version from `registry.npmjs.org` into a new project in a temporary folder, with an empty cache. The installed `package.json` must have the version. Each command of the package runs with `--version`. It must succeed, and its output must have the version as a whole word, also after a `v`. Node must be able to import a package without a command, if it has an entry point for Node. The program says what it checked.
+
+If npm does not show the version yet, or that of a dependency on exactly the same version, the program asks again for up to 30 minutes. npm can also hide a version again for a moment. So the program tries each package that fails once more, after all others, and then reports the failure with the output of the client. A command that runs for a minute gets SIGTERM, and SIGKILL 10 seconds later, and counts as failed.
+
+Only the checked package in this version can run install scripts. No setting of the user changes the registry, the cache, the folder or the scripts, and the program needs no login. The temporary folder is gone at the end, also after a failure or a signal. Only SIGKILL leaves it behind.
 
 ## Decisions
 

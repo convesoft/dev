@@ -76,8 +76,9 @@ pub struct Start { pub argv: Vec<str>, pub env: Vec<std.bytes.Bytes>, pub path: 
 pub struct Signals { priv stops: u64, priv before: std.sys.SigSet }
 
 @derive(Copy)
-/// How a command ended, and the last signal that `dev` got while it ran.
-pub struct Outcome { pub exit: std.sys.Exit, pub stopped_by: Option<i32> }
+/// How a command ended, and the last signal that `dev` got while it ran. It `is_late` if it reached the
+/// limit of `run`.
+pub struct Outcome { pub exit: std.sys.Exit, pub stopped_by: Option<i32>, pub is_late: bool }
 
 @derive(Copy)
 /// `/proc` cannot be read, so `dev` could not find what a command leaves running.
@@ -191,7 +192,7 @@ pub fn pause(signals: Signals, ns: u64) -> Option<i32> needs { Libc } {
 pub fn sleep(ns: u64) needs { Libc } { let _ = next_signal(0, ns) }
 
 /// How `dev` ends if `signal` arrives while no command runs: as if it had ended one.
-pub fn stopped_early(signal: i32) -> Outcome { Outcome { exit: .Signal { number: signal.to_u8() }, stopped_by: .Some(signal) } }
+pub fn stopped_early(signal: i32) -> Outcome { Outcome { exit: .Signal { number: signal.to_u8() }, stopped_by: .Some(signal), is_late: false } }
 
 @derive(Copy)
 struct Proc { pid: i32, parent: i32, group: i32, terminal: bool, started: i64, dead: bool, suspended: bool }
@@ -637,11 +638,12 @@ fn begin(signals: Signals, command: Start, scope: Option<dev.scope.Scope>, mut t
 /// Signals to `dev` go on to the command. After one, `run` returns only when no descendant is left
 /// in the process group. With `stops_rest`, this holds without a signal too. Otherwise background
 /// processes of the command keep running. With `scope`, the command runs there if systemd allows it.
+/// After `limit` nanoseconds, the command and what it started get SIGTERM, as if `dev` had got it.
 // @mara implements REQ-STREAMS
 // @mara implements REQ-SIGNALS
 // @mara implements REQ-STOP-GROUP
 // @mara implements REQ-LONG-RUNNING
-pub fn run(signals: Signals, command: Start, stops_rest: bool, scope: Option<dev.scope.Scope>, mut told: dev.scope.Told) -> Outcome needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, Libc } fails { CannotStart } {
+pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64>, scope: Option<dev.scope.Scope>, mut told: dev.scope.Told) -> Outcome needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, Libc } fails { CannotStart } {
     // A daemon of an earlier command does not belong to this one.
     let earlier = if has_children() { descendants([]) } else { [] }
     let begun = begin(signals, command, scope, mut told) catch {
@@ -658,18 +660,33 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, scope: Option<dev
         early = .Some(got.signal)
         deadline = grace(deadline, got.signal)
     }
+    let end: Option<u64> = if limit is .Some(ns) { .Some(std.perf.now_ns() + ns) } else { .None }
+    let is_late = false
     loop (stopped_by: Option<i32> = early, deadline: Option<u64> = deadline) {
         if collect(leader) is .Some(exit) {
             // Ctrl-C can end the command before `dev` reads its own signal.
             let late = pending(signals.stops)
             let last = if late.is_some() { late } else { stopped_by }
             reap(leader)
-            if last.is_some() || stops_rest { stop_rest(earlier) }
-            break Outcome { exit, stopped_by: last }
+            if last.is_some() || stops_rest || is_late { stop_rest(earlier) }
+            // This can take a while, and a signal during it counts too.
+            if last.is_none() { last = pending(signals.stops) }
+            break Outcome { exit, stopped_by: last, is_late }
         }
         // While the 10 seconds run, `dev` must stay awake to end them.
         if deadline.is_none() { follow_suspension(leader) }
         let wait: u64 = IDLE_NS
+        if deadline.is_none() && end is .Some(at) {
+            let now = std.perf.now_ns()
+            if now >= at {
+                is_late = true
+                send(leader, TERM)
+                // A suspended command gets SIGTERM only when it continues.
+                send(leader, CONT)
+                continue(stopped_by, grace(.None, TERM))
+            }
+            wait = at - now
+        }
         if deadline is .Some(at) {
             let now = std.perf.now_ns()
             if now >= at && now < at + NESTED_NS && is_dev(leader) {

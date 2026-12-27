@@ -88,3 +88,12 @@ test "a wrong setting for the packages is an error that names it" {
         for twice in ["{ name = \"a\", platforms = [\"linux-x64\"] }, { name = \"a-linux-x64\" }", "{ name = \"a-linux-x64\", platforms = [\"linux-x64\", \"linux-x64\"] }, { name = \"b\" }"] { assert packages_in("package = [$twice]")?.ends_with("twice.") }
     }
 }
+
+// @mara verifies REQ-NPM-VERIFY
+test "the main packages are known without those of their platforms" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/dev.toml", "format = 1\n[extension.npm]\npackage = [{ name = \"@me/tool\", platforms = [\"linux-x64\"] }, { name = \"plain\" }]")?
+        assert settings_of("/repo")?.mains == ["@me/tool", "plain"]
+    }
+}

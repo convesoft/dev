@@ -223,7 +223,7 @@ fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes
         left -= 1
         let given = share(signals, step, command.words) catch { NotStarted { ended } => return ended }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
-        let ran = try dev.process.run(signals, start, step.weight is .LongRunning, given.scope, mut told)
+        let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
             let .Err(why) = ran else { return Ended { status: 126, stopped_by: .None, interrupted: false } }

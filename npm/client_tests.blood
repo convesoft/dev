@@ -15,7 +15,7 @@ test "only settings to reach the registry stay in the environment" {
 
 // @mara verifies REQ-NPM-LOGIN
 test "a call with a login of its own gets none from the environment" {
-    for dropped in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_OTP=1", "npm_config_globalconfig=a"] { assert !stays(entry(dropped), true) }
+    for dropped in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_OTP=1", "npm_config_globalconfig=a", "npm_config_userconfig=a", "PNPM_CONFIG_NPMRC_AUTH_FILE=a"] { assert !stays(entry(dropped), true) }
     for kept in ["NPM_CONFIG_HTTPS_PROXY=a", "npm_config_cafile=a", "PATH=a"] { assert stays(entry(kept), true) }
 }
 

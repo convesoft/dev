@@ -30,6 +30,9 @@ pub service Machine {
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped };
     /// Runs `words` with the streams of the caller, and returns the exit status.
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped };
+    /// The same as `ask` in `folder`, with the variables `more`, without a login, and without processes that
+    /// stay behind. `None` if it takes longer than `limit` nanoseconds.
+    fn ask_in(folder: str, words: Vec<str>, more: Vec<str>, limit: Option<u64>) -> Option<Answer> fails { Failure, Stopped };
     fn pause(ns: u64) fails { Stopped };
     /// Whether standard input and output are both a terminal, which npm needs for its questions.
     fn has_terminal() -> bool;
@@ -56,25 +59,50 @@ fn stays(entry: std.bytes.Bytes, own_login: bool) -> bool {
     for start in ["npm-config-", "pnpm-config-"] {
         if !name.starts_with(start) { continue }
         let setting = name[start.len()..name.len()].clone()
-        // The global settings can hold a login too.
-        if own_login && (setting.starts_with("//") || setting is "otp" | "globalconfig") { return false }
+        // The files with settings can hold a login too.
+        if own_login && (setting.starts_with("//") || setting is "otp" | "userconfig" | "npmrc-auth-file" | "globalconfig") { return false }
         return setting.starts_with("//") || setting.ends_with("proxy") || setting is "otp" | "userconfig" | "npmrc-auth-file" | "globalconfig" | "cache" | "ca" | "cafile"
     }
     true
 }
 
-/// Runs `words` in the directory of the caller. The programs are found on the PATH.
-fn run(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
-    let own_login = false
+/// Where and how a program runs. `folder` is absolute, or "." for the directory of the caller, and `more`
+/// holds variables as `NAME=value`.
+struct Place { folder: str, more: Vec<str>, is_apart: bool, limit: Option<u64> }
+
+fn usual_place() -> Place { Place { folder: ".", more: [], is_apart: false, limit: .None } }
+
+/// Goes back to `folder` after a program ran elsewhere, because `dev.process.run` changes the directory of
+/// this program.
+fn return_to(folder: str) needs { dev.process.Libc } {
+    provide { std.mem.Arena } {
+        // A folder that is gone is gone for every program that follows too, and that one says so.
+        let _: i32 = try { dev.process.Libc.chdir(std.ffi.CStr.from_str(folder)?)? } catch { std.os.Errno { .. } => -1, std.Malformed { .. } => -1 }
+    }
+}
+
+/// Runs `words` and returns the exit status, or nothing if it took too long. The programs are found on the
+/// PATH.
+// @mara implements REQ-NPM-VERIFY
+fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    let own_login = place.is_apart
     for word in words { if word.starts_with(OWN_LOGIN) { own_login = true } }
     let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, own_login)]
+    for variable in place.more { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str(variable))) }
     let told = dev.scope.Told.nothing()
-    let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: "." }, false, .None, mut told) catch {
+    let usual = std.sys.Fs.read_link("/proc/self/cwd") ?? "."
+    defer { if place.folder != "." { return_to(usual) } }
+    let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: place.folder.clone() }, place.is_apart, place.limit, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => fail failure(if errno == std.os.ENOENT { "Cannot run ${words[0]}: it is not on the PATH, or the interpreter in its first line does not exist." } else { "Cannot run ${words[0]} (error $errno)." })
     }
     // The client can end by itself at that moment. Its status then says nothing about this program.
     if outcome.stopped_by is .Some(signal) { fail stopped(signal) }
-    dev.process.status_of(outcome)
+    if outcome.is_late { .None } else { .Some(dev.process.status_of(outcome)) }
+}
+
+/// Runs `words` in the directory of the caller.
+fn run(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    run_at(signals, words, usual_place())? ?? 1
 }
 
 /// The end of this program after `signal`, as if the signal had ended it.
@@ -82,6 +110,11 @@ fn stopped(signal: i32) -> Stopped { Stopped { ended: dev.execute.ended_by(dev.p
 
 /// The same, with the output in files in memory.
 fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    run_quiet_at(signals, words, usual_place())? ?? Answer { status: 1, out: [], err: "" }
+}
+
+/// The same at `place`. `None` if it took too long.
+fn run_quiet_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> Option<Answer> needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
     try {
         let out = dev.process.divert(dev.process.STDOUT)?
         let err = dev.process.divert(dev.process.STDERR) catch {
@@ -90,7 +123,7 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
                 fail std.os.Errno { code }
             }
         }
-        let ran = try { Ran.Done { status: run(signals, words)? } } catch {
+        let ran = try { Ran.Done { status: run_at(signals, words, place)? } } catch {
             Failure { message } => Ran.Failed { message },
             Stopped { ended } => Ran.Stopped { ended },
         }
@@ -98,7 +131,8 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
         let said = err.end()?
         let written = out.end()?
         match ran {
-            .Done { status } => Answer { status, out: written, err: std.text.from_utf8_lossy(said).trim() },
+            .Done { status: .Some(status) } => .Some(Answer { status, out: written, err: std.text.from_utf8_lossy(said).trim() }),
+            .Done { status: .None } => .None,
             .Failed { message } => fail failure(message),
             .Stopped { ended } => fail Stopped { ended },
         }
@@ -123,13 +157,16 @@ fn run_uncached(signals: dev.process.Signals, words: Vec<str>) -> Answer needs {
     run_quiet(signals, all)?
 }
 
-enum Ran { Done { status: u8 }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
+enum Ran { Done { status: Option<u8> }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
 
 /// The machine itself. `signals` come from `dev.process.watch`.
 pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_uncached(signals, words)? }
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped } { run(signals, words)? }
+    fn ask_in(folder: str, words: Vec<str>, more: Vec<str>, limit: Option<u64>) -> Option<Answer> fails { Failure, Stopped } {
+        run_quiet_at(signals, words, Place { folder: folder.clone(), more: more.clone(), is_apart: true, limit })?
+    }
     fn pause(ns: u64) fails { Stopped } {
         if dev.process.pause(signals, ns) is .Some(signal) { fail stopped(signal) }
     }
@@ -299,13 +336,13 @@ pub fn read_answer(answer: Answer) -> Found fails { NoAnswer } {
 pub const SECOND: u64 = 1_000_000_000
 
 /// The answer to the question `words` about the package `name`, as `read` understands it. An error that
-/// can pass is tried again.
+/// can pass is tried again. With `site`, it is asked there, apart from the settings of the user.
 // @mara implements REQ-NPM-ASK
-fn answer_to<T>(client: Client, name: str, words: Vec<str>, read: (Answer) -> Result<T, NoAnswer>) -> T needs { Machine } fails { Failure, Stopped } {
+fn answer_to<T>(client: Client, name: str, words: Vec<str>, site: Option<Site>, read: (Answer) -> Result<T, NoAnswer>) -> T needs { Machine } fails { Failure, Stopped } {
     let pause = SECOND
     loop {
         // pnpm does not answer from its cache if the registry fails.
-        let answer = if client is .Npm { Machine.ask_uncached(words)? } else { Machine.ask(words)? }
+        let answer = if client is .Npm { Machine.ask_uncached(words)? } else if site is .Some(place) { ask_at(place, words)? } else { Machine.ask(words)? }
         match read(answer) {
             .Ok(found) => return found,
             .Err(problem) => {
@@ -320,7 +357,7 @@ fn answer_to<T>(client: Client, name: str, words: Vec<str>, read: (Answer) -> Re
 /// Asks for `field` of one version of the package `name`, or of the one with the dist-tag `version`.
 // @mara implements REQ-NPM-ASK
 pub fn ask(client: Client, name: str, version: str, field: str) -> Found needs { Machine } fails { Failure, Stopped } {
-    answer_to(client, name, view_call(client, name, version, field)) { answer => try read_answer(answer) }?
+    answer_to(client, name, view_call(client, name, version, field), .None) { answer => try read_answer(answer) }?
 }
 
 /// Reads what a call of `tags_call` printed.
@@ -362,5 +399,5 @@ pub fn tags_of(client: Client, name: str) -> Option<Map<str, str>> needs { Machi
 /// The same for a package that the registry just showed. That it lacks the package is then a failure.
 // @mara implements REQ-NPM-ASK
 pub fn tags_of_existing(client: Client, name: str) -> Map<str, str> needs { Machine } fails { Failure, Stopped } {
-    answer_to(client, name, tags_call(client, name)) { answer => try read_tags(answer) }?
+    answer_to(client, name, tags_call(client, name), .None) { answer => try read_tags(answer) }?
 }
