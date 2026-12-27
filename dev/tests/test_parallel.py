@@ -804,6 +804,22 @@ weight = "long_running"
         self.assertIn(b"dev: a: failed with status 4\n", call.communicate(timeout=10)[0])
         self.assertEqual(call.returncode, 143)
 
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_step_that_failed_just_before_the_signal_does_not_count(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh hold a 4"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
+        call = self.begin("all")
+        self.until_started("a", "b")
+        # `dev` learns of the end of `a` and of the signal at once, as after `fg` in a shell.
+        call.send_signal(signal.SIGSTOP)
+        self.end("a")
+        self.until(lambda: self.names("ended") == ["a"], "a ends")
+        time.sleep(0.5)
+        call.send_signal(signal.SIGTERM)
+        call.send_signal(signal.SIGCONT)
+        said = self.said(call, 143)
+        self.assertEqual(said[-2:], ["dev: a: failed with status 4", "dev: b: failed with status 143"])
+
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-QUEUE-FAILURE
     def test_wait_limit_goes_on_after_a_step_of_the_same_call(self):

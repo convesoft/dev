@@ -106,3 +106,7 @@ The tenth review found one narrow case: with the two sides of a pseudoterminal a
 From the next review on, only what a user meets in normal work, in CI or when they cancel a call blocks the merge. Other findings become issues.
 
 Proof: `dev checks` passed with 410 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The eleventh review found one blocking defect, fixed with a test: if a step failed on its own just before the signal, `dev` could exit with its status. Now the process of each step notes whether the signal arrived while it ran, because `dev` can learn of both at the same time. Two findings that do not block became issues of their own.
+
+Proof: `dev checks` passed, and the tests of steps passed 24 times in a row, 6 suites at once.

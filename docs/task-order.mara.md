@@ -23,7 +23,7 @@ dev: check: passed
 dev: test: passed
 ```
 
-The [weight](queue.mara.md) of a task says how many run at once. Give quick checks the weight `light`, so that they take no slot. Two steps that write the same files, such as a build directory, must not run at once: let one need the other. A step that asks for input fails, so call such a task alone.
+The [weight](queue.mara.md) of a task says how many run at once. Give quick checks the weight `light`, so that they take no slot. Two steps that write the same files, such as a build directory, must not run at once: let one need the other. The input of the steps is empty, so call a task that asks for input alone.
 
 A machine without a settings file, such as a CI runner, runs `shared` steps one after another. To run more of them at once, a workflow can write the file:
 

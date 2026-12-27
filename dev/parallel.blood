@@ -86,7 +86,7 @@ fn work(signals: dev.process.Signals, i: u64, step: dev.plan.Step, lane: dev.out
     } }
     let told = dev.scope.Told.on(board)
     let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut told, .Some(place))
-    if ended.stopped_by is .Some(signal) { if ended.status == 0 { board.note_signal(i, signal) } }
+    if ended.stopped_by is .Some(signal) { board.note_signal(i, signal) }
     place.finish()
     if ended.interrupted { dev.process.interrupt(signals) }
     dev.process.Libc.exit(ended.status.to_i32())
@@ -105,9 +105,9 @@ fn start(signals: dev.process.Signals, i: u64, step: dev.plan.Step, name: str, b
     .Running { worker, printer, status: 0 }
 }
 
-/// What the call knows about signals: the last one, the steps that ran when the first one came, and when
-/// it kills steps that did not end.
-struct Stop { signal: Option<i32>, hit: Vec<bool>, deadline: Option<u64> }
+@derive(Copy)
+/// What the call knows about signals: the last one, and when it kills steps that did not end.
+struct Stop { signal: Option<i32>, deadline: Option<u64> }
 
 /// Says whether a signal can still reach the commands of the step. Afterwards, only its output is left.
 fn is_working(state: State) -> bool {
@@ -117,7 +117,6 @@ fn is_working(state: State) -> bool {
 /// Notes `got` and passes it on to the workers. Those before `newest` have a signal of the terminal already.
 // @mara implements REQ-SIGNALS
 fn Stop.pass_on(mut stop: Stop, signals: dev.process.Signals, got: dev.process.Received, states: Vec<State>, newest: Option<u64>) needs { std.sys.ProcSys } {
-    if stop.signal.is_none() { stop.hit = [is_working(state) for state in states] }
     stop.signal = .Some(got.signal)
     stop.deadline = dev.process.patience(signals, stop.deadline, got.signal)
     for i in 0..states.len() {
@@ -202,7 +201,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     let room = room()
     let names = [dev.config.label(step.task, step.variant) for step in steps]
     let states: Vec<State> = [.Waiting for _ in steps]
-    let stop = Stop { signal: .None, hit: [], deadline: .None }
+    let stop = Stop { signal: .None, deadline: .None }
     let interrupted = false
     // The user learns these at the end, because another step can block the output now.
     let problems: Vec<str> = []
@@ -218,7 +217,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             if stop.signal.is_none() { for i in 0..states.len() {
                 let .Running { worker, .. } = states[i] else { continue }
                 let got = board.signal_of(i)
-                if worker == ended.pid && got != 0 { exit = .Code { code: 128 + got } }
+                if worker == ended.pid && got != 0 && dev.process.status_of_exit(exit) == 0 { exit = .Code { code: 128 + got } }
             } }
             settle(mut states, dev.process.Child { pid: ended.pid, exit })
         }
@@ -238,7 +237,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
                     stop.signal = .Some(signal)
                     // This can be the last of several signals, and only lines of `dev` are left.
                     stop.deadline = .Some(dev.process.last_words())
-                    stop.hit = [k == i for k in 0..steps.len()]
+                    board.note_signal(i, signal)
                 }
                 interrupted = ended.interrupted
                 continue
@@ -257,12 +256,16 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             stop.deadline = .Some(std.num.min(at, dev.process.last_words()))
         } }
         let running = false
-        for state in states {
-            let .Running { worker, printer, .. } = state else { continue }
+        for i in 0..states.len() {
+            let .Running { worker, printer, .. } = states[i] else { continue }
             running = true
             if stop.deadline is .Some(at) {
                 if std.perf.now_ns() < at { continue }
-                if worker != 0 { dev.process.kill_tree(worker) }
+                if worker != 0 {
+                    // It cannot note the signal any more.
+                    if stop.signal is .Some(signal) { board.note_signal(i, signal) }
+                    dev.process.kill_tree(worker)
+                }
                 if printer != 0 { dev.process.kill_tree(printer) }
             } else if worker != 0 { dev.process.follow_suspension(worker) }
         }
@@ -271,7 +274,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
         if stop.deadline is .Some(at) { ns = std.num.max(at - std.num.min(at, std.perf.now_ns()), dev.process.POLL_NS) }
         if dev.process.next_event(signals, ns) is .Some(got) { if got.signal != dev.process.CHLD { stop.pass_on(signals, got, states, .None) } }
     }
-    let status = status_of(steps, states, stop)
+    let status = status_of(steps, states, stop.signal, [board.signal_of(i) != 0 for i in 0..steps.len()])
     for i in 0..steps.len() { if !steps[i].commands.is_empty() { problems.push("dev: ${names[i]}: ${result_of(states[i])}") } }
     stop.tell(signals, board, states, "${std.text.join(problems, "\n")}\n")
     if interrupted { dev.process.interrupt(signals) }
@@ -286,19 +289,19 @@ fn result_of(state: State) -> str {
     }
 }
 
-/// The exit status of `dev`.
-fn status_of(steps: Vec<dev.plan.Step>, states: Vec<State>, stop: Stop) -> u8 {
+/// The exit status of `dev` after it got `signal`, if any, which arrived while the steps in `hit` ran.
+fn status_of(steps: Vec<dev.plan.Step>, states: Vec<State>, signal: Option<i32>, hit: Vec<bool>) -> u8 {
     let failed = false
     let left = false
     let stopped: Option<u8> = .None
     for i in 0..steps.len() {
         if states[i] is .Failed { status } {
             failed = true
-            if stop.signal.is_some() && stop.hit[i] && stopped.is_none() { stopped = .Some(status) }
+            if signal.is_some() && hit[i] && stopped.is_none() { stopped = .Some(status) }
         }
         left = left || (states[i] is .Waiting && !steps[i].commands.is_empty())
     }
-    if stop.signal is .Some(number) {
+    if signal is .Some(number) {
         // A step can handle the signal and succeed. If others never ran, the call still failed.
         if stopped is .Some(status) { return status }
         if left { return 128 + number.to_u8() }

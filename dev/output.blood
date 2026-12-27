@@ -107,8 +107,8 @@ pub fn Board.note(b: Board, fact: Fact) -> bool needs { dev.process.Libc } {
     first
 }
 
-/// In the process that runs the step `i`: notes that `signal` arrived while the commands ran, although
-/// they succeeded.
+/// Notes that `signal` arrived while the step `i` ran. Only the process that runs the step knows this for
+/// sure: `dev` can learn of the signal and of the end of the step at the same time.
 pub fn Board.note_signal(b: Board, i: u64, signal: i32) needs { dev.process.Libc } {
     let _: i64 = dev.process.Libc.pwrite(b.facts, [signal.to_u8()], FACTS + i.to_i64()) ?? 0
 }
