@@ -19,12 +19,20 @@ fn show(text: str) -> u8 needs { std.sys.Stdio } {
     0
 }
 
-fn declared() -> dev.config.Config needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, std.sys.IoError } {
-    dev.config.load(std.sys.cwd()?)?
+fn workspace() -> dev.projects.Workspace needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
+    dev.projects.load(std.sys.cwd()?)?
+}
+
+fn declared() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
+    dev.projects.load_active(std.sys.cwd()?)?
+}
+
+fn release_config() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
+    dev.projects.load_root(std.sys.cwd()?)?
 }
 
 /// The steps of `call`.
-fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, dev.plan.Refused, std.sys.IoError } {
+fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, dev.plan.Refused, std.sys.IoError } {
     dev.plan.plan(declared()?, call)?
 }
 
@@ -48,32 +56,59 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
                 .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
                 .Version => show("dev ${dev.help.VERSION}"),
-                .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
+                .List { json } => show(if json { dev.list.json(workspace()?) } else { dev.list.text(workspace()?) }),
                 .Status { json } => show(dev.status.show(json)?),
                 .Exec { words, exclusive } => dev.execute.run(dev.plan.exec(std.sys.cwd()?, words, exclusive))?,
                 .Setup { undo } => {
-                    let config = declared()?
+                    let cwd = std.sys.cwd()?
+                    let ws = dev.projects.load_scope(cwd, true) catch {
+                        dev.checkout.Unknown { message } => {
+                            let _ = dev.checkout.main_checkout(cwd)?
+                            fail dev.checkout.Unknown { message }
+                        }
+                        _ => ?,
+                    }
                     // @mara implements REQ-SETUP
                     // @mara implements REQ-CLEANUP
-                    let setup = config.setup ?? dev.config.Setup { run: [], cleanup: [], env: [] }
-                    let commands = if undo { setup.cleanup.clone() } else { setup.run.clone() }
-                    if commands.is_empty() {
+                    // @mara implements REQ-PROJECT-SETTINGS
+                    let main_checkout = dev.checkout.main_checkout(ws.root)?
+                    let selected = dev.projects.configs(ws, true)
+                    let steps: Vec<dev.plan.Step> = []
+                    let step_name = if undo { "cleanup" } else { "setup" }
+                    for i in 0..selected.len() {
+                        let idx = if undo { selected.len() - 1 - i } else { i }
+                        let (_, cfg) = selected[idx]
+                        let .Some(setup) = cfg.setup else { continue }
+                        let commands = if undo { setup.cleanup.clone() } else { setup.run.clone() }
+                        if commands.is_empty() { continue }
+                        for step in dev.plan.setup(cfg.root, step_name, commands, setup.env, main_checkout) { steps.push(step.clone()) }
+                    }
+                    if steps.is_empty() {
                         std.sys.Stdio.eprintln(if undo { "dev: nothing to clean up, because dev.toml has no cleanup in [setup]" } else { "dev: nothing to set up, because dev.toml has no run in [setup]" })
                         return 0
                     }
-                    dev.execute.run(dev.plan.setup(config.root, if undo { "cleanup" } else { "setup" }, commands, setup.env, dev.checkout.main_checkout(config.root)?))?
+                    dev.execute.run_in_order(steps)?
                 },
                 .Doctor => {
-                    let config = declared()?
+                    let ws = workspace()?
                     // @mara implements REQ-DOCTOR
+                    // @mara implements REQ-PROJECT-SETTINGS
                     let machine = try dev.machine.load()
                     let added: Vec<dev.config.Variable> = if machine is .Ok(.Some(settings)) { settings.env.clone() } else { [] }
-                    let missing = dev.execute.missing(config.programs, config.env, added, config.root)
-                    for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
+                    let has_programs = false
+                    let failed = machine.is_err()
+                    for (project_name, cfg) in dev.projects.configs(ws, false) {
+                        has_programs = has_programs || !cfg.programs.is_empty()
+                        let prefix = if project_name is .Some(name) { "$name: " } else { "" }
+                        for program in dev.execute.missing(cfg.programs, cfg.env, added, cfg.root) {
+                            failed = true
+                            std.sys.Stdio.eprintln("dev: ${prefix}cannot find the program $program")
+                        }
+                    }
                     if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
-                    let failed = !missing.is_empty() || machine.is_err()
                     let shown: Vec<str> = []
-                    if !failed { shown.push(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" }) }
+                    let valid = if ws.projects.is_empty() { "dev.toml is valid" } else { "every dev.toml is valid" }
+                    if !failed { shown.push(if !has_programs { valid } else { "$valid, and every program in [doctor] is there" }) }
                     if machine is .Ok(settings) {
                         let advice = dev.limits.advise(settings)
                         for warning in advice.warnings { std.sys.Stdio.eprintln("dev: $warning") }
@@ -83,11 +118,11 @@ pub fn main() -> u8 {
                     if failed { 1 } else { status }
                 },
                 .ReleasePlan { want, json } => {
-                    let plan = dev.release.plan(declared()?, want, false)?
+                    let plan = dev.release.plan(release_config()?, want, false)?
                     show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
                 },
                 .ReleaseApply { want, dry_run } => {
-                    let plan = dev.release.plan(declared()?, want, true)?
+                    let plan = dev.release.plan(release_config()?, want, true)?
                     let .Next { release } = plan.outcome else {
                         std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
                         return 0
@@ -98,7 +133,7 @@ pub fn main() -> u8 {
                     show("wrote version ${release.version}")
                 },
                 .ReleasePublish { args, dry_run } => {
-                    let config = declared()?
+                    let config = release_config()?
                     match dev.publish.check(config, args)? {
                         .Never => {
                             std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")

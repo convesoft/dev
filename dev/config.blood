@@ -50,7 +50,7 @@ pub struct Release { pub tag: dev.version.Pattern, pub read_version: Vec<Command
 /// with the variables of the top-level `[env]`, which `env` holds alone. `programs` are those of
 /// `[doctor]`. `refused` holds the first words of the commands that `[guard]` lists.
 @derive(std.Eq, std.Show)
-pub struct Config { pub root: str, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command> }
+pub struct Config { pub root: str, pub exclude: Vec<str>, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command> }
 
 /// The settings of `variant` combined with those of its task.
 // @mara implements REQ-VARIANT-KEYS

@@ -380,3 +380,26 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
     for line in results { std.sys.Stdio.eprintln(line) }
     if failed { 1 } else { 0 }
 }
+
+/// Runs `steps` in order up to the first failure, returning the failing command's exit status.
+/// Stops immediately after a signal even if the running command handled it and exited with 0.
+// @mara implements REQ-SETUP
+// @mara implements REQ-CLEANUP
+// @mara implements REQ-SIGNALS
+pub fn run_in_order(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    if steps.is_empty() { return 0 }
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let told = dev.scope.Told.nothing()
+    let left = steps.len()
+    for step in steps {
+        left -= 1
+        let ended = run_step(signals, step, mut told)
+        if ended.stopped_by is .Some(signal) {
+            if ended.status != 0 { return ended.status }
+            if left > 0 { return 128 + signal.to_u8() }
+        }
+        if ended.status != 0 { return ended.status }
+    }
+    0
+}

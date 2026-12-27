@@ -118,7 +118,7 @@ test "one file can use both forms and keeps their order" {
 
 // @mara verifies REQ-CONFIG-VALID
 test "a file without tasks or setup is valid" {
-    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+    assert read("")? == Config { root: "/repo", exclude: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
 }
 
 // @mara verifies REQ-CONFIG-FORMAT
@@ -327,4 +327,31 @@ test "the release section needs a tag and read_version" {
     refuses("${least}assets = [\"\"]", "release.assets", "empty entry")
     refuses("${least}files = []", "release", "\"files\"")
     refuses("$least[release.group.a]\nprojects = []", "release", "has the unknown key \"group\". This version of dev releases a repository as a whole")
+}
+
+// @mara verifies REQ-PROJECT-FOUND
+// @mara verifies REQ-PROJECT-SETTINGS
+test "exclude is parsed at root and refused in projects, and root env is inherited" {
+    let root = read("exclude = [\"tests/fixtures/**\", \"examples/\"]")?
+    assert root.exclude == ["tests/fixtures/**", "examples"]
+    refuses("exclude = \"a\"", "exclude", "list of strings")
+    refuses("exclude = [\"\"]", "an entry of exclude", "is empty")
+    refuses("exclude = [\"/abs\"]", "an entry of exclude", "starts with")
+    refuses("exclude = [\"a/../b\"]", "an entry of exclude", "..")
+
+    let inherited: Vec<Variable> = [Variable { name: "A", value: "root" }, Variable { name: "B", value: "root" }]
+    let project = parse_in("/repo/server", "format = 1\n[env]\nB = \"project\"\n[task]\nt = \"true\"\n", .Project { inherited })?
+    assert project.env == [Variable { name: "A", value: "root" }, Variable { name: "B", value: "root" }, Variable { name: "B", value: "project" }]
+    assert project.tasks[0].settings.env == project.env
+
+    let err_exclude = match try parse_in("/repo/server", "format = 1\nexclude = [\"a\"]", .Project { inherited: [] }) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+    assert err_exclude.contains("exclude belongs only in the dev.toml at the root")
+    let err_release = match try parse_in("/repo/server", "format = 1\n[release]\ntag = \"v{version}\"\nread_version = \"a\"", .Project { inherited: [] }) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+    assert err_release.contains("release belongs only in the dev.toml at the root")
 }

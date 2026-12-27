@@ -12,9 +12,17 @@ fn name_of(raw: std.bytes.Bytes) -> Option<str> {
 
 /// Whether the repository around the directory `cwd` declares the task `name`. There can be no
 /// repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
-fn is_task(name: str, cwd: str) -> bool needs { std.sys.Fs } fails { dev.config.Invalid } {
-    if dev.config.root_of(cwd)?.is_none() { return false }
-    for task in dev.config.load(cwd)?.tasks { if task.name == name { return true } }
+fn is_task(name: str, cwd: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = dev.projects.discover(cwd)? else { return false }
+    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
+    let active: Option<dev.config.Config> = if found.current is .Some(project) {
+        let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
+        .Some(dev.config.load_project(project.root, shared)?)
+    } else {
+        root_config
+    }
+    let .Some(config) = active else { return false }
+    for task in config.tasks { if task.name == name { return true } }
     false
 }
 
@@ -24,7 +32,7 @@ fn is_task(name: str, cwd: str) -> bool needs { std.sys.Fs } fails { dev.config.
 /// Call it before `dev` changes its signals, environment or directory, because the extension keeps them.
 // @mara implements REQ-EXTENSION
 // @mara implements ADR-EXTENSION
-pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { dev.config.Invalid, dev.execute.Stopped, std.sys.IoError } {
+pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.config.Invalid, dev.checkout.Unknown, dev.execute.Stopped, std.sys.IoError } {
     if raw.is_empty() { return }
     let .Some(name) = name_of(raw[0]) else { return }
     let program = "dev-$name"

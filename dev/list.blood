@@ -11,7 +11,10 @@ struct Variant { name: str, run: Vec<Vec<str>>, needs: Vec<dev.config.Need>, wei
 struct Task { name: str, run: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>, variants: Vec<Variant> }
 
 @derive(std.Json)
-struct Tasks { tasks: Vec<Task> }
+struct Project { name: str, tasks: Vec<Task> }
+
+@derive(std.Json)
+struct Tasks { tasks: Vec<Task>, projects: Vec<Project> }
 
 /// The name of `weight` in `dev.toml`.
 pub fn name_of(weight: dev.config.Weight) -> str {
@@ -75,16 +78,39 @@ pub fn text_of(task: dev.config.Task) -> str {
 }
 
 // @mara implements REQ-LIST
-pub fn text(config: dev.config.Config) -> str {
-    let parts: Vec<str> = []
-    for task in config.tasks { parts.push(text_of(task)) }
-    if parts.is_empty() { "dev.toml declares no tasks" } else { std.text.join(parts, "\n") }
+// @mara implements REQ-PROJECT-RUN
+pub fn text(workspace: dev.projects.Workspace) -> str {
+    let root_tasks: Vec<dev.config.Task> = if workspace.root_config is .Some(cfg) { cfg.tasks.clone() } else { [] }
+    if workspace.projects.is_empty() {
+        let parts: Vec<str> = [text_of(task) for task in root_tasks]
+        return if parts.is_empty() { "dev.toml declares no tasks" } else { std.text.join(parts, "\n") }
+    }
+    let sections: Vec<str> = []
+    if !root_tasks.is_empty() {
+        sections.push(std.text.join([text_of(task) for task in root_tasks], "\n"))
+    }
+    for project in workspace.projects {
+        let lines: Vec<str> = ["project ${project.name}"]
+        if project.config.tasks.is_empty() {
+            lines.push("  no tasks")
+        } else {
+            for task in project.config.tasks {
+                for line in text_of(task).lines() { lines.push("  $line") }
+            }
+        }
+        sections.push(std.text.join(lines, "\n"))
+    }
+    std.text.join(sections, "\n\n")
 }
 
 /// The facts of `text` as one line of JSON.
 // @mara implements REQ-LIST
-pub fn json(config: dev.config.Config) -> str {
-    let tasks: Vec<Task> = []
-    for task in config.tasks { tasks.push(describe(task)) }
-    std.json.encode(Tasks { tasks })
+// @mara implements REQ-PROJECT-RUN
+pub fn json(workspace: dev.projects.Workspace) -> str {
+    let tasks: Vec<Task> = if workspace.root_config is .Some(cfg) { [describe(task) for task in cfg.tasks] } else { [] }
+    let projects: Vec<Project> = []
+    for project in workspace.projects {
+        projects.push(Project { name: project.name.clone(), tasks: [describe(task) for task in project.config.tasks] })
+    }
+    std.json.encode(Tasks { tasks, projects })
 }
