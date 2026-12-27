@@ -15,6 +15,11 @@ const CALLER: [str; 15] = [
     "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
 ]
 
+/// Pathspec modifiers that would change how `git ls-files` reads `:(glob)` patterns.
+const PATHSPEC: [str; 4] = [
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+]
+
 const CHLD: i32 = 17
 
 /// What `git` printed. `said` is standard error, where it warns also when it succeeds.
@@ -32,7 +37,7 @@ fn answer_with(dir: str, words: [str], extra: [(str, str)]) -> Answer needs { st
     for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
     let command = std.sys.RawCommand.new(argv)
     command.cwd = dir.clone()
-    let env = std.sys.EnvPatch.new().unset_all(CALLER)
+    let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC)
     for (name, value) in extra { env = env.set(name, value) catch { std.Malformed { .. } => fail Refused { message: "cannot set $name for git" } } }
     command.env = .Some(std.sys.Env.snapshot().apply(env))
     let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot run git: $kind" } }

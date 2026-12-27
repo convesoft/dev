@@ -2,7 +2,7 @@
 
 In a monorepo, each folder with a `dev.toml` of its own is a project. A repository without such folders is one project.
 
-This version of `dev` does not know projects. Their requirements are drafts.
+`dev` finds projects, shares root settings across them, and shows them in `dev list`, `dev doctor`, `dev setup` and `dev cleanup`. Running tasks across projects and `--changed` are still drafts.
 
 The root is the top folder of the Git repository. The `dev.toml` there needs no mark:
 

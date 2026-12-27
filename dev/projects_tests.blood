@@ -64,10 +64,10 @@ test "discover finds projects, respects gitignore, submodules and exclude, and s
         // Deepest matching project wins for nested projects.
         std.sys.Fs.make_dir_all(std.path.join(repo, "apps/web/src"))?
         let .Some(in_web) = discover(std.path.join(repo, "apps/web/src"))? else { assert false; return }
-        assert in_web.current == .Some("apps/web")
+        assert in_web.current == .Some(Project { name: "apps/web", root: std.path.join(repo, "apps/web") })
         std.sys.Fs.make_dir_all(std.path.join(repo, "apps/shared"))?
         let .Some(in_apps) = discover(std.path.join(repo, "apps/shared"))? else { assert false; return }
-        assert in_apps.current == .Some("apps")
+        assert in_apps.current == .Some(Project { name: "apps", root: std.path.join(repo, "apps") })
         // Inside an excluded folder, current is None (root scope).
         let .Some(in_fixture) = discover(std.path.join(repo, "tests/fixtures/bad"))? else { assert false; return }
         assert in_fixture.current == .None

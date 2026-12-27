@@ -15,6 +15,9 @@ fn find_root(start: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.Io
     }
 }
 
+/// Prefixes a validation error with the path of `root/dev.toml`.
+fn prefix_file(root: str, err: Invalid) -> Invalid { Invalid { message: "${file_in(root)}: ${err.message}" } }
+
 /// Finds the nearest `dev.toml` from `start` upward, not above the Git root, and validates it.
 // @mara implements REQ-CONFIG-VALID
 pub fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
@@ -22,8 +25,7 @@ pub fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
         std.sys.IoError { path, kind } => fail Invalid { message: "cannot look for dev.toml: $path: $kind." }
         Invalid { message } => fail Invalid { message }
     }
-    let text = read_file(root)?
-    parse(root, text) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+    load_root(root)?
 }
 
 fn file_in(root: str) -> str { std.path.join(root, "dev.toml") }
@@ -54,20 +56,20 @@ pub fn root_of(start: str) -> Option<str> needs { std.sys.Fs } fails { Invalid }
 /// Loads and validates `root/dev.toml` as the repository root.
 pub fn load_root(root: str) -> Config needs { std.sys.Fs } fails { Invalid } {
     let text = read_file(root)?
-    parse_with(root, text, true, []) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+    parse_in(root, text, .Root) catch { e => fail prefix_file(root, e) }
 }
 
 /// Loads and validates `root/dev.toml` as a project below the repository root, inheriting
 /// `inherited` variables from the root `[env]`.
 pub fn load_project(root: str, inherited: Vec<Variable>) -> Config needs { std.sys.Fs } fails { Invalid } {
     let text = read_file(root)?
-    parse_with(root, text, false, inherited) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+    parse_in(root, text, .Project { inherited: inherited.clone() }) catch { e => fail prefix_file(root, e) }
 }
 
 /// Reads only `format` and `exclude` from `root/dev.toml`.
 pub fn exclude_of(root: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let text = read_file(root)?
-    exclude_in_text(text) catch { Invalid { message } => fail Invalid { message: "${file_in(root)}: $message" } }
+    exclude_in_text(text) catch { e => fail prefix_file(root, e) }
 }
 
 /// The keys and values of `[extension.NAME]` in `dir/dev.toml`, for the program `dev-NAME`.
@@ -79,9 +81,8 @@ pub fn extension_in(dir: str, name: str) -> Extension needs { std.sys.Fs } fails
         return Extension { label: "", entries: [] }
     }
     let text = read_file(dir)?
-    let label = "$file: extension.$name"
-    let entries = table_of(text, name) catch { Invalid { message } => fail Invalid { message: "$file: $message" } }
-    Extension { label, entries }
+    let entries = table_of(text, name) catch { e => fail prefix_file(dir, e) }
+    Extension { label: "$file: extension.$name", entries }
 }
 
 /// The keys and values of `[extension.NAME]` in the nearest `dev.toml`, for the program `dev-NAME`.

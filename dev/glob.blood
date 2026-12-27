@@ -1,31 +1,35 @@
 /// Matches repository-relative path globs with `*`, `?`, `[a-z]` and `**`.
 namespace dev.glob
 
+/// A pattern is not valid. `problem` describes what to change.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub problem: str }
+
 /// Checks that `pattern` is a valid repository-relative path or glob pattern, and returns its
 /// normalized form (without a trailing `/`).
-pub fn check(at: str, pattern: str) -> str fails { dev.config.Invalid } {
+pub fn check(pattern: str) -> str fails { Invalid } {
     if pattern.is_empty() {
-        fail dev.config.Invalid { message: "$at is empty. Write a path or pattern relative to the repository root, such as \"tests/fixtures/**\"." }
+        fail Invalid { problem: "is empty. Write a path or pattern relative to the repository root, such as \"tests/fixtures/**\"." }
     }
     if pattern.contains("\0") {
-        fail dev.config.Invalid { message: "$at contains a NUL character. Remove it." }
+        fail Invalid { problem: "contains a NUL character. Remove it." }
     }
     if pattern.starts_with("/") {
-        fail dev.config.Invalid { message: "$at starts with \"/\". Write a path relative to the repository root, without a leading \"/\"." }
+        fail Invalid { problem: "starts with \"/\". Write a path relative to the repository root, without a leading \"/\"." }
     }
     let clean = if pattern.ends_with("/") { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }
     if clean.is_empty() {
-        fail dev.config.Invalid { message: "$at names the repository root itself. Write a path below it, such as \"tests/fixtures/**\"." }
+        fail Invalid { problem: "names the repository root itself. Write a path below it, such as \"tests/fixtures/**\"." }
     }
     for part in clean.split("/") {
         if part.is_empty() {
-            fail dev.config.Invalid { message: "$at has an empty path segment in \"$pattern\". Remove the extra \"/\"." }
+            fail Invalid { problem: "has an empty path segment in \"$pattern\". Remove the extra \"/\"." }
         }
         if part == ".." {
-            fail dev.config.Invalid { message: "$at contains \"..\" in \"$pattern\". Stay inside the repository root." }
+            fail Invalid { problem: "contains \"..\" in \"$pattern\". Stay inside the repository root." }
         }
         if part == "." {
-            fail dev.config.Invalid { message: "$at contains \".\" in \"$pattern\". Write the path directly from the repository root." }
+            fail Invalid { problem: "contains \".\" in \"$pattern\". Write the path directly from the repository root." }
         }
     }
     clean
@@ -42,13 +46,8 @@ fn segments(text: str, collapse: bool) -> Vec<str> {
     out
 }
 
-/// Whether the repository-relative `path` fits `pattern`.
-///
-/// `*`, `?` and `[a-z]` match within one segment. `**` as a segment of its own matches zero or more
-/// segments, except a trailing `/**` which requires at least one segment after the prefix.
-pub fn matches(pattern: str, path: str) -> bool {
-    let p = segments(pattern, true)
-    let s = segments(path, false)
+/// Matches collapsed pattern segments `p` against path segments `s`.
+fn match_segments(p: Vec<str>, s: Vec<str>) -> bool {
     if p.is_empty() || s.is_empty() { return false }
     let trailing = p.len() > 1 && p[p.len() - 1] == "**"
     let pi: u64 = 0
@@ -77,19 +76,38 @@ pub fn matches(pattern: str, path: str) -> bool {
     pi == p.len()
 }
 
+/// Whether the repository-relative `path` fits `pattern`.
+///
+/// `*`, `?` and `[a-z]` match within one segment. `**` as a segment of its own matches zero or more
+/// segments, except a trailing `/**` which requires at least one segment after the prefix.
+priv fn matches(pattern: str, path: str) -> bool {
+    match_segments(segments(pattern, true), segments(path, false))
+}
+
 /// Whether the project folder `folder` (relative to the repository root) is excluded by `patterns`.
 ///
 /// A folder is excluded if it or any of its ancestor folders fits a pattern (including a trailing
-/// `/**` whose prefix fits the folder itself).
+/// `/**` whose prefix fits the folder itself, even when repeated as `/**/**`).
 pub fn excludes(patterns: Vec<str>, folder: str) -> bool {
     let parts = segments(folder, false)
     if parts.is_empty() { return false }
-    let prefix = ""
-    for i in 0..parts.len() {
-        prefix = if i == 0 { parts[0].clone() } else { "$prefix/${parts[i]}" }
-        for pattern in patterns {
-            if matches(pattern, prefix) { return true }
-            if pattern.ends_with("/**") && matches(pattern[0..pattern.len() - 3], prefix) { return true }
+    let prefixes: Vec<Vec<str>> = []
+    let cur: Vec<str> = []
+    for part in parts {
+        cur.push(part.clone())
+        prefixes.push(cur.clone())
+    }
+    for pattern in patterns {
+        let p = segments(pattern, true)
+        if p.is_empty() { continue }
+        let without_trailing: Option<Vec<str>> = if p.len() > 1 && p[p.len() - 1] == "**" {
+            .Some(p.slice(0, p.len() - 1))
+        } else {
+            .None
+        }
+        for prefix in prefixes {
+            if match_segments(p, prefix) { return true }
+            if without_trailing is .Some(base) && match_segments(base, prefix) { return true }
         }
     }
     false

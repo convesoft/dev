@@ -383,11 +383,16 @@ fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
     []
 }
 
+/// Whether a `dev.toml` is at the repository root or in a project below it.
+enum Scope { Root, Project { inherited: Vec<Variable> } }
+
 /// The patterns in `exclude` at the top level of `dev.toml`.
 fn exclude_of_value(value: toml.Value) -> Vec<str> fails { Invalid } {
     let raw = texts_of("exclude", value)?
     let out: Vec<str> = []
-    for pattern in raw { out.push(dev.glob.check("an entry of exclude", pattern)?) }
+    for pattern in raw {
+        out.push(dev.glob.check(pattern) catch { dev.glob.Invalid { problem } => fail invalid("an entry of exclude", problem) })
+    }
     out
 }
 
@@ -403,19 +408,19 @@ fn exclude_in_text(text: str) -> Vec<str> fails { Invalid } {
 /// the file, but not the file.
 // @mara implements REQ-CONFIG-VALID
 // @mara implements REQ-SHARED-ENV
-fn parse(root: str, text: str) -> Config fails { Invalid } {
-    parse_with(root, text, true, [])?
+priv fn parse(root: str, text: str) -> Config fails { Invalid } {
+    parse_in(root, text, .Root)?
 }
 
-/// Like `parse`, for either the root (`is_root = true`) or a project (`is_root = false`) that
-/// inherits `inherited` variables from the root `[env]`.
+/// Like `parse`, for either the root or a project inheriting root `[env]` variables.
 // @mara implements REQ-PROJECT-FOUND
 // @mara implements REQ-PROJECT-SETTINGS
-fn parse_with(root: str, text: str, is_root: bool, inherited: Vec<Variable>) -> Config fails { Invalid } {
+fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
     let document = document_of(text)?
     let config = Config { root: root.clone(), exclude: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
+    let is_root = scope is .Root
     let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, env, task, setup, doctor, guard, extension" }
     for entry in entries {
         match entry.key {
@@ -439,6 +444,10 @@ fn parse_with(root: str, text: str, is_root: bool, inherited: Vec<Variable>) -> 
             "extension" => check_extensions(entry.value)?,
             _ => fail unknown_key("the top level", entry.key, known),
         }
+    }
+    let inherited: Vec<Variable> = match scope {
+        .Root => [],
+        .Project { inherited } => inherited.clone(),
     }
     let all_shared = with_shared(inherited, shared)
     config.env = all_shared.clone()

@@ -52,17 +52,19 @@ test "excludes covers folders, subtrees and trailing globstar" {
 
     assert excludes(["**/fixtures"], "a/fixtures")
     assert excludes(["**/fixtures"], "a/fixtures/sub")
+    assert excludes(["**/fixtures/**/**"], "a/fixtures")
+    assert excludes(["**/fixtures/**/**"], "a/fixtures/sub")
 }
 
 // @mara verifies REQ-PROJECT-FOUND
 test "check normalizes valid patterns and refuses invalid ones" {
-    assert check("exclude", "tests/fixtures/**")? == "tests/fixtures/**"
-    assert check("exclude", "tests/fixtures/")? == "tests/fixtures"
-    assert (try check("exclude", "")).is_err()
-    assert (try check("exclude", "/abs")).is_err()
-    assert (try check("exclude", "/")).is_err()
-    assert (try check("exclude", ".")).is_err()
-    assert (try check("exclude", "./a")).is_err()
-    assert (try check("exclude", "a/../b")).is_err()
-    assert (try check("exclude", "a//b")).is_err()
+    assert check("tests/fixtures/**")? == "tests/fixtures/**"
+    assert check("tests/fixtures/")? == "tests/fixtures"
+    assert (try check("")).is_err()
+    assert (try check("/abs")).is_err()
+    assert (try check("/")).is_err()
+    assert (try check(".")).is_err()
+    assert (try check("./a")).is_err()
+    assert (try check("a/../b")).is_err()
+    assert (try check("a//b")).is_err()
 }

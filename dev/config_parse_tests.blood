@@ -340,16 +340,16 @@ test "exclude is parsed at root and refused in projects, and root env is inherit
     refuses("exclude = [\"a/../b\"]", "an entry of exclude", "..")
 
     let inherited: Vec<Variable> = [Variable { name: "A", value: "root" }, Variable { name: "B", value: "root" }]
-    let project = parse_with("/repo/server", "format = 1\n[env]\nB = \"project\"\n[task]\nt = \"true\"\n", false, inherited)?
+    let project = parse_in("/repo/server", "format = 1\n[env]\nB = \"project\"\n[task]\nt = \"true\"\n", .Project { inherited })?
     assert project.env == [Variable { name: "A", value: "root" }, Variable { name: "B", value: "root" }, Variable { name: "B", value: "project" }]
     assert project.tasks[0].settings.env == project.env
 
-    let err_exclude = match try parse_with("/repo/server", "format = 1\nexclude = [\"a\"]", false, []) {
+    let err_exclude = match try parse_in("/repo/server", "format = 1\nexclude = [\"a\"]", .Project { inherited: [] }) {
         .Ok(_) => "accepted",
         .Err(e) => e.message.clone(),
     }
     assert err_exclude.contains("exclude belongs only in the dev.toml at the root")
-    let err_release = match try parse_with("/repo/server", "format = 1\n[release]\ntag = \"v{version}\"\nread_version = \"a\"", false, []) {
+    let err_release = match try parse_in("/repo/server", "format = 1\n[release]\ntag = \"v{version}\"\nread_version = \"a\"", .Project { inherited: [] }) {
         .Ok(_) => "accepted",
         .Err(e) => e.message.clone(),
     }

@@ -2,7 +2,10 @@
 import json
 import os
 import pathlib
+import shutil
+import signal
 import subprocess
+import time
 
 from support import DevTest, commit, git
 
@@ -172,3 +175,83 @@ cleanup = """sh -c 'echo "cleanup:b:$SHARED:$PWD" >> "{log}"'"""
         self.write("server/dev.toml", 'format = 1\n[doctor]\nprograms = ["proj-tool"]\n')
         self.write("web/dev.toml", "format = 1\n")
         self.assertIn("every dev.toml is valid, and every program in [doctor] is there", self.ok("doctor"))
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PROJECT-SETTINGS
+    def test_setup_signal_stops_remaining_projects_and_leaves_signals_unblocked(self):
+        # First step traps SIGTERM and exits 0: second project must not run.
+        self.write("dev.toml", '''format = 1
+[setup]
+run = """sh -c 'trap "exit 0" TERM; : >ready1; while :; do sleep 0.05; done'"""
+''')
+        self.write("a/dev.toml", 'format = 1\n[setup]\nrun = "sh -c \': >../ran_a\'"\n')
+        proc = subprocess.Popen([self.dev, "setup"], cwd=self.root, stderr=subprocess.PIPE)
+        self.addCleanup(proc.kill)
+        end = time.time() + 10
+        while not os.path.exists("ready1") and time.time() < end:
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(20), 128 + signal.SIGTERM)
+        self.assertFalse(os.path.exists("ran_a"))
+
+        # Second step must receive SIGTERM unblocked and handle it.
+        self.write("dev.toml", 'format = 1\n[setup]\nrun = "true"\n')
+        self.write("a/dev.toml", '''format = 1
+[setup]
+run = """sh -c 'trap "exit 27" TERM; : >../ready2; while :; do sleep 0.05; done'"""
+''')
+        proc2 = subprocess.Popen([self.dev, "setup"], cwd=self.root, stderr=subprocess.PIPE)
+        self.addCleanup(proc2.kill)
+        end = time.time() + 10
+        while not os.path.exists("ready2") and time.time() < end:
+            time.sleep(0.02)
+        proc2.send_signal(signal.SIGTERM)
+        self.assertEqual(proc2.wait(20), 27)
+
+    # @mara verifies REQ-PROJECT-FOUND
+    def test_symlinked_project_dir_and_pathspec_env_and_excluded_non_utf8(self):
+        self.write("dev.toml", 'format = 1\nexclude = ["excluded/**/**"]\n')
+        self.write("old/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        git("add", "dev.toml", "old/dev.toml")
+        git("commit", "-qm", "init")
+        shutil.move("old", "new")
+        os.symlink("new", "old")
+
+        # Non-UTF-8 directory beneath an excluded folder must not break discovery.
+        bad_dir = os.path.join(os.fsencode(self.root), b"excluded", b"bad\xff")
+        os.makedirs(bad_dir)
+        with open(os.path.join(bad_dir, b"dev.toml"), "wb") as f:
+            f.write(b"not valid toml =\n")
+
+        env = {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
+        data = json.loads(self.ok("list", "--json", env=env))
+        self.assertEqual([p["name"] for p in data["projects"]], ["new"])
+
+    # @mara verifies REQ-PROJECT-FOUND
+    def test_unreadable_directory_fails_discovery(self):
+        self.write("dev.toml", "format = 1\n")
+        self.write("closed/dev.toml", 'format = 1\n[doctor]\nprograms = ["no-such-program"]\n')
+        os.chmod("closed", 0o000)
+        self.addCleanup(os.chmod, os.path.join(self.root, "closed"), 0o755)
+        ran = self.call("doctor")
+        self.assertEqual(ran.returncode, 2)
+        self.assertIn("cannot find projects", ran.stderr)
+
+    # @mara verifies REQ-EXTENSION
+    # @mara verifies REQ-PROJECT-FOUND
+    def test_extension_dispatch_matches_excluded_fixture_and_ignores_unrelated_broken_project(self):
+        self.write("dev.toml", 'format = 1\nexclude = ["fixtures/**"]\n[task]\nnpm = "echo root-npm"\n')
+        self.write("fixtures/a/dev.toml", "format = 1\n")
+        self.write("web/dev.toml", 'format = 1\n[task]\nt = "echo web"\n')
+        self.write("broken/dev.toml", "not valid toml =\n")
+        self.assertEqual(self.ok("npm", cwd="fixtures/a"), "root-npm\n")
+        self.assertEqual(self.ok("t", cwd="web"), "web\n")
+
+    # @mara verifies REQ-PROJECT-SETTINGS
+    def test_release_plan_in_project_uses_root_release_settings(self):
+        self.write("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nread_version = "echo 0.1.0"\n')
+        self.write("server/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        git("add", "dev.toml", "server/dev.toml")
+        git("commit", "-qm", "feat: start")
+        shown = self.ok("release", "plan", cwd="server")
+        self.assertIn("current version: 0.1.0", shown)
