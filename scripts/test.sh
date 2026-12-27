@@ -2,7 +2,7 @@
 # Runs every test and checks that Mara finds a pass for each, or runs only the named ones of those
 # that use the built program. Writes the reports to `reports/`.
 set -eu
-cd "$(dirname "$0")/.."
+CDPATH='' cd -- "$(dirname -- "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
 rm -rf reports
 mkdir reports

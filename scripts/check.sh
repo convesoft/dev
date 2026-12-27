@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks and lints the Blood code. Advice counts as a failure too.
 set -eu
-cd "$(dirname "$0")/.."
+CDPATH='' cd -- "$(dirname -- "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 blood check

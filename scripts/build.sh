@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the program of a release as DIRECTORY/dev, with its licences and those of what it contains.
 # It is static, so it runs on every Linux with the kind of processor that this machine has: x86-64
-# or ARM64. This needs musl-dev and lld.
+# or ARM64. VERSION beside it holds what the program prints as its version, and its checksum, because
+# scripts/pack-npm.sh cannot run a program for another processor. This needs musl-dev and lld.
 # Usage: scripts/build.sh DIRECTORY
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
@@ -17,9 +18,9 @@ case "$(uname -sm)" in
 esac
 mkdir -p "$1"
 directory="$(realpath -- "$1")"
-cd "$(dirname "$0")/.."
+CDPATH='' cd -- "$(dirname -- "$0")/.."
 
-for name in dev THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
+for name in dev VERSION THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
 	if [ -d "$directory/$name" ]; then
 		echo "$directory/$name is a directory. Remove it, or name another directory." >&2
 		exit 1
@@ -42,7 +43,8 @@ blood="$(dirname "$(readlink -f "$(command -v blood)")")"
 	cat /usr/share/doc/musl-dev/copyright
 } >"$new/THIRD-PARTY-NOTICES.txt"
 cp LICENSE-APACHE LICENSE-MIT "$new"
+{ "$new/dev" --version; sha256sum <"$new/dev"; } >"$new/VERSION"
 # A rename replaces a file in one step. The program comes last, so it never lacks its licences.
-for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT dev; do
+for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT VERSION dev; do
 	mv -fT "$new/$name" "$directory/$name"
 done

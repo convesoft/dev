@@ -1,11 +1,13 @@
 """Checks how `dev` is installed."""
 import os
 import pathlib
+import shutil
 import subprocess
 
 from support import DevTest
 
-INSTALL = pathlib.Path(__file__).resolve().parents[2] / "scripts/install.sh"
+SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "scripts"
+INSTALL = SCRIPTS / "install.sh"
 
 
 class Install(DevTest):
@@ -43,3 +45,22 @@ class Install(DevTest):
         broken.chmod(0o755)
         self.assertNotEqual(self.install(env={**os.environ, "HOME": os.getcwd()}).returncode, 0)
         self.assertEqual((os.listdir("bin"), installed.read_bytes()), (["dev"], before))
+
+    def test_scripts_run_in_their_own_repository(self):
+        """CDPATH must not lead `cd` elsewhere. test_npm.py checks the scripts for npm."""
+        folder = pathlib.Path(self.dir.name).resolve()
+        repository, elsewhere, tools = folder / "repository", folder / "elsewhere", folder / ".blood/bin"
+        shutil.copytree(SCRIPTS, repository / "scripts")
+        (elsewhere / "scripts").mkdir(parents=True)
+        tools.mkdir(parents=True)
+        # The first program that a script calls writes down where it runs, and ends the script.
+        for name in ("blood", "zban"):
+            (tools / name).write_text(f"#!/bin/sh\npwd -P >'{folder}/place'\nexit 1\n")
+            (tools / name).chmod(0o755)
+        environment = {**os.environ, "HOME": str(folder), "PATH": f"{tools}:{os.environ['PATH']}", "CDPATH": str(elsewhere)}
+        for name, *words in (["build", folder / "out"], ["install", folder / "out"], ["check"], ["check-assumptions"], ["test"]):
+            with self.subTest(name):
+                (folder / "place").write_text("nowhere")
+                ran = subprocess.run([f"scripts/{name}.sh", *words], cwd=repository, env=environment, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertEqual((folder / "place").read_text(), f"{repository}\n", ran.stderr)

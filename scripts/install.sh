@@ -4,7 +4,7 @@
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
 directory="$(realpath -m -- "${1:-$HOME/.local/bin}")"
-cd "$(dirname "$0")/.."
+CDPATH='' cd -- "$(dirname -- "$0")/.."
 
 mkdir -p "$directory"
 new="$(mktemp "$directory/.dev.XXXXXXXX")"

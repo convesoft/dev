@@ -12,5 +12,6 @@
 - [Setup](setup.mara.md) covers checkouts, worktrees and T3 Code.
 - [Machine queue](queue.mara.md) covers weights, slots, limits and the guard.
 - [Releases](releases.mara.md) covers versions, tags, notes and publishing.
+- [npm](npm.mara.md) covers the npm packages, their launcher and how they are published.
 - [Adapters](adapters.mara.md) covers external programs that supply language knowledge.
 - [Decisions](decisions.mara.md) covers architecture and risks that span topics.

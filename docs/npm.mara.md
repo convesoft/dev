@@ -1,0 +1,124 @@
+# npm
+
+`npm install -g @convesoft/dev` installs `dev`. Three packages share each version:
+
+| Package | Content |
+| --- | --- |
+| `@convesoft/dev-linux-x64` | The static program for x86-64 |
+| `@convesoft/dev-linux-arm64` | The static program for ARM64 |
+| `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it |
+
+npm installs only the platform package that fits the machine.
+
+```sh
+scripts/build.sh dist/x86_64                             # on x86-64, and dist/arm64 on ARM64
+scripts/pack-npm.sh dist                                 # both become dist/npm/*.tgz
+scripts/publish-npm.sh 0.3.0 dist/npm --dry-run          # shows what it would publish
+scripts/publish-npm.sh 0.3.0 dist/npm                    # publishes it
+```
+
+As the `publish` command of `[release]`, this is `scripts/publish-npm.sh {version} dist/npm`. Both scripts start npm through `scripts/npm.sh`, which drops the settings in the environment that change what a command does, such as `npm_config_tag`. What the registry has is asked with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the script then refuses it.
+
+npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login.
+
+## Requirements
+
+---
+
+<a id="01MAVHNQMXMAPT45R55YFP927S"></a>
+
+### Pack one package for each platform
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-PACKAGES |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`scripts/pack-npm.sh` packs a program for x86-64, one for ARM64, and the main package, which depends optionally on exactly this version of both. Each package has both licences, and each program has its third-party notices. The version is the one that the program for this machine prints. The script refuses a program for another processor. It also refuses one if the file `VERSION` beside it, from `scripts/build.sh`, does not name this version and the checksum of the program. A refusal leaves the packages of an earlier run in place. The same input packed again with the same npm gives the same bytes.
+
+---
+
+<a id="01MAVHNQMX24EHDNRWGPQH848R"></a>
+
+### Hide the launcher from the caller and the program
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-TRANSPARENT |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
+
+The program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
+
+---
+
+<a id="01MAVHNQMXAGHY5S6P9GAFTSW8"></a>
+
+### Explain a missing program
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-MISSING |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+Without the package for its platform in exactly its own version, or on a platform without one, the installed command prints what is wrong and what to do, and exits with 127.
+
+---
+
+<a id="01MAVHNQMXXF03PGXEXX2WJVQM"></a>
+
+### Publish to npm in an order that can be repeated
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-PUBLISH |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+`scripts/publish-npm.sh` publishes the main package after npm shows both others. It skips a package that npm has with the same content. If npm has one with other content, or shows no checksum for it, the script stops before it publishes anything. It also stops if npm does not answer a question. A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. The registry is always `registry.npmjs.org`. With `--dry-run`, it publishes nothing.
+
+## Decisions
+
+---
+
+<a id="01MAVHNQMXCPB19Z3NNAK35V0M"></a>
+
+### Start the program from a shell script
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-LAUNCHER |
+| Status | Draft |
+| Accepts | [RISK-NPM-ENVIRONMENT](#01MAVHNQMXJMFA3MGCGXYVVJC7) |
+| Justifies | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
+
+The launcher is a `/bin/sh` script that ends in `exec`, so it works with every version of Node.
+
+Rejected:
+
+- `process.execve` of Node: it needs Node 22.15 or later. Node also stops ignoring signals that the caller ignored, as `nohup` does, ignores SIGPIPE, raises the limit of open files and changes arguments that are not UTF-8. The program inherits all of that.
+- A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
+- An install script that replaces the launcher with the program: many people turn install scripts off.
+
+## Risks
+
+---
+
+<a id="01MAVHNQMXJMFA3MGCGXYVVJC7"></a>
+
+### The shell drops some environment variables
+
+| Type | Risk |
+| --- | --- |
+| ID | RISK-NPM-ENVIRONMENT |
+| Status | Draft |
+| Kind | Operational |
+| Threatens | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
+
+Dash, which is `/bin/sh` on Debian and Ubuntu, does not pass on a variable whose name is not a shell name, such as `a.b` or a function that Bash exported. A shell can also set or correct `PWD`, `OLDPWD` and `SHLVL`, and drop `_`. The program from the GitHub release has no launcher and gets everything.
