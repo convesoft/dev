@@ -1,25 +1,31 @@
 ---
-title: "Version 0.3: release one version per repository"
-status: draft
+title: "Version 0.3: release one version per repository, also on ARM and npm"
+status: in-progress
 type: epic
-priority: deferred
 blocked_by:
   - dev-1e4ee0
 created_at: 2026-12-26T21:57:15Z
 ---
 
-Goal: zban ships a release with `dev` and no longer has Nx. Then berth, nx-rust and mara release with it.
+Goal: zban ships a release with `dev` and no longer has Nx. Then berth, nx-rust and mara release with it. `dev` itself is public, runs on ARM64 and installs from GitHub or npm.
 
 Items: REQ-RELEASE-PLAN, REQ-RELEASE-APPLY, REQ-RELEASE-OVERRIDE, REQ-RELEASE-PUBLISH, REQ-RELEASE-RESUME, REQ-RELEASE-TAG-COMMIT, REQ-RELEASE-ARGUMENTS, REQ-RELEASE-DRY-RUN, ADR-RELEASE-FACTS, ADR-TAG-FIRST, ADR-RELEASE-REVIEW, ADR-RELEASE-OVERRIDE.
 
-Split this issue when the operator starts the version. Changes to code that tags or publishes need `thermo-nuclear-review`.
+Changes to code that tags or publishes need `thermo-nuclear-review`.
 
-## Open questions
+## Decisions of the operator
 
-- How do commits change a version below 1.0.0, and what is the first version without a tag?
-- How does `publish` recognize a manifest version that nobody wants to release, such as zban's private `0.0.0` in `package.json`?
-- Where do files built on other platforms come from? zban and berth build theirs in separate CI jobs before publishing.
-- Does `dev` call the `gh` program or the GitHub API?
-- Does `dev` open the release pull request, or does the caller? The draft requires the pull request but not who opens it.
-- What does `publish` do with uncommitted changes, or outside the default branch?
-- The introduction of the draft replaced Berth before Nx, but its roadmap removes Nx from zban here and Berth in 0.4. This plan follows the roadmap.
+- Below 1.0.0, a breaking change raises the middle number and everything else the last one. The caller can name a version.
+- The manifest version `0.0.0` means "never release".
+- CI builds and tests the files for other platforms. `dev` only publishes them.
+- `dev` calls the `gh` program.
+- The caller opens the release pull request, not `dev`.
+- `publish` refuses uncommitted changes and a commit that is not on the default branch.
+- There is no 0.2.2. ARM64 ships with 0.3.0.
+- The repository becomes public under Apache-2.0 or MIT, like the operator's other projects.
+- `dev` is also published on npm.
+- Publishing 0.3.0 needs the operator's yes.
+
+## Order
+
+The Blood upgrade comes first. ARM64 and the licences follow side by side, then `plan`, `apply` and `publish`, one pull request each. zban moves to `dev release` after 0.3.0, then berth, nx-rust and mara. Each of those needs a plan that the operator agrees to and a thread in that project.

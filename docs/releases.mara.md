@@ -100,7 +100,7 @@ tag = "{project}-v{version}"
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-For each package whose manifest version has no finished release, `dev release publish` creates and pushes the tag, runs `publish`, and then creates the GitHub release with its notes and `assets`.
+For each package whose manifest version is not `0.0.0` and has no finished release, `dev release publish` creates and pushes the tag, runs `publish`, and then creates the GitHub release with its notes and `assets`.
 
 ---
 

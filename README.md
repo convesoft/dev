@@ -57,7 +57,7 @@ dev doctor                     # names the programs of [doctor] that are missing
 )
 ```
 
-Run it again to update. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.24 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+Run it again to update. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
 
 ## Release
 
