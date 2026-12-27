@@ -55,6 +55,15 @@ jobs:
       - name: Install musl for the static build
         run: sudo apt-get update -q && sudo apt-get install -yq musl-dev lld
       - uses: ./.github/actions/tools
+      # Spares the checks from failed downloads. `mara code add` and scripts/lint-workflows.sh fetch what
+      # is missing or does not match its pinned checksum. No step but the checks uses these files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/mara
+            ~/.cache/dev-lint
+          key: checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mara/config.toml', '.github/tools/package-lock.json', 'scripts/lint-workflows.sh') }}
+          restore-keys: checks-${{ runner.os }}-${{ runner.arch }}-
       - name: Fetch the grammars that .mara/config.toml pins
         run: |
           # GitHub sometimes answers a download with 503.

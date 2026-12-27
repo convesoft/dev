@@ -6,7 +6,12 @@ Where a plain command is not enough, a repository can declare an adapter in `dev
 - select affected tests
 - read or write package versions
 
-An extension is something else: a program that the operator calls through `dev`. `dev npm publish 1.2.3 dist/npm` runs the program `dev-npm` with the words `publish 1.2.3 dist/npm`. No repository declares it, and it needs no protocol.
+An extension is something else: a program that the operator calls through `dev`. `dev npm publish 1.2.3 dist/npm` runs the program `dev-npm` with the words `publish 1.2.3 dist/npm`. No repository declares it, and it needs no protocol. A repository can keep settings for it in `dev.toml`:
+
+```toml
+[extension.npm]
+client = "pnpm"
+```
 
 ## Requirements
 
@@ -46,6 +51,21 @@ An adapter reads a JSON request on standard input and writes a JSON answer on st
 - It also runs where there is no `dev.toml`. If there is one that is not valid, `dev` reports that and starts nothing, because a task could have this name.
 
 Without such a program, the call fails like that of any undeclared task. Only `dev npm` says how to install its program, and installs nothing itself. If the program cannot start, `dev` says why and exits with 126.
+
+---
+
+<a id="01MAW60REJNHJ5C1KPS2WQJKM7"></a>
+
+### Keep the settings of an extension in dev.toml
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-EXTENSION-SETTINGS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. No such table changes what `dev` does, and it needs no installed program.
 
 ## Decisions
 
@@ -89,3 +109,5 @@ Rejected:
 
 - npm support inside `dev`: it would bring in knowledge of one package manager.
 - Extensions declared in `dev.toml`: a declared command is already a task, and an extension must also work outside a repository.
+- A settings file for each extension: the root of a repository would get one more file for each.
+- `dev` passing the settings to the program: it would have to do so in a format of its own, and a direct call of `dev-npm` would lack them.
