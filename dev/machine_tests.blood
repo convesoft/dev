@@ -61,6 +61,7 @@ test "a wrong key or value makes the settings file invalid" {
     refuses("wait_exclusive_secs = 1.5", "wait_exclusive_secs")
     refuses("memory_high = 9", "memory_high")
     refuses("nest_under = [\"app\"]", "nest_under")
+    refuses("nest_under = [\"not a slice.slice\"]", "nest_under")
     refuses("env.PWD = \"/\"", "env.PWD")
     refuses("env.A = 1", "env.A")
     refuses("project = 1", "project")
@@ -70,6 +71,14 @@ test "a wrong key or value makes the settings file invalid" {
     refuses("project.a.cpu_weight = 10001", "project.a.cpu_weight")
     refuses("project.a.memory_high = \"big\"", "project.a.memory_high")
     refuses("slots = ", "line 1:")
+}
+
+// @mara verifies REQ-MACHINE-LIMITS
+test "a slice has a name that systemd accepts" {
+    for name in ["-.slice", "a.slice", "app-t3code-agents.slice", "app-a\\x2db.c_d:1.slice"] { std.test.assert_eq(name, "${is_slice(name)}", "true") }
+    let long = ""
+    for _ in 0..250 { long.push("a") }
+    for name in ["", "app", ".slice", "a.service", "not a slice.slice", "a/b.slice", "-a.slice", "a-.slice", "a--b.slice", "--.slice", "a@b.slice", "é.slice", "$long.slice"] { std.test.assert_eq(name, "${is_slice(name)}", "false") }
 }
 
 // @mara verifies REQ-MACHINE-LIMITS

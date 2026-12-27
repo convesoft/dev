@@ -99,12 +99,31 @@ run = "no-such-program"
 [task.nowhere]
 run = "echo ran"
 cwd = "gone"
+
+[task.stays]
+run = ["sh leave", "sh hold"]
+
+[task.masked]
+run = "python3 masked"
 """
 
 # Says that it runs, and ends when the file `end-NAME` exists.
 HOLD = """echo "$NAME" >>started
 until [ -e "end-$NAME" ]; do sleep .02; done
 echo "$NAME" >>ended"""
+
+# Leaves a process behind that calls `dev` when the next command of the list runs.
+LEAVE = """(until [ -e started ]; do sleep .02; done
+PROGRAM measure-now >late 2>&1; echo $? >status) </dev/null >/dev/null 2>&1 &"""
+
+# Says which signals wait for it. A shell cannot do that, because some clear the signal mask.
+MASKED = """import signal, time
+open("started", "a").write("masked\\n")
+end = time.monotonic() + 5
+while not signal.sigpending() and time.monotonic() < end:
+    time.sleep(0.01)
+print(*(int(number) for number in signal.sigpending()), file=open("pending", "w"))
+"""
 
 
 class Queue(DevTest):
@@ -115,6 +134,8 @@ class Queue(DevTest):
         self.repository(self.root, TASKS.replace("PROGRAM", shlex.quote(self.dev)))
         pathlib.Path("hold").write_text(HOLD)
         pathlib.Path("stubborn").write_text("trap '' TERM; echo stubborn >>started; echo $$ >pids; while :; do sleep .1; done")
+        pathlib.Path("leave").write_text(LEAVE.replace("PROGRAM", shlex.quote(self.dev)))
+        pathlib.Path("masked").write_text(MASKED)
         pathlib.Path("text").write_text("echo text\n")
         self.slots = pathlib.Path(self.root, "runtime", "queue")
         self.configure("slots = 1\n")
@@ -287,6 +308,22 @@ class Queue(DevTest):
                 self.assertEqual(self.run_dev("measure-now", DEV_SLOT=name).returncode, 75)
         self.assertFalse(self.slots.joinpath("1-99").exists())
 
+    # @mara verifies REQ-NESTED-SLOT
+    def test_process_left_behind_does_not_use_the_slot_of_the_next_command(self):
+        self.configure("slots = 1\nwait_exclusive_secs = 0\n")
+        stays = self.begin("next", self.dev, "stays", cwd=self.root)
+        self.until(lambda: self.names("status"), "the process left behind called dev")
+        self.assertEqual((self.names("status"), self.tickets()), (["75"], ["R S"]))
+        self.assertNotIn("measured", self.names("late"))
+        self.finish(stays, "next")
+
+    # @mara verifies REQ-QUEUE-FAILURE
+    def test_umask_of_one_call_does_not_lock_out_the_next(self):
+        ran = subprocess.run([self.dev, "now"], env=self.environment, umask=0o277, capture_output=True, text=True, timeout=30)
+        self.assertEqual((ran.stdout, ran.stderr), ("ran\n", ""))
+        ran = self.run_dev("measure-now")
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "measured\n", ""))
+
     # @mara verifies REQ-WAIT-SIGNALS
     def test_signal_ends_the_wait(self):
         first = self.begin("first")
@@ -312,21 +349,24 @@ class Queue(DevTest):
         self.assertEqual(len(self.tickets()), 1)
 
     # @mara verifies REQ-WAIT-SIGNALS
+    # @mara verifies REQ-SIGNALS
     def test_ignored_or_blocked_signal_does_not_end_the_wait(self):
         ignored = lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)
         blocked = lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP])
-        for name, prepare in (("ignored", ignored), ("blocked", blocked)):
+        for name, task, prepare in (("ignored", "held", ignored), ("blocked", "masked", blocked)):
             with self.subTest(name):
                 first = self.begin(f"before-{name}")
                 self.until(lambda: f"before-{name}" in self.names("started"), "the first runs")
-                waiting = self.begin(name, preexec_fn=prepare)
+                waiting = self.begin(name, self.dev, task, preexec_fn=prepare)
                 self.until_queued(2)
                 waiting.send_signal(signal.SIGHUP)
                 time.sleep(0.3)
                 self.assertEqual([ticket[0] for ticket in self.tickets()], ["R", "W"])
                 self.finish(first, f"before-{name}")
-                self.until(lambda: name in self.names("started"), "the second runs")
                 self.finish(waiting, name)
+        # The blocked signal went on to the command, which inherits the block. What it does then is its own choice.
+        self.assertEqual(self.names("pending"), [str(int(signal.SIGHUP))])
+        self.assertIn("ignored", self.names("ended"))
 
     def check_stubborn(self, task, slot=True):
         """After SIGTERM, the command of `task` is killed in time, and never runs without its slot."""
@@ -475,6 +515,15 @@ class Queue(DevTest):
         self.assertRegex(self.run_dev("outer").stdout, r"^machine task\n")
         self.assertEqual(self.run_dev("env", "--variant", "light").stdout, "task\nslot\n")
         self.assertEqual(self.run_dev("tool").stdout, "found\n")
+        # `dev doctor` looks where these commands do.
+        with open("dev.toml", "a") as file:
+            file.write('[doctor]\nprograms = ["tool"]\n')
+        ran = self.run_dev("doctor")
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        # The PATH of dev.toml wins, as it does for a task.
+        text = pathlib.Path("dev.toml").read_text()
+        pathlib.Path("dev.toml").write_text(text.replace("format = 1\n", 'format = 1\nenv.PATH = "/bin"\n'))
+        self.assertEqual(self.run_dev("doctor").returncode, 1)
 
     # @mara verifies REQ-DOCTOR
     def test_doctor_reports_invalid_settings(self):

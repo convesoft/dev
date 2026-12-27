@@ -4,6 +4,7 @@
 | --- | --- |
 | `dev <task>` | Run a declared task |
 | `dev exec <command>` | Run any command in the [queue](queue.mara.md) of this machine |
+| `dev <name>` | Run the [extension](adapters.mara.md) `dev-<name>`, if no task has that name |
 | `dev list` | Show tasks and variants |
 | `dev status` | Show the [running and queued tasks](queue.mara.md) of this machine |
 | `dev setup` | Prepare a checkout or worktree |
@@ -48,7 +49,7 @@ A command runs in the repository root, even if you call `dev` from another direc
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name is an error, and no process starts.
+`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name starts nothing in the repository. It runs an [extension](adapters.mara.md) if one has that name, and is an error otherwise.
 
 ---
 
@@ -185,7 +186,7 @@ With `--plan --json`, it prints the same steps as JSON, with the steps that must
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a task of this repository would not find. It also reports an invalid [settings file](queue.mara.md) of the machine. It exits with 1 if a program is missing or that file is invalid, and starts none of the programs. Without a `[doctor]` section, it checks no programs.
+`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a queued task of this repository would not find, with the `PATH` of `dev.toml` or else of the [settings file](queue.mara.md) of the machine. It also reports an invalid settings file. It exits with 1 if a program is missing or that file is invalid, and starts none of the programs. Without a `[doctor]` section, it checks no programs.
 
 ```toml
 [doctor]
