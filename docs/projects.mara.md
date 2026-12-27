@@ -72,7 +72,7 @@ Every folder below the root with a `dev.toml` is a project, and its path from th
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project, and can be given several times. Projects run side by side by the rules for the [members of a group](task-order.mara.md). `dev list` includes the projects and their tasks.
+At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project, and can be given several times. `--root` selects the repository's own task, also together with `--project`. Projects run side by side by the rules for the [members of a group](task-order.mara.md). `dev list` includes the projects and their tasks.
 
 ---
 
@@ -132,7 +132,7 @@ A project declares its tasks in the `dev.toml` in its `path`. A task without `cw
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A `needs` entry can name a task of another project. The root is the project `"."`. If that other project is affected, so is this one.
+A `needs` entry can name a task of another project. With `root = true` in place of `project`, it names a task of the root. If that other project is affected, so is this one.
 
 ---
 
