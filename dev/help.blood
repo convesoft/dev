@@ -20,6 +20,8 @@ pub fn general() -> str {
       dev release plan [--json] [--version VERSION | --pre LABEL]
       dev release apply [--dry-run] [--version VERSION | --pre LABEL]
       dev release publish [--dry-run] [-- ARGUMENT...]
+      dev hook install [--dry-run]
+      dev hook uninstall [--dry-run]
       dev --version
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]

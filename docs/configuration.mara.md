@@ -40,7 +40,7 @@ affected = "pnpm nx affected -t lint --base={base}"
 | `affected` | [Command used instead of `run` with `--affected`](projects.mara.md) |
 | `weight` | [How the task shares the machine](queue.mara.md) |
 
-`[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).
+`[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md), `[guard]` in [Machine queue](queue.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).
 
 A string is one command. A list holds several commands, never the words of one. Put pipelines and other shell logic in a script.
 

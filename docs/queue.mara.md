@@ -16,6 +16,36 @@ Machine limits stay in one file per machine, outside repositories. A repository 
 refuse = ["cargo build", "cargo test", "cargo nextest"]
 ```
 
+`dev hook install` adds a hook to Claude Code, Codex and Antigravity. Before each shell command, the hook looks for the `dev.toml` of the directory in which the command would run. It refuses a command that starts with the words of an entry in `refuse`. The agent then reads which task to call:
+
+```text
+This repository runs `cargo build` through dev. Run `dev build` instead. Arguments for the command go after `--`. `dev list` shows every task.
+```
+
+An entry without `/` matches the file name of the program, so `cargo build` also matches `~/.cargo/bin/cargo build`. An entry with `/` matches the end of its path.
+
+The hook reads lists, pipes, subshells, `$(...)`, loops and conditions, and follows `cd`. It sees through variable assignments, `sh -c` and these wrappers: `env`, `timeout`, `nice`, `ionice`, `taskset`, `stdbuf`, `time`, `exec`, `sudo`, `nohup`, `setsid`, `command` and `berth`.
+
+It guides agents that cooperate and is no security boundary. These commands run:
+
+- A command in backquotes, in a here-document, or below `eval`, `xargs`, `find -exec` or another program.
+- A command with other words in between, such as `cargo --locked build` for the entry `cargo build`.
+- A command after a `cd` to a directory that only the shell knows, such as `cd "$DIR"`.
+- What a script or a function runs.
+- A line with an open quote or group.
+
+`dev hook install` writes to these files, if the directory of the agent exists:
+
+| Agent | File |
+| --- | --- |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex | `hooks.json` in `$CODEX_HOME` or `~/.codex` |
+| Antigravity | `config/hooks.json` in `$GEMINI_HOME` or `~/.gemini`, and in each Antigravity profile of T3 Code below `$T3CODE_HOME` or `~/.t3` |
+
+Codex runs a new or changed hook only after you trust it: run `/hooks` in Codex once. Codex stores that trust by the position of a hook. If `dev hook uninstall` moves other hooks, it says so, and you trust those again.
+
+Run `dev hook install` again after you add an agent or a T3 Code profile, or install `dev` in another place.
+
 ## Requirements
 
 ---
@@ -207,11 +237,11 @@ Before a command starts in its scope, `dev` sets the configured CPU weight and s
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-GUARD-REFUSE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names `dev` instead. It never rewrites a command.
+The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names the call of `dev` that runs it, or `dev list` if no task does. It never rewrites a command, and it lets calls of `dev` run.
 
 ---
 
@@ -222,11 +252,11 @@ The agent hook refuses a direct command that the repository lists in `[guard] re
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-GUARD-OPEN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 
-If the agent hook fails, the agent's command runs unchanged.
+If the agent hook fails, the agent's command runs unchanged. The hook then exits with status 0 and prints nothing. Examples are an event that it cannot read, a missing or invalid `dev.toml`, and an unknown agent.
 
 ---
 
@@ -237,7 +267,7 @@ If the agent hook fails, the agent's command runs unchanged.
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-GUARD-INSTALL |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 

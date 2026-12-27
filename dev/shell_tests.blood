@@ -1,0 +1,92 @@
+namespace dev.shell
+
+/// The commands of `line` in `/r`, each as its words, with the directory in front if it is another.
+fn read(line: str) -> str {
+    let shown: Vec<str> = []
+    for found in commands(line, "/r", .Some("/home/me")) {
+        let words = std.text.join(found.words, "_")
+        shown.push(if found.dir == "/r" { words } else { "${found.dir}: $words" })
+    }
+    std.text.join(shown, " | ")
+}
+
+fn reads(cases: [(str, str)]) needs { std.test.Asserts } {
+    for (line, want) in cases { std.test.assert_eq(line, read(line), want) }
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "each command of a list is found" {
+    reads([
+        ("a b", "a_b"),
+        ("a && b || c; d & e | f\ng", "a | b | c | d | e | f | g"),
+        ("a \\\n b # c; d\ne", "a_b | e"),
+        ("(a; b) && { c; }", "a | b | c"),
+        ("if a; then b; else c; fi", "a | b | c"),
+        ("for x in 1 2; do a $$x; done", "for_x_in_1_2 | a_$$x"),
+        ("x=$$(a b) c \"$$(d)\"", "a_b | d | c_$$(d)"),
+        ("a <(b c)", "a | b_c"),
+        ("", ""),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "text that is no command is left alone" {
+    reads([
+        ("echo 'a && b' \"c; d\" e\\;f", "echo_a && b_c; d_e;f"),
+        ("cat <<'E' >f\na b\nE\nc", "cat | c"),
+        ("cat <<-E\n\ta\n\tE\nc", "cat | c"),
+        ("git commit -m \"$$(cat <<'E'\nDon't a; b\nE\n)\" && c", "cat | git_commit_-m_$$(cat <<'E'\nDon't a; b\nE\n) | c"),
+        ("a <<<b 2>&1 >c &>d 2>/dev/null e", "a_e"),
+        ("x=(a b) c", "c"),
+        ("echo $$((1 << 2)) $${x:-a; b} $$'it\\'s' `a; b`", "echo_$$((1 << 2))_$${x:-a; b}_$$'it\\'s'_`a; b`"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-OPEN
+test "a line that cannot be read has no commands" {
+    for line in ["a 'b", "a \"b", "a $$(b", "a $${b", "a `b", "a $$((1", "a $$'b", "a \"\\"] { std.test.assert_eq(line, read(line), "") }
+    let deep = ""
+    for _ in 0..200 { deep.push("$$(") }
+    assert read(deep) == ""
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "assignments and wrappers are seen through" {
+    reads([
+        ("A=1 B= a b", "a_b"),
+        ("A=1", ""),
+        ("env -i -u X A=1 a", "a"),
+        ("env -S 'a b' c", "a_b_c"),
+        ("timeout -k 5 --signal=INT 60 a b", "a_b"),
+        ("/usr/bin/time -v nice -n 5 ionice -c3 nohup a", "a"),
+        ("time ! stdbuf -oL a", "a"),
+        ("berth --exclusive -- a b", "a_b"),
+        ("command a; command -v b", "a"),
+        ("timeout", ""),
+        ("env -u", ""),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "the text of a shell is read too" {
+    reads([
+        ("bash -lc 'a b && c'", "bash_-lc_a b && c | a_b | c"),
+        ("sh -eu -o pipefail -c \"sh -c 'a'\"", "sh_-eu_-o_pipefail_-c_sh -c 'a' | sh_-c_a | a"),
+        ("bash -x run.sh a", "bash_-x_run.sh_a | run.sh_a"),
+        ("bash", "bash"),
+    ])
+}
+
+// @mara verifies REQ-GUARD-REFUSE
+test "cd names the directory of the next commands" {
+    reads([
+        ("cd x && a; cd ../y; b", "cd_x | /r/x: a | /r/x: cd_../y | /r/y: b"),
+        ("cd ~/x && a", "cd_~/x | /home/me/x: a"),
+        ("cd && a", "cd | /home/me: a"),
+        ("(cd x; a); b", "cd_x | /r/x: a | b"),
+        ("cd /x && bash -c 'cd y; a'", "cd_/x | /x: bash_-c_cd y; a | /x: cd_y | /x/y: a"),
+        ("env -C x a", "/r/x: a"),
+        ("cd \"$$X\" && a; cd /b && c", "cd_$$X | /b: c"),
+        ("cd - && a", "cd_-"),
+    ])
+}

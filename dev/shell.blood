@@ -1,0 +1,388 @@
+/// Finds the plain commands in a line for a POSIX shell or Bash, without running anything.
+///
+/// It guides cooperative agents and is no security boundary. It reads quotes, redirects,
+/// here-documents, lists, subshells and `$(...)`, but expands nothing. What it cannot read has no
+/// commands.
+namespace dev.shell
+
+/// How deep substitutions and `sh -c` can nest.
+const DEPTH: u64 = 16
+
+/// A command without its variable assignments and wrappers. `dir` is where it starts.
+@derive(std.Eq, std.Show)
+pub struct Direct { pub dir: str, pub words: Vec<str> }
+
+/// The line has an open quote or group, or nests too deep.
+@derive(Copy)
+struct Unreadable {}
+
+/// `Enter` and `Leave` enclose the commands of a subshell, whose `cd` ends with it.
+enum Event { Run { words: Vec<str> }, Enter, Leave }
+
+struct Heredoc { end: str, tabs: bool }
+
+struct Reader { text: Vec<u8>, at: u64 = 0, events: Vec<Event> = [] }
+
+fn Reader.peek(r: Reader, ahead: u64) -> u8 { r.text.get_cloned(r.at + ahead) ?? 0 }
+
+fn Reader.ended(r: Reader) -> bool { r.at >= r.text.len() }
+
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' }
+
+fn Reader.flush(mut r: Reader, mut words: Vec<str>) {
+    let done = std.mem.replace(mut words, [])
+    if !done.is_empty() { r.events.push(.Run { words: done }) }
+}
+
+/// Moves behind the next `end`, over what a backslash escapes if `escapes`.
+fn Reader.skip_to(mut r: Reader, end: u8, escapes: bool) fails { Unreadable } {
+    while !r.ended() {
+        let c = r.peek(0)
+        r.at += 1
+        if c == end { return }
+        if escapes && c == '\\' { r.at += 1 }
+    }
+    fail Unreadable {}
+}
+
+/// Moves behind the bodies of `pending`, which start on this line.
+fn Reader.skip_heredocs(mut r: Reader, mut pending: Vec<Heredoc>) {
+    for doc in std.mem.replace(mut pending, []) {
+        while !r.ended() {
+            let start = r.at
+            while !r.ended() && r.peek(0) != '\n' { r.at += 1 }
+            let end = r.at
+            r.at += 1
+            if doc.tabs { while start < end && r.text[start] == '\t' { start += 1 } }
+            if r.text.slice(start, end) == std.bytes.of_str(doc.end) { break }
+        }
+    }
+}
+
+/// Reads commands to the end, or to the `)` that closes a substitution.
+fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
+    if depth > DEPTH { fail Unreadable {} }
+    let words: Vec<str> = []
+    let pending: Vec<Heredoc> = []
+    let parens: u64 = 0
+    // The next word is the target of a redirect, or the end mark of a here-document.
+    let target = false
+    let heredoc: Option<bool> = .None
+    while !r.ended() {
+        let c = r.peek(0)
+        if is_blank(c) {
+            r.at += 1
+        } else if c == '\\' && r.peek(1) == '\n' {
+            r.at += 2
+        } else if c == '#' {
+            while !r.ended() && r.peek(0) != '\n' { r.at += 1 }
+        } else if c == '<' || c == '>' || (c == '&' && r.peek(1) == '>') {
+            if c == '&' { r.at += 1 }
+            if r.peek(1) == '(' {
+                // The list below reads the commands of `<(...)`.
+                r.at += 1
+                continue
+            }
+            target = true
+            if c == '<' && r.peek(1) == '<' && r.peek(2) != '<' {
+                r.at += 2
+                let tabs = r.peek(0) == '-'
+                if tabs { r.at += 1 }
+                heredoc = .Some(tabs)
+                continue
+            }
+            while r.peek(0) == '<' || r.peek(0) == '>' || r.peek(0) == '&' || r.peek(0) == '|' { r.at += 1 }
+        } else if c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' {
+            r.flush(mut words)
+            r.at += 1
+            target = false
+            heredoc = .None
+            if c == '\n' {
+                r.skip_heredocs(mut pending)
+            } else if c == '(' {
+                parens += 1
+                r.events.push(.Enter)
+            } else if c == ')' {
+                if parens > 0 {
+                    parens -= 1
+                    r.events.push(.Leave)
+                } else if nested {
+                    return
+                }
+            }
+        } else {
+            let start = r.at
+            let word = r.word(depth)?
+            if heredoc is .Some(tabs) {
+                pending.push(Heredoc { end: word, tabs })
+            } else if !target && !is_descriptor(r, start) {
+                words.push(word)
+            }
+            target = false
+            heredoc = .None
+        }
+    }
+    if nested { fail Unreadable {} }
+    r.flush(mut words)
+}
+
+/// Whether the text from `start` is the number before a redirect, as in `2>`.
+fn is_descriptor(r: Reader, start: u64) -> bool {
+    for i in start..r.at { if r.text[i] < '0' || r.text[i] > '9' { return false } }
+    r.peek(0) == '<' || r.peek(0) == '>'
+}
+
+/// Reads one word without its quotes. Expansions stay as written.
+fn Reader.word(mut r: Reader, depth: u64) -> str fails { Unreadable } {
+    let word = std.bytes.Bytes.new()
+    while !r.ended() {
+        let c = r.peek(0)
+        if is_blank(c) || c == '\n' || c == ';' || c == '&' || c == '|' || c == '<' || c == '>' || c == ')' { break }
+        if c == '(' {
+            // `name=(...)` is a list of values. Another `(` starts a subshell or a function.
+            let so_far = word.view_of()
+            if so_far.len() == 0 || so_far[so_far.len() - 1] != '=' { break }
+            r.at += 1
+            let known = r.events.len()
+            r.list(true, depth + 1)?
+            while r.events.len() > known { let _ = r.events.pop() catch { NotFound {} => break } }
+        } else if c == '\'' {
+            let start = r.at + 1
+            r.at = start
+            r.skip_to('\'', false)?
+            word.push_bytes(r.text.slice(start, r.at - 1))
+        } else if c == '"' {
+            r.at += 1
+            r.quoted(mut word, depth)?
+        } else if c == '\\' {
+            if r.peek(1) != '\n' && r.at + 1 < r.text.len() { word.push_byte(r.peek(1)) }
+            r.at += 2
+        } else {
+            r.expansion(mut word, false, depth)?
+        }
+    }
+    word.to_str() catch { std.Malformed { .. } => fail Unreadable {} }
+}
+
+/// Reads to the closing double quote.
+fn Reader.quoted(mut r: Reader, mut word: std.bytes.Bytes, depth: u64) fails { Unreadable } {
+    while !r.ended() {
+        let c = r.peek(0)
+        if c == '"' {
+            r.at += 1
+            return
+        }
+        if c == '\\' {
+            let next = r.peek(1)
+            if next != '$' && next != '`' && next != '"' && next != '\\' && next != '\n' { word.push_byte('\\') }
+            if next != '\n' && r.at + 1 < r.text.len() { word.push_byte(next) }
+            r.at += 2
+        } else {
+            r.expansion(mut word, true, depth)?
+        }
+    }
+    fail Unreadable {}
+}
+
+/// Reads one byte, or the whole expansion that starts there, and adds it as written.
+fn Reader.expansion(mut r: Reader, mut word: std.bytes.Bytes, quoted: bool, depth: u64) fails { Unreadable } {
+    let start = r.at
+    let c = r.peek(0)
+    let next = r.peek(1)
+    r.at += 1
+    if c == '`' {
+        r.skip_to('`', true)?
+    } else if c == '$' && next == '(' && r.peek(1) == '(' {
+        // Arithmetic has no commands and no quotes.
+        let open: u64 = 0
+        loop {
+            if r.ended() { fail Unreadable {} }
+            if r.peek(0) == '(' { open += 1 }
+            if r.peek(0) == ')' { open -= 1 }
+            r.at += 1
+            if open == 0 { break }
+        }
+    } else if c == '$' && next == '(' {
+        r.at += 1
+        r.events.push(.Enter)
+        r.list(true, depth + 1)?
+        r.events.push(.Leave)
+    } else if c == '$' && next == '{' {
+        r.at += 1
+        r.braces(quoted, depth + 1)?
+    } else if c == '$' && next == '\'' && !quoted {
+        r.at += 1
+        r.skip_to('\'', true)?
+    }
+    word.push_bytes(r.text.slice(start, std.num.min(r.at, r.text.len())))
+}
+
+/// Moves behind the `}` of `${...}`.
+fn Reader.braces(mut r: Reader, quoted: bool, depth: u64) fails { Unreadable } {
+    if depth > DEPTH { fail Unreadable {} }
+    let unused = std.bytes.Bytes.new()
+    while !r.ended() {
+        let c = r.peek(0)
+        if c == '$' || c == '`' {
+            r.expansion(mut unused, quoted, depth)?
+            continue
+        }
+        r.at += 1
+        if c == '}' { return }
+        if c == '\\' { r.at += 1 }
+        if c == '"' { r.quoted(mut unused, depth)? }
+        if c == '\'' && !quoted { r.skip_to('\'', false)? }
+    }
+    fail Unreadable {}
+}
+
+/// The last part of a path.
+pub fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether `word` sets a variable, as in `NAME=value`.
+fn is_assignment(word: str) -> bool {
+    let first = true
+    for c in word.chars() {
+        if c == '=' { return !first }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if !letter && (first || c < '0' || c > '9') { return word.contains("+=") && !first && c == '+' }
+        first = false
+    }
+    false
+}
+
+/// `dir` after `cd` to `path`. `None` if only the shell knows it.
+fn enter(dir: Option<str>, path: str, home: Option<str>) -> Option<str> {
+    if path.contains("$") || path.contains("`") || path == "-" { return .None }
+    if path == "~" || path.starts_with("~/") {
+        let .Some(own) = home else { return .None }
+        return .Some(std.path.normalize("$own${path[1..path.len()]}"))
+    }
+    if path.starts_with("/") { return .Some(std.path.normalize(path)) }
+    let .Some(base) = dir else { return .None }
+    .Some(std.path.normalize(std.path.join(base, path)))
+}
+
+/// Where the shell is after `words`, a command that starts in `dir`.
+fn after(words: Vec<str>, dir: Option<str>, home: Option<str>) -> Option<str> {
+    if words[0] is "pushd" | "popd" { return .None }
+    if words[0] != "cd" { return dir.clone() }
+    for word in words[1..words.len()] {
+        if word is "-P" | "-L" | "-e" | "-@" | "--" { continue }
+        return enter(dir, word, home)
+    }
+    enter(dir, "~", home)
+}
+
+/// The options of a wrapper that take the next word as their value, and how many words stand
+/// between its options and the command. `None` for a program that is no wrapper.
+fn wrapper(program: str) -> Option<(Vec<str>, u64)> {
+    match program {
+        "env" => .Some((["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], 0)),
+        "timeout" => .Some((["-s", "--signal", "-k", "--kill-after"], 1)),
+        "nice" => .Some((["-n", "--adjustment"], 0)),
+        "ionice" => .Some((["-c", "--class", "-n", "--classdata"], 0)),
+        "taskset" => .Some(([], 1)),
+        "stdbuf" => .Some((["-i", "--input", "-o", "--output", "-e", "--error"], 0)),
+        "time" => .Some((["-f", "--format", "-o", "--output"], 0)),
+        "exec" => .Some((["-a"], 0)),
+        "sudo" => .Some((["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-D", "--chdir"], 0)),
+        "nohup" | "setsid" | "command" | "berth" => .Some(([], 0)),
+        _ => .None,
+    }
+}
+
+fn is_keyword(word: str) -> bool {
+    word is "!" | "{" | "}" | "if" | "then" | "elif" | "else" | "fi" | "while" | "until" | "do" | "done" | "esac"
+}
+
+/// Adds what `words` runs in `dir`, below keywords, assignments, wrappers and `sh -c`.
+fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Option<str>, depth: u64) {
+    let dir = start.clone()
+    let i: u64 = 0
+    while i < words.len() {
+        if is_keyword(words[i]) || is_assignment(words[i]) {
+            i += 1
+            continue
+        }
+        let program = file_name(words[i])
+        let .Some((values, between)) = wrapper(program) else { break }
+        i += 1
+        while i < words.len() && words[i].starts_with("-") && words[i] != "-" {
+            let flag = words[i]
+            i += 1
+            if flag == "--" { break }
+            // It only looks the program up.
+            if program == "command" && (flag == "-v" || flag == "-V") { return }
+            let value = ""
+            if values.contains(flag) {
+                if i >= words.len() { return }
+                value = words[i].clone()
+                i += 1
+            }
+            if program != "env" { continue }
+            if flag.starts_with("--chdir=") { value = flag["--chdir=".len()..flag.len()].clone() }
+            if flag == "-C" || flag == "--chdir" || flag.starts_with("--chdir=") { dir = enter(dir, value, home) }
+            if flag.starts_with("--split-string=") { value = flag["--split-string=".len()..flag.len()].clone() }
+            if flag == "-S" || flag == "--split-string" || flag.starts_with("--split-string=") {
+                let all = dev.words.split(value) catch { dev.words.Invalid { .. } => return }
+                for word in words[i..words.len()] { all.push(word.clone()) }
+                if depth < DEPTH { unwrap(mut out, all, dir, home, depth + 1) }
+                return
+            }
+        }
+        i += between
+    }
+    if i >= words.len() { return }
+    let rest = words.slice(i, words.len())
+    if dir is .Some(known) { out.push(Direct { dir: known.clone(), words: rest.clone() }) }
+    if !(file_name(rest[0]) is "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash") { return }
+    let runs_text = false
+    let k: u64 = 1
+    while k < rest.len() && (rest[k].starts_with("-") || rest[k].starts_with("+")) {
+        let flag = rest[k]
+        k += 1
+        if flag == "--" { break }
+        if flag.starts_with("--") { continue }
+        if flag.contains("c") { runs_text = true }
+        if flag.ends_with("o") || flag.ends_with("O") { k += 1 }
+    }
+    if k >= rest.len() { return }
+    if runs_text {
+        collect(mut out, rest[k], dir, home, depth + 1)
+    } else if dir is .Some(known) {
+        out.push(Direct { dir: known.clone(), words: rest.slice(k, rest.len()) })
+    }
+}
+
+fn collect(mut out: Vec<Direct>, line: str, start: Option<str>, home: Option<str>, depth: u64) {
+    if depth > DEPTH { return }
+    let reader = Reader { text: std.bytes.of_str(line) }
+    reader.list(false, depth) catch { Unreadable {} => return }
+    let dir = start.clone()
+    let outer: Vec<Option<str>> = []
+    for event in reader.events {
+        match event {
+            .Enter => outer.push(dir.clone()),
+            .Leave => dir = outer.pop() catch { NotFound {} => .None },
+            .Run { words } => {
+                unwrap(mut out, words, dir, home, depth)
+                let i: u64 = 0
+                while i < words.len() && is_keyword(words[i]) { i += 1 }
+                if i < words.len() { dir = after(words.slice(i, words.len()), dir, home) }
+            }
+        }
+    }
+}
+
+/// The plain commands of `line`, which a shell reads in `dir`. A command in a directory that only
+/// the shell knows is left out. `home` is what `~` stands for.
+// @mara implements REQ-GUARD-REFUSE
+pub fn commands(line: str, dir: str, home: Option<str>) -> Vec<Direct> {
+    let out: Vec<Direct> = []
+    collect(mut out, line, .Some(dir.clone()), home, 0)
+    out
+}

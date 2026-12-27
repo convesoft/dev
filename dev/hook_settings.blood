@@ -1,0 +1,258 @@
+/// Adds the hook to the text of an agent's settings, and removes it. Every other byte stays.
+namespace dev.hook
+
+/// Why a file stays as it is, as the end of a sentence about it.
+struct Unfit { problem: str }
+
+/// One value in a list or an object. In an object, `start` is where its key starts.
+struct Child { key: str, start: u64, value: u64, end: u64 }
+
+/// Where the hook stands: the value of `command`, and the children to remove, from the outside in.
+struct Place { value: u64, end: u64, path: Vec<Step> }
+
+/// The child `index` of the list or object that starts at `at`.
+@derive(Copy)
+struct Step { at: u64, index: u64 }
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+fn skip_space(text: Vec<u8>, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_space(text[at]) { at += 1 }
+    at
+}
+
+/// The end of the value that starts at `from`. The text is valid JSON.
+fn end_of(text: Vec<u8>, from: u64) -> u64 {
+    let at = from
+    let depth: u64 = 0
+    while at < text.len() {
+        let c = text[at]
+        if c == '"' {
+            at += 1
+            while at < text.len() && text[at] != '"' { at += if text[at] == '\\' { 2 } else { 1 } }
+        } else if c == '{' || c == '[' {
+            depth += 1
+        } else if c == '}' || c == ']' {
+            if depth == 0 { return at }
+            depth -= 1
+        } else if depth == 0 && (c == ',' || is_space(c)) {
+            return at
+        }
+        at += 1
+        if depth == 0 && (c == '"' || c == '}' || c == ']') { return at }
+    }
+    at
+}
+
+/// What the list or object at `at` holds. Anything else holds nothing.
+fn children(text: Vec<u8>, at: u64) -> Vec<Child> {
+    let out: Vec<Child> = []
+    let keyed = text[at] == '{'
+    if !keyed && text[at] != '[' { return out }
+    let i = skip_space(text, at + 1)
+    while i < text.len() && text[i] != '}' && text[i] != ']' {
+        let start = i
+        let key = ""
+        if keyed {
+            i = end_of(text, i)
+            key = string_at(text, start) ?? ""
+            i = skip_space(text, skip_space(text, i) + 1)
+        }
+        let end = end_of(text, i)
+        out.push(Child { key, start, value: i, end })
+        i = skip_space(text, end)
+        if i < text.len() && text[i] == ',' { i = skip_space(text, i + 1) }
+    }
+    out
+}
+
+/// The string at `at`, if there is one.
+fn string_at(text: Vec<u8>, at: u64) -> Option<str> {
+    if text[at] != '"' { return .None }
+    let raw = text.slice(at, end_of(text, at))
+    let result = try std.json.decode_bytes<str>(raw)
+    result.ok()
+}
+
+/// The number of the child with `key`. Of two, the last one counts, as for the agents.
+fn index_of(all: Vec<Child>, key: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..all.len() { if all[i].key == key { found = .Some(i) } }
+    found
+}
+
+/// The key in the settings above `PreToolUse`. In those of Antigravity, it is the name of the hook.
+fn section_of(agent: Agent) -> str { if agent is .Antigravity { "dev" } else { "hooks" } }
+
+fn name_of(agent: Agent) -> str {
+    match agent {
+        .Claude => "claude",
+        .Codex => "codex",
+        .Antigravity => "antigravity",
+    }
+}
+
+/// Whether `command` calls the hook of any `dev` for `agent`.
+fn is_own(command: str, agent: Agent) -> bool {
+    let words = dev.words.split(command) catch { dev.words.Invalid { .. } => return false }
+    words.len() == 3 && dev.shell.file_name(words[0]) == "dev" && words[1] == "hook" && words[2] == name_of(agent)
+}
+
+/// The value of the key `key` in the object at `at`, and the step to it.
+fn below(text: Vec<u8>, at: u64, key: str) -> Option<(u64, Step)> {
+    if text[at] != '{' { return .None }
+    let all = children(text, at)
+    let .Some(index) = index_of(all, key) else { return .None }
+    .Some((all[index].value, Step { at, index }))
+}
+
+/// The first hook of `dev` in `text`.
+fn find(text: Vec<u8>, agent: Agent) -> Option<Place> {
+    let .Some((section, first)) = below(text, skip_space(text, 0), section_of(agent)) else { return .None }
+    let .Some((groups, second)) = below(text, section, "PreToolUse") else { return .None }
+    if text[groups] != '[' { return .None }
+    let all = children(text, groups)
+    for g in 0..all.len() {
+        let .Some((handlers, third)) = below(text, all[g].value, "hooks") else { continue }
+        if text[handlers] != '[' { continue }
+        let each = children(text, handlers)
+        for h in 0..each.len() {
+            let .Some((value, _)) = below(text, each[h].value, "command") else { continue }
+            let .Some(command) = string_at(text, value) else { continue }
+            if !is_own(command, agent) { continue }
+            // The key `hooks` of a group goes with its group.
+            let path: Vec<Step> = [first, second, Step { at: groups, index: g }, third, Step { at: handlers, index: h }]
+            return .Some(Place { value, end: end_of(text, value), path })
+        }
+    }
+    .None
+}
+
+fn replaced(text: Vec<u8>, start: u64, end: u64, by: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(text.slice(0, start))
+    out.push_str(by)
+    out.push_bytes(text.slice(end, text.len()))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Checks that `text` is one JSON object.
+fn check(text: Vec<u8>) fails { Unfit } {
+    let doc = std.json.Doc.parse_bytes(text) catch { std.json.Bad { .. } => fail Unfit { problem: "is not valid JSON" } }
+    if !doc.root().is_object() { fail Unfit { problem: "is not a JSON object" } }
+}
+
+/// The spaces or tabs at the start of the line that holds `at`.
+fn indent_at(text: Vec<u8>, at: u64) -> str {
+    let start = at
+    while start > 0 && text[start - 1] != '\n' { start -= 1 }
+    let end = start
+    while end < text.len() && (text[end] == ' ' || text[end] == '\t') { end += 1 }
+    std.text.from_utf8(text.slice(start, end)) ?? ""
+}
+
+/// One level of indentation: that of the first indented line.
+fn unit_of(text: Vec<u8>) -> str {
+    for i in 0..text.len() {
+        if text[i] != '\n' { continue }
+        let unit = if i + 1 < text.len() { indent_at(text, i + 1) } else { "" }
+        if !unit.is_empty() { return unit }
+    }
+    "  "
+}
+
+/// `json` with a line for each value, all but the first below `indent`.
+fn pretty(json: str, indent: str, unit: str) -> str {
+    let shown = std.json.format_pretty_with(json, std.json.PrettyOptions { indent: 1 }) ?? json
+    let lines: Vec<str> = []
+    for line in shown.lines() {
+        let depth: u64 = 0
+        while depth < line.len() && line.byte(depth) == ' ' { depth += 1 }
+        let start = if lines.is_empty() { "" } else { indent.clone() }
+        for _ in 0..depth { start.push(unit) }
+        start.push(line[depth..line.len()])
+        lines.push(start)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// `text` with one more child at the end of the list or object at `at`, laid out like its neighbours.
+fn append(text: Vec<u8>, at: u64, key: Option<str>, json: str) -> Vec<u8> {
+    let all = children(text, at)
+    let unit = unit_of(text)
+    let name = if key is .Some(k) { "${std.json.encode(k)}: " } else { "" }
+    if all.is_empty() {
+        let outer = indent_at(text, at)
+        let end = end_of(text, at)
+        let open = if text[at] == '{' { "{" } else { "[" }
+        let close = if text[at] == '{' { "}" } else { "]" }
+        // A file in one line stays in one line, unless it is empty.
+        if at > skip_space(text, 0) && !text.slice(0, at).contains('\n') { return replaced(text, at, end, "$open$name$json$close") }
+        let inner = "$outer$unit"
+        return replaced(text, at, end, "$open\n$inner$name${pretty(json, inner, unit)}\n$outer$close")
+    }
+    let last = all[all.len() - 1].end
+    let space = std.text.from_utf8(text.slice(at + 1, all[0].start)) ?? ""
+    if !space.contains("\n") {
+        let gap = if all.len() > 1 { std.text.from_utf8(text.slice(all[0].end, all[1].start)) ?? ", " } else { ", " }
+        return replaced(text, last, last, "$gap$name$json")
+    }
+    replaced(text, last, last, ",$space$name${pretty(json, indent_at(text, all[0].start), unit)}")
+}
+
+/// `text` without the child `step`.
+fn without(text: Vec<u8>, step: Step) -> Vec<u8> {
+    let all = children(text, step.at)
+    if all.len() == 1 { return replaced(text, step.at + 1, end_of(text, step.at) - 1, "") }
+    if step.index > 0 { return replaced(text, all[step.index - 1].end, all[step.index].end, "") }
+    replaced(text, all[0].start, all[1].start, "")
+}
+
+/// `old` with the hook that runs `command`. `None` stands for a missing file.
+// @mara implements REQ-GUARD-INSTALL
+fn with_hook(old: Option<Vec<u8>>, agent: Agent, command: str) -> Vec<u8> fails { Unfit } {
+    let text = old ?? []
+    if skip_space(text, 0) == text.len() { text = std.bytes.of_str("{}\n") }
+    check(text)?
+    let quoted = std.json.encode(command)
+    if find(text, agent) is .Some(place) { return replaced(text, place.value, place.end, quoted) }
+    let matcher = if agent is .Antigravity { "run_command" } else { "Bash" }
+    let group = "{\"matcher\":\"$matcher\",\"hooks\":[{\"type\":\"command\",\"command\":$quoted,\"timeout\":10}]}"
+    let root = skip_space(text, 0)
+    let section = section_of(agent)
+    let .Some((hooks, _)) = below(text, root, section) else { return append(text, root, .Some(section), "{\"PreToolUse\":[$group]}") }
+    if text[hooks] != '{' { fail Unfit { problem: "has a $section that is not an object" } }
+    let .Some((groups, _)) = below(text, hooks, "PreToolUse") else { return append(text, hooks, .Some("PreToolUse"), "[$group]") }
+    if text[groups] != '[' { fail Unfit { problem: "has a PreToolUse that is not a list" } }
+    append(text, groups, .None, group)
+}
+
+/// `old` without the hook, and without the lists and objects that this empties. `moved` says that
+/// other hooks have a new position.
+struct Removed { text: Vec<u8>, found: bool = false, moved: bool = false }
+
+// @mara implements REQ-GUARD-INSTALL
+fn without_hook(old: Vec<u8>, agent: Agent) -> Removed fails { Unfit } {
+    let out = Removed { text: old.clone() }
+    if skip_space(old, 0) == old.len() { return out }
+    check(old)?
+    while find(out.text, agent) is .Some(place) {
+        out.found = true
+        // The outermost child that holds nothing but the hook. A group without handlers does nothing.
+        let k = place.path.len() - 1
+        while k > 0 && (k == 3 || children(out.text, place.path[k].at).len() == 1) { k -= 1 }
+        let step = place.path[k]
+        if (k == 2 || k == 4) && step.index + 1 < children(out.text, step.at).len() { out.moved = true }
+        out.text = without(out.text, step)
+    }
+    if agent is .Antigravity && out.found {
+        // `enabled` alone would turn off the next hook of `dev`.
+        let root = skip_space(out.text, 0)
+        if below(out.text, root, "dev") is .Some((section, step)) {
+            let left = children(out.text, section)
+            if left.len() == 1 && left[0].key == "enabled" { out.text = without(out.text, step) }
+        }
+    }
+    out
+}

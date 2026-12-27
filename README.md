@@ -26,6 +26,9 @@ run = "cargo fetch"
 [doctor]
 programs = ["cargo"]
 
+[guard]
+refuse = ["cargo build", "cargo test"]
+
 [release]
 tag = "v{version}"
 read_version = "scripts/version.sh"
@@ -44,12 +47,13 @@ dev test --affected            # only if something changed since the remote's de
 dev test --affected --base main  # the same for another branch, or without a remote
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
+dev hook install               # tells coding agents to call dev instead of the commands in [guard]
 dev release plan               # the next version, its notes and the commands that make it
 dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
 ```
 
-`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
+`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md), and those for `[guard]` in [docs/queue.mara.md](docs/queue.mara.md).
 
 ## Install
 
