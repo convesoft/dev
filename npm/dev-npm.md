@@ -1,8 +1,9 @@
 # dev-npm
 
-Publishes finished npm tarballs, in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
+Sets up npm packages with one command, and publishes finished npm tarballs in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
+npx --yes @convesoft/dev-npm@VERSION init                              # creates the packages and names their publisher
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm --dry-run  # shows what it would publish
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
 npx --yes @convesoft/dev-npm@VERSION check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
@@ -24,9 +25,33 @@ publish = "npx --yes @convesoft/dev-npm@VERSION publish {version} dist/npm"
 - Packages are public, and the registry is always `registry.npmjs.org`. Log in as for `npm publish`, with Trusted Publishing or a token. Behind a proxy, set `HTTPS_PROXY`.
 - Your `.npmrc` can hold the login and the proxy. It cannot change the registry, the dist-tag or the access.
 
+## Set up the packages
+
+Name the packages in `dev.toml`, and the workflow in `.github/workflows` that publishes them:
+
+```toml
+[extension.npm]
+workflow = "release.yml"
+environment = "release"                  # only if the workflow uses one
+
+[[extension.npm.package]]
+name = "@me/tool"
+platforms = ["linux-x64", "linux-arm64"] # also @me/tool-linux-x64 and @me/tool-linux-arm64
+```
+
+Then run `dev npm init`, or `dev npm init --dry-run` to only see the plan. It creates the packages that npm lacks, and lets the workflow publish all of them with Trusted Publishing, so you need no token.
+
+- It needs npm 11.15 or later, also with `client = "pnpm"`, a terminal, and an npm account with two-factor authentication. The remote `origin` must lead to github.com.
+- npm asks you to log in and then to confirm. Choose there to skip further questions for 5 minutes.
+- Publish the next release within two days. After that, npm no longer accepts the workflow. Remove it with `npm trust revoke`, and run `init` again.
+- It never changes a publisher that is there already. If a package has only others, `init` says how to remove them.
+- It is safe to repeat, and continues after a stop.
+- The login is only for this run and ends with it. It does not touch your `.npmrc` and does not read it either. Behind a proxy, set `HTTPS_PROXY`.
+- A platform is `os-cpu` or `os-cpu-libc`, with `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl` for Linux.
+
 ## Publish with pnpm
 
-npm asks the registry and uploads by default. To let pnpm do both, say so in the `dev.toml` of the repository:
+For `publish` and `check`, npm asks the registry and uploads by default. To let pnpm do both, say so in the `dev.toml` of the repository:
 
 ```toml
 [extension.npm]
@@ -34,5 +59,3 @@ client = "pnpm"
 ```
 
 This needs pnpm 12.1 or later, and no Node. Nobody has tried Trusted Publishing with it here yet.
-
-npm accepts a Trusted Publisher only for a package that exists. So publish a first version of each package with a login.

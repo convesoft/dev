@@ -34,6 +34,7 @@ pub extern service Libc {
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write";
     fn sysconf(name: i32) -> i64 = "sysconf";
+    fn isatty(fd: i32) -> i32 = "isatty";
 }
 
 const HUP: i32 = 1

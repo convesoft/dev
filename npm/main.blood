@@ -1,11 +1,15 @@
-/// The command line of `dev-npm`, which publishes finished npm tarballs.
+/// The command line of `dev-npm`, which sets up npm packages and publishes finished tarballs.
 namespace npm
 
 const HELP: str = """
     Usage:
+      dev-npm init [--dry-run]
       dev-npm publish VERSION DIRECTORY [--dry-run]
       dev-npm check NAME...
 
+    init     Creates the packages in dev.toml that npm lacks, and lets the workflow of the repository
+             publish all of them. npm asks you to log in and to confirm. It is safe to repeat.
+             With --dry-run, it only shows what it would do.
     publish  Publishes every *.tgz in DIRECTORY to registry.npmjs.org. Each must have VERSION. A package
              goes up after npm shows those of the others that it depends on. It is safe to repeat: it
              skips a package that npm already has, and stops if npm has it with other content.
@@ -16,14 +20,20 @@ const HELP: str = """
       --help     Shows this text
       --version  Shows the version
 
-    dev.toml can name the client that asks and uploads. The default is npm:
+    Settings in dev.toml, of which publish and check need none:
       [extension.npm]
-      client = "pnpm"
+      client = "pnpm"          # asks and uploads for publish and check. The default is npm
+      workflow = "release.yml" # the file in .github/workflows that publishes
+      environment = "release"  # its environment on GitHub, if it has one
+
+      [[extension.npm.package]]
+      name = "@me/tool"
+      platforms = ["linux-x64", "linux-arm64"] # also @me/tool-linux-x64 and @me/tool-linux-arm64
     """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, Version, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> } }
+pub enum Request { Help, Version, Init { dry_run: bool }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -56,6 +66,10 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if rest.is_empty() { fail usage("A command is missing.") }
     let given = rest.slice(1, rest.len())
     match rest[0] {
+        "init" => {
+            if !given.is_empty() { fail usage("init takes no names. They are in dev.toml.") }
+            .Init { dry_run }
+        }
         "publish" => {
             if given.len() != 2 { fail usage("publish needs VERSION and DIRECTORY.") }
             if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
@@ -76,14 +90,15 @@ fn is_version(text: str) -> bool {
     if found is .Some(version) { !version.has_build() } else { false }
 }
 
-/// Does what `request` asks for with the client that `dev.toml` names.
-fn answer(request: Request) needs { std.sys.Clock, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+/// Does what `request` asks for with the settings in `dev.toml`.
+fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid } {
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,
         .Version => print("dev-npm ${dev.help.VERSION}")?,
-        .Publish { version, directory, dry_run } => publish(client_of(cwd)?, version, std.path.normalize(std.path.join(cwd, directory)), dry_run)?,
-        .Check { names } => check(client_of(cwd)?, names)?,
+        .Init { dry_run } => init(settings_of(cwd)?, dry_run)?,
+        .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, std.path.normalize(std.path.join(cwd, directory)), dry_run)?,
+        .Check { names } => check(settings_of(cwd)?.client, names)?,
     }
 }
 

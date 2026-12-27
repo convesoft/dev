@@ -55,7 +55,7 @@ dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
 ```
 
-`publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/dev-npm.md) publishes the tarballs that you built, so you need no script of your own.
+`publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/dev-npm.md) publishes the tarballs that you built, so you need no script of your own. `dev npm init` creates the packages before the first release, and lets your workflow publish them.
 
 A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
 

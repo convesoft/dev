@@ -2,9 +2,9 @@ namespace npm
 
 fn client_in(text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("/repo/dev.toml", text)?
-    let found = try client_of("/repo/a")
+    let found = try settings_of("/repo/a")
     match found {
-        .Ok(client) => client.name(),
+        .Ok(settings) => settings.client.name(),
         .Err(problem) => problem.message.clone(),
     }
 }
@@ -14,7 +14,7 @@ test "dev.toml names the client" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/repo/.git")?
         std.sys.Fs.make_dir_all("/repo/a")?
-        assert client_of("/repo/a")?.name() == "npm"
+        assert settings_of("/repo/a")?.client.name() == "npm"
         assert client_in("format = 1")? == "npm"
         assert client_in("format = 1\n[extension.other]\nclient = 3")? == "npm"
         assert client_in("format = 1\n[extension.npm]")? == "npm"
@@ -33,10 +33,58 @@ test "any other setting is an error that names it" {
         let at = "/repo/dev.toml: extension.npm"
         assert client_in("format = 1\n[extension.npm]\nclient = \"yarn\"")? == "$at.client is \"yarn\", but must be \"npm\" or \"pnpm\"."
         assert client_in("format = 1\n[extension.npm]\nclient = true")? == "$at.client must be \"npm\" or \"pnpm\"."
-        assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client."
+        assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client, workflow, environment, package."
         assert client_in("format = 1\nextension.npm = \"pnpm\"")?.contains("extension.npm must be a table")
         assert client_in("format = 1\nextension = 1")?.contains("extension must be a table")
         assert client_in("format = 2")?.contains("reads only format 1")
         assert client_in("format = 1\n=")?.contains("line 2")
+    }
+}
+
+fn packages_in(text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/repo/dev.toml", "format = 1\n[extension.npm]\n$text")?
+    let found = try settings_of("/repo/a")
+    match found {
+        .Ok(settings) => std.text.join(settings.packages, " "),
+        .Err(problem) => problem.message.clone(),
+    }
+}
+
+// @mara verifies REQ-NPM-SETTINGS
+test "dev.toml names the publisher and every package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let text = """
+            workflow = "release.yml"
+            environment = "release"
+            package = [{ name = "@me/tool", platforms = ["linux-x64", "darwin-arm64", "win32-x64", "linux-arm64-gnu", "linux-x64-musl"] }, { name = "plain" }]
+            """
+        assert packages_in(text)? == "@me/tool-linux-x64 @me/tool-darwin-arm64 @me/tool-win32-x64 @me/tool-linux-arm64-gnu @me/tool-linux-x64-musl @me/tool plain"
+        let settings = settings_of("/repo/a")?
+        assert settings.folder == "/repo"
+        assert settings.workflow == .Some("release.yml")
+        assert settings.environment == .Some("release")
+        // Without the keys, the other commands work as before.
+        assert packages_in("client = \"pnpm\"")? == ""
+        assert settings_of("/repo/a")?.workflow == .None
+        std.sys.Fs.make_dir_all("/none/.git")?
+        assert settings_of("/none")?.folder == "/none"
+    }
+}
+
+// @mara verifies REQ-NPM-SETTINGS
+test "a wrong setting for the packages is an error that names it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let at = "/repo/dev.toml: extension.npm"
+        for workflow in ["\"release\"", "\".github/workflows/release.yml\"", "\"a\\nb.yml\"", "\"-y.yml\"", "\" a.yml\"", "3"] { assert packages_in("workflow = $workflow")?.starts_with("$at.workflow must be the name of a file in .github/workflows") }
+        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "\"release \"", "\"\\u00a0\"", "\"release\\u00a0\"", "\"\\ufeffrelease\"", "true"] { assert packages_in("environment = $environment")?.starts_with("$at.environment must be the name of an environment") }
+        for list in ["package = 1", "package = [1]", "package = { name = \"a\" }"] { assert packages_in(list)?.starts_with("$at.package must be a list of tables.") }
+        assert packages_in("package = [{}]")?.starts_with("$at.package has an entry without a name.")
+        for name in ["\"--yes\"", "\"a b\"", "\"\"", "1"] { assert packages_in("package = [{ name = $name }]")?.starts_with("$at.package.name must be the name of a package") }
+        assert packages_in("package = [{ name = \"a\", launcher = \"shell\" }]")? == "$at.package has the unknown key \"launcher\". This version of dev-npm knows: name, platforms."
+        for platform in ["linux", "linux-x86_64", "x64-linux", "linux-x64-glibc", "darwin-x64-gnu", "win32-x64-musl", "linux-x64-gnu-1", "Linux-x64", "freebsd-x64", ""] { assert packages_in("package = [{ name = \"a\", platforms = [\"$platform\"] }]")?.starts_with("$at.package.platforms has \"$platform\". A platform is os-cpu or os-cpu-libc") }
+        for platforms in ["1", "[1]"] { assert packages_in("package = [{ name = \"a\", platforms = $platforms }]")?.starts_with("$at.package.platforms must") }
+        for twice in ["{ name = \"a\", platforms = [\"linux-x64\"] }, { name = \"a-linux-x64\" }", "{ name = \"a-linux-x64\", platforms = [\"linux-x64\", \"linux-x64\"] }, { name = \"b\" }"] { assert packages_in("package = [$twice]")?.ends_with("twice.") }
     }
 }

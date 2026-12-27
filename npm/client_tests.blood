@@ -4,13 +4,19 @@ fn entry(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_s
 
 // @mara verifies REQ-NPM-PUBLISH
 test "only settings to reach the registry stay in the environment" {
-    for kept in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_HTTPS_PROXY=a", "npm_config_noproxy=a", "npm_config_userconfig=a", "pnpm_config_npmrc_auth_file=a", "PNPM_CONFIG_CAFILE=a", "PATH=a", "HTTPS_PROXY=a", "npm_configuration=a", "EMPTY="] { assert stays(entry(kept)) }
-    for dropped in ["npm_config_dry_run=true", "NPM_CONFIG_TAG=a", "npm_config_prefer-offline=true", "npm_config_registry=a", "npm_config_@me:registry=a", "PNPM_CONFIG_DRY_RUN=true", "pnpm_config_registry=a", "TAR_OPTIONS=-v", "GZIP=-9"] { assert !stays(entry(dropped)) }
+    for kept in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_HTTPS_PROXY=a", "npm_config_noproxy=a", "npm_config_userconfig=a", "pnpm_config_npmrc_auth_file=a", "PNPM_CONFIG_CAFILE=a", "PATH=a", "HTTPS_PROXY=a", "npm_configuration=a", "EMPTY="] { assert stays(entry(kept), false) }
+    for dropped in ["npm_config_dry_run=true", "NPM_CONFIG_TAG=a", "npm_config_prefer-offline=true", "npm_config_registry=a", "npm_config_@me:registry=a", "PNPM_CONFIG_DRY_RUN=true", "pnpm_config_registry=a", "TAR_OPTIONS=-v", "GZIP=-9"] { assert !stays(entry(dropped), false) }
     // The rest of a name that is not UTF-8 is no setting that stays.
     let odd = entry("npm_config_a")
     odd.push_byte(0xff)
     odd.push_str("=b")
-    assert !stays(odd)
+    assert !stays(odd, false)
+}
+
+// @mara verifies REQ-NPM-LOGIN
+test "a call with a login of its own gets none from the environment" {
+    for dropped in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_OTP=1", "npm_config_globalconfig=a"] { assert !stays(entry(dropped), true) }
+    for kept in ["NPM_CONFIG_HTTPS_PROXY=a", "npm_config_cafile=a", "PATH=a"] { assert stays(entry(kept), true) }
 }
 
 // @mara verifies REQ-NPM-ASK

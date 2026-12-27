@@ -31,15 +31,23 @@ pub service Machine {
     /// Runs `words` with the streams of the caller, and returns the exit status.
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped };
     fn pause(ns: u64) fails { Stopped };
+    /// Whether standard input and output are both a terminal, which npm needs for its questions.
+    fn has_terminal() -> bool;
+    /// A line that the user types, or "" at the end of the input. A signal ends this program here.
+    fn read_line() -> str;
 }
+
+/// The option that names a settings file. A call with it uses only the login in that file.
+const OWN_LOGIN: str = "--userconfig="
 
 /// Whether an inherited variable stays for the programs that this one starts.
 ///
 /// Settings of npm and pnpm that change what a command does go, such as `npm_config_dry_run` and
-/// `npm_config_tag`. Those that say how to reach the registry and log in to it stay. The variables of
-/// tar and gzip can add options to each call.
+/// `npm_config_tag`. Those that say how to reach the registry and log in to it stay. For a call with an
+/// `own_login`, those with a login go too. The variables of tar and gzip can add options to each call.
 // @mara implements REQ-NPM-PUBLISH
-fn stays(entry: std.bytes.Bytes) -> bool {
+// @mara implements REQ-NPM-LOGIN
+fn stays(entry: std.bytes.Bytes, own_login: bool) -> bool {
     let end: u64 = 0
     while end < entry.len() && entry.byte(end) != '=' { end += 1 }
     // Both clients ignore the case, and read `_` as `-`.
@@ -48,6 +56,8 @@ fn stays(entry: std.bytes.Bytes) -> bool {
     for start in ["npm-config-", "pnpm-config-"] {
         if !name.starts_with(start) { continue }
         let setting = name[start.len()..name.len()].clone()
+        // The global settings can hold a login too.
+        if own_login && (setting.starts_with("//") || setting is "otp" | "globalconfig") { return false }
         return setting.starts_with("//") || setting.ends_with("proxy") || setting is "otp" | "userconfig" | "npmrc-auth-file" | "globalconfig" | "cache" | "ca" | "cafile"
     }
     true
@@ -55,15 +65,20 @@ fn stays(entry: std.bytes.Bytes) -> bool {
 
 /// Runs `words` in the directory of the caller. The programs are found on the PATH.
 fn run(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
-    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry)]
+    let own_login = false
+    for word in words { if word.starts_with(OWN_LOGIN) { own_login = true } }
+    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, own_login)]
     let told = dev.scope.Told.nothing()
     let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: "." }, false, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => fail failure(if errno == std.os.ENOENT { "Cannot run ${words[0]}: it is not on the PATH, or the interpreter in its first line does not exist." } else { "Cannot run ${words[0]} (error $errno)." })
     }
-    let ended = dev.execute.ended_by(outcome, true)
-    if ended.stopped_by.is_some() { fail Stopped { ended } }
-    ended.status
+    // The client can end by itself at that moment. Its status then says nothing about this program.
+    if outcome.stopped_by is .Some(signal) { fail stopped(signal) }
+    dev.process.status_of(outcome)
 }
+
+/// The end of this program after `signal`, as if the signal had ended it.
+fn stopped(signal: i32) -> Stopped { Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
 
 /// The same, with the output in files in memory.
 fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
@@ -116,7 +131,17 @@ pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.En
     fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_uncached(signals, words)? }
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped } { run(signals, words)? }
     fn pause(ns: u64) fails { Stopped } {
-        if dev.process.pause(signals, ns) is .Some(signal) { fail Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
+        if dev.process.pause(signals, ns) is .Some(signal) { fail stopped(signal) }
+    }
+    fn has_terminal() -> bool { dev.process.Libc.isatty(0) == 1 && dev.process.Libc.isatty(dev.process.STDOUT) == 1 }
+    fn read_line() -> str {
+        // While signals wait, Ctrl-C would not end this.
+        dev.process.unwatch(signals)
+        let line = std.bytes.Bytes.new()
+        let _: u64 = std.sys.Stdio.read_in(mut line) ?? 0
+        // `signals` stays valid, because this collects the same ones as at the start.
+        let _ = dev.process.watch() catch { dev.process.NoProcfs {} => return "" }
+        std.text.from_utf8_lossy(line).trim()
     }
 }
 
@@ -201,6 +226,18 @@ pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped }
     if found is .Some(version) && is_lower("$version", OLDEST_PNPM)? { fail failure("pnpm $version is too old. dev-npm needs pnpm $OLDEST_PNPM or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
 }
 
+/// The error that a call with `--json` printed. `text` is "" if npm said nothing.
+struct Problem { code: str, text: str }
+
+// @mara implements REQ-NPM-ASK
+fn problem_in(answer: Answer) -> Problem {
+    let decoded: std.json.Value = std.json.decode(std.text.from_utf8_lossy(answer.out).trim()) ?? .Null
+    let error = decoded.get("error") ?? .Null
+    let summary = text_in(error, "summary")
+    let text = if summary.is_empty() { text_in(error, "message") } else { summary }
+    Problem { code: text_in(error, "code"), text }
+}
+
 /// What the registry said. `Nothing` is a success without output: the field does not exist, or npm was
 /// asked for the dist-tag `latest` of a package without it. `NoVersion` also means any other missing tag.
 @derive(std.Eq, std.Show)
@@ -244,11 +281,9 @@ pub fn read_answer(answer: Answer) -> Found fails { NoAnswer } {
         if value is .List { items } && items.len() == 1 { return .Value { value: items.get(0).clone() } }
         return .Value { value }
     }
-    let decoded: std.json.Value = std.json.decode(printed) ?? .Null
-    let error = decoded.get("error") ?? .Null
-    let code = text_in(error, "code")
-    let summary = text_in(error, "summary")
-    let text = if summary.is_empty() { text_in(error, "message") } else { summary }
+    let problem = problem_in(answer)
+    let code = problem.code
+    let text = problem.text
     let status = status_in(code)
     if code == "ERR_PNPM_PACKAGE_NOT_FOUND" && text.starts_with("No matching version") { return .NoVersion }
     if status == "404" {
