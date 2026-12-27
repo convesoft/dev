@@ -100,3 +100,9 @@ Proof: `dev checks` passed with 407 program tests, and the tests of steps passed
 The ninth review found two defects, both fixed with tests: the order of the output was lost with `2>/dev/tty`, because a terminal has more than one name, and the processes that wait for output woke up hundreds of times per second. `poll` was declared with a count, but Blood passes the length of a slice by itself, so the count arrived as the time limit.
 
 Proof: `dev checks` passed with 409 program tests, and the tests of steps passed 24 times in a row, 6 suites at once, and with two CPUs.
+
+The tenth review found one narrow case: with the two sides of a pseudoterminal as outputs, both went to one side. Fixed with a test, as was its remark about a zombie for each quiet step.
+
+From the next review on, only what a user meets in normal work, in CI or when they cancel a call blocks the merge. Other findings become issues.
+
+Proof: `dev checks` passed with 410 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.

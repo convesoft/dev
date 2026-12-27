@@ -9,12 +9,14 @@ import os
 import pathlib
 import re
 import resource
+import select
 import shlex
 import signal
 import subprocess
 import sys
 import termios
 import time
+import tty
 
 from support import DevTest, alive, queue_environment, scoped
 
@@ -417,6 +419,29 @@ needs = ["a"]
                 shown = self.terminal(["sh", "-c", f'"$DEV" b {redirection}; sleep .1'], b"")[1]
                 self.assertIn(b"one\r\ntwo\r\nthree\r\n", shown)
 
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STREAMS
+    def test_both_sides_of_a_terminal_are_two_places(self):
+        self.prepare("""format = 1
+[task.a]
+run = "sh -c 'echo payload; echo warning >&2'"
+[task.b]
+run = "true"
+needs = ["a"]
+""")
+        ends = [*os.openpty(), *os.openpty()]
+        for end in ends:
+            self.addCleanup(os.close, end)
+        master, slave, other, other_slave = ends
+        tty.setraw(slave)
+        tty.setraw(other_slave)
+        # What a program writes to the master arrives at the slave as input, and the other way round.
+        for err, shown in ((slave, master), (other, other_slave)):
+            with self.subTest(shown):
+                subprocess.run([self.dev, "b"], stdout=master, stderr=err, env=self.environment, check=True, timeout=30)
+                self.assertEqual(os.read(slave, 9999) if select.select([slave], [], [], 5)[0] else b"", b"payload\n")
+                self.assertIn(b"warning\n", os.read(shown, 9999))
+
     # @mara verifies ADR-STEP-PROCESS
     def test_quiet_steps_cost_nothing(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
@@ -427,6 +452,9 @@ needs = ["a"]
         # `dev` itself, the printer and the worker of `b`, and the process that reads what `a` left running.
         helpers = [pid for pid in map(int, filter(str.isdecimal, os.listdir("/proc"))) if self.is_helper(pid)]
         self.assertEqual(len(helpers), 4)
+        # Every process that wrote a line is gone, also from the list of the system.
+        children = [child for pid in helpers for child in map(int, pathlib.Path(f"/proc/{pid}/task/{pid}/children").read_text().split())]
+        self.assertEqual([child for child in children if not alive(child)], [])
         before = [self.wakeups(pid) for pid in helpers]
         time.sleep(1)
         for pid, count in zip(helpers, before):

@@ -19,6 +19,9 @@ const LOCK_EX: i32 = 2
 const F_GETPIPE_SZ: i32 = 1032
 const F_SETFL: i32 = 4
 const TIOCGDEV: u64 = 0x80045432
+const TIOCGPTN: u64 = 0x80045430
+/// More than any number of a device.
+const OFFERED: u64 = 0x1_0000_0000
 const EINTR: i32 = 4
 const EAGAIN: i32 = 11
 const SIGPIPE: i32 = 13
@@ -27,7 +30,7 @@ const IGNORE: u64 = 1
 const PART: u64 = 65_536
 /// The byte in `news` that ends the step.
 const END: u8 = 0
-/// Time between two looks at a herald that still writes, in milliseconds.
+/// Time between two looks at a herald, in milliseconds.
 const LOOK_MS: i32 = 20
 
 /// What the processes of one call share: two files in memory. The printer that writes to the output of
@@ -168,12 +171,14 @@ pub fn join() -> bool needs { std.sys.Fs, dev.process.Libc } {
     together
 }
 
-/// The number of the terminal behind `fd`, or 0 if it is none. `/dev/tty` is another name for a terminal,
-/// so a file does not tell.
-fn terminal_of(fd: i32) -> u32 needs { dev.process.Libc } {
+/// What tells the terminal behind `fd` from others, or 0 if it is none. `/dev/tty` is another name for a
+/// terminal, and all programs that offer one hold the same `/dev/ptmx`, so a file does not tell.
+fn terminal_of(fd: i32) -> u64 needs { dev.process.Libc } {
     let device = dev.process.Device { number: 0 }
+    // What goes to the side of such a program is input for the terminal, so it is a place of its own.
+    if (try dev.process.Libc.ioctl(fd, TIOCGPTN, mut device)) is .Ok(_) { return OFFERED + device.number.to_u64() }
     let _: i32 = dev.process.Libc.ioctl(fd, TIOCGDEV, mut device) ?? 0
-    device.number
+    device.number.to_u64()
 }
 
 fn is_together() -> bool needs { std.sys.Fs, dev.process.Libc } {
@@ -295,7 +300,7 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, call: i32
     let has_ended = false
     let herald: Option<i32> = .None
     while !has_ended && (news >= 0 || out.from >= 0 || err.from >= 0) {
-        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in [out.from, err.from, news]], if lines.is_empty() { -1 } else { LOOK_MS })
+        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in [out.from, err.from, news]], if lines.is_empty() && herald.is_none() { -1 } else { LOOK_MS })
         if ready[0] { let _ = out.take(mut part, PART) }
         if ready[1] { let _ = err.take(mut part, PART) }
         if ready[2] {
