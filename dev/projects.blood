@@ -96,18 +96,37 @@ fn git_top(here: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     .Some(resolved)
 }
 
-/// Checks stderr of `git ls-files` (run under `LC_ALL=C`) for unreadable directory warnings outside
-/// `excluded`. Tracing lines such as `GIT_TRACE=1` are ignored.
+/// The start of the last ASCII `needle` in `text`, or `None` if absent. Uses byte comparison so
+/// multi-byte UTF-8 sequences in `text` never trap on slice boundaries.
+fn rfind(text: str, needle: str) -> Option<u64> {
+    if needle.is_empty() || needle.len() > text.len() { return .None }
+    let i = text.len() - needle.len()
+    loop {
+        let same = for j in 0..needle.len() {
+            if text.byte(i + j) != needle.byte(j) { break false }
+        } else { true }
+        if same { return .Some(i) }
+        if i == 0 { return .None }
+        i -= 1
+    }
+}
+
+/// Checks stderr of `git ls-files` (run under `LC_ALL=C`) for Git warnings (unreadable directories
+/// or unreadable `.gitignore` files). Warnings for directories excluded by `excluded` are ignored;
+/// tracing lines such as `GIT_TRACE=1` do not start with `warning: `.
 fn check_unreadable(said: Vec<u8>, excluded: Vec<str>) fails { dev.checkout.Unknown } {
-    let prefix = "warning: could not open directory '"
+    let dir_prefix = "warning: could not open directory '"
     for line in std.text.from_utf8_lossy(said).lines() {
         let trimmed = line.trim()
-        if !trimmed.starts_with(prefix) { continue }
-        let rest = trimmed[prefix.len()..trimmed.len()].clone()
-        let end = rest.find("'") catch { NotFound { .. } => rest.len() }
-        let dir = rest[0..end].clone()
-        if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
-        if !dir.is_empty() && dev.glob.excludes(excluded, dir) { continue }
+        if !trimmed.starts_with("warning: ") { continue }
+        if trimmed.starts_with(dir_prefix) {
+            let rest = trimmed[dir_prefix.len()..trimmed.len()].clone()
+            if rfind(rest, "': ") is .Some(end) {
+                let dir = rest[0..end].clone()
+                if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+                if !dir.is_empty() && dev.glob.excludes(excluded, dir) { continue }
+            }
+        }
         fail dev.checkout.Unknown { message: "cannot find projects: $trimmed" }
     }
 }

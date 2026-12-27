@@ -240,12 +240,27 @@ run = """sh -c 'trap "exit 27" TERM; : >../ready2; while :; do sleep 0.05; done'
             os.chmod("closed", 0o755)
         shutil.rmtree("closed")
 
-        # An unreadable directory inside exclude and GIT_TRACE diagnostics must not break commands.
+        # An unreadable directory inside exclude (including apostrophes) and GIT_TRACE must not break commands.
+        self.write("dev.toml", 'format = 1\nexclude = ["ignored_closed/**", "team\'s/**"]\n[task]\nt = "echo ok"\n')
         self.write("ignored_closed/dev.toml", "format = 1\n")
+        self.write("team's/dev.toml", "format = 1\n")
         os.chmod("ignored_closed", 0o000)
+        os.chmod("team's", 0o000)
         self.addCleanup(os.chmod, os.path.join(self.root, "ignored_closed"), 0o755)
+        self.addCleanup(os.chmod, os.path.join(self.root, "team's"), 0o755)
         traced = {**os.environ, "GIT_TRACE": "1", "GIT_TRACE2": "1", "GIT_TRACE_PERFORMANCE": "1"}
         self.assertEqual(self.ok("t", env=traced), "ok\n")
+
+        # An unreadable nested .gitignore must fail discovery instead of ignoring its rules.
+        self.write("sub/.gitignore", "hidden/\n")
+        self.write("sub/hidden/dev.toml", 'format = 1\n[task]\nt = "echo hidden"\n')
+        os.chmod("sub/.gitignore", 0o000)
+        try:
+            ran = self.call("doctor")
+            self.assertEqual(ran.returncode, 2)
+            self.assertIn("cannot find projects", ran.stderr)
+        finally:
+            os.chmod("sub/.gitignore", 0o644)
 
     # @mara verifies REQ-EXTENSION
     # @mara verifies REQ-PROJECT-FOUND
