@@ -1,7 +1,7 @@
 /// Reads the text of `dev.toml` into a `Config` and checks every rule that needs only the file.
 namespace dev.config
 
-const SETTINGS: str = "run, affected, args, env, cwd, needs, weight"
+const SETTINGS: str = "run, args, env, cwd, needs, weight"
 
 /// What makes a file invalid, where it is, and what to change. Ready to print.
 @derive(std.Eq, std.Show)
@@ -110,7 +110,7 @@ fn weight_of(at: str, value: toml.Value) -> Weight fails { Invalid } {
 }
 
 fn no_settings() -> Settings {
-    Settings { run: .None, affected: .None, args: [], env: [], cwd: .None, needs: .None, weight: .None }
+    Settings { run: .None, args: [], env: [], cwd: .None, needs: .None, weight: .None }
 }
 
 /// Sets `key` if a task and a variant share it, and says whether they do.
@@ -118,7 +118,6 @@ fn Settings.set(mut s: Settings, at: str, key: str, value: toml.Value) -> bool f
     let here = "$at.$key"
     match key {
         "run" => s.run = .Some(commands_of(here, value)?),
-        "affected" => s.affected = .Some(commands_of(here, value)?),
         "args" => s.args = texts_of(here, value)?,
         "env" => s.env = variables_of(here, value)?,
         "cwd" => {
@@ -156,16 +155,29 @@ fn check_step(at: str, run: Option<Vec<Command>>, has_args: bool, needs: Option<
     fail invalid(at, "has args and several commands. Write {args} as a word of its own in the command that gets them.")
 }
 
-/// Checks the command for `--affected` of a task, or of a variant combined with its task.
-// @mara implements REQ-AFFECTED-COMMAND
-fn check_affected(at: str, settings: Settings) fails { Invalid } {
-    if settings.affected.is_none() { return }
-    if settings.run.is_none() { fail invalid(at, "has affected but no run. Add run, or remove affected.") }
-    check_step("$at.affected", settings.affected, !settings.args.is_empty(), .None)?
+/// A TOML key segment, quoted when it holds characters outside bare keys.
+fn toml_key(name: str) -> str {
+    let bare = !name.is_empty()
+    for c in name.chars() {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { bare = false }
+    }
+    if bare { return name.clone() }
+    let escaped = name.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
 }
 
-fn variants_of(at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
+/// A variant name starting from `preferred` that is not in `taken`.
+fn free_variant(taken: Vec<str>, preferred: str) -> str {
+    if !taken.contains(preferred) { return preferred.clone() }
+    let n: u64 = 2
+    while taken.contains("$preferred-$n") { n += 1 }
+    "$preferred-$n"
+}
+
+fn variants_of(task: str, at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
     let .Table(entries) = value else { fail invalid("$at.variant", "must be a table, such as [$at.variant.release].") }
+    let taken = [entry.key.clone() for entry in entries]
     let variants: Vec<Variant> = []
     for entry in entries {
         check_name("variant", at, entry.key)?
@@ -173,6 +185,10 @@ fn variants_of(at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
         let .Table(fields) = entry.value else { fail invalid(here, "must be a table, such as [$here].") }
         let settings = no_settings()
         for field in fields {
+            if field.key == "affected" {
+                let replacement = free_variant(taken, "${entry.key}-affected")
+                fail invalid(here, "has the key \"affected\", which dev no longer accepts. Write a variant of its own instead, such as [task.${toml_key(task)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", task.clone(), "--variant", replacement])}.")
+            }
             if !settings.set(here, field.key, field.value)? { fail unknown_key(here, field.key, SETTINGS) }
         }
         variants.push(Variant { name: entry.key.clone(), settings })
@@ -199,15 +215,23 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     let .Table(entries) = value else {
         fail invalid(at, "must be a command or a table. Write a list of commands as run in [$at].")
     }
+    let taken: Vec<str> = []
+    for entry in entries {
+        if entry.key == "variant" {
+            if entry.value is .Table(vs) { for v in vs { taken.push(v.key.clone()) } }
+        }
+    }
     let variants: Vec<Variant> = []
     for entry in entries {
         if entry.key == "variant" {
-            variants = variants_of(at, entry.value)?
+            variants = variants_of(name, at, entry.value)?
+        } else if entry.key == "affected" {
+            let replacement = free_variant(taken, "affected")
+            fail invalid(at, "has the key \"affected\", which dev no longer accepts. Write a variant instead: [task.${toml_key(name)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", name.clone(), "--variant", replacement])}.")
         } else if !settings.set(at, entry.key, entry.value)? {
             fail unknown_key(at, entry.key, "$SETTINGS, variant")
         }
     }
-    check_affected(at, settings)?
     // A task that has only variants runs nothing itself.
     if variants.is_empty() || settings.run.is_some() || !settings.args.is_empty() {
         check_step(at, settings.run, !settings.args.is_empty(), settings.needs)?
@@ -217,7 +241,6 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
         let own = variant.settings
         let run = if own.run.is_some() { own.run.clone() } else { settings.run.clone() }
         let needs = if own.needs.is_some() { own.needs.clone() } else { settings.needs.clone() }
-        check_affected("$at.variant.${variant.name}", combine(settings, own))?
         check_step("$at.variant.${variant.name}", run, !own.args.is_empty(), needs)?
     }
     Task { name: name.clone(), settings, variants }

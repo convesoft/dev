@@ -32,7 +32,7 @@ Flags of `dev` come before `--`. Everything else belongs to the task.
 dev test slots
 dev test -- --nocapture
 dev build --variant release
-dev checks --affected --plan --json
+dev checks --plan --json
 ```
 
 `dev` passes arguments on unchanged, and the task's own command decides what they mean. `cargo nextest run`, for example, takes a part of a test's name and not the path of a file.
@@ -174,7 +174,7 @@ Every `dev` command and every task accepts `--help`, which prints its usage and 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev list` prints every declared task and its variants, each with its commands, those for `--affected`, needs, weight, variables and directory. It shows a variant combined with its task, and shows variables and a directory only where there are commands. `dev list --json` prints the same facts as JSON.
+`dev list` prints every declared task and its variants, each with its commands, needs, weight, variables and directory. It shows a variant combined with its task, and shows variables and a directory only where there are commands. `dev list --json` prints the same facts as JSON.
 
 ---
 

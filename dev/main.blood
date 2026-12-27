@@ -23,17 +23,9 @@ fn declared() -> dev.config.Config needs { std.sys.FsSys, std.sys.Fs } fails { d
     dev.config.load(std.sys.cwd()?)?
 }
 
-/// The steps of `call`. With `--affected` and without a change, there are none.
-// @mara implements REQ-AFFECTED-REPOSITORY
-fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { dev.config.Invalid, dev.plan.Refused, dev.affected.Unknown, std.sys.IoError } {
-    let config = declared()?
-    let .Some(from) = call.affected else { return dev.plan.plan(config, call, .None)? }
-    let base = dev.affected.base(config.root, from)?
-    // A call that cannot run is refused without a change too.
-    let steps = dev.plan.plan(config, call, .Some(base.clone()))?
-    if dev.affected.has_changes(config.root, .Some(base.clone()))? { return steps }
-    std.sys.Stdio.eprintln("dev: nothing changed since the commit $base, so nothing runs")
-    []
+/// The steps of `call`.
+fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, dev.plan.Refused, std.sys.IoError } {
+    dev.plan.plan(declared()?, call)?
 }
 
 pub fn main() -> u8 {
@@ -142,7 +134,7 @@ pub fn main() -> u8 {
             dev.hook.Refused { message } => report(message),
             dev.plan.Refused { message } => report(message),
             dev.checkout.Unknown { message } => report(message),
-            dev.affected.Unknown { message } => report(message),
+            dev.changes.Unknown { message } => report(message),
             dev.version.Refused { message } => report(message),
             dev.history.Unknown { message } => report(message),
             dev.queue.Unavailable { why } => {

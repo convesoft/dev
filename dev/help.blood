@@ -14,7 +14,6 @@ pub fn general(docs: str) -> str {
     Usage:
       dev TASK [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
       dev TASK --plan [--json] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
-      dev TASK --affected [--base REVISION] [--plan [--json]] [--variant NAME[,NAME...]] [ARGUMENT...]
       dev exec [--exclusive] COMMAND [ARGUMENT...]
       dev list [--json]
       dev status [--json]
@@ -41,16 +40,11 @@ pub fn general(docs: str) -> str {
     With --plan, the call of a task prints the commands that it would run, and starts none of them.
     --json prints the plan as JSON.
 
-    With --affected, a call runs nothing if no file changed since the base commit. Otherwise each task
-    runs its affected command from dev.toml, or its usual one. The base commit is where HEAD left the
-    default branch of the remote, or REVISION. Uncommitted and untracked files count.
-
     Examples:
       dev list
       dev test
       dev build --variant release
       dev build --variant release --plan
-      dev test --affected --base main
       dev test -- --verbose
       dev exec cargo test slots
 
@@ -196,7 +190,7 @@ pub fn release() -> str {
 /// Why the planner refuses a call of `task`, or `None` if the call works.
 fn refusal(config: dev.config.Config, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
     try {
-        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), bare: false, affected: .None }, .None)?
+        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), bare: false })?
         .None
     } catch { dev.plan.Refused { message } => .Some(message) }
 }

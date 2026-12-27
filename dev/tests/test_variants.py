@@ -129,6 +129,18 @@ class Variants(DevTest):
     def test_arguments_need_one_variant(self):
         self.assertIn("release, other", self.refused("build", "--variant", "release,other", "x"))
 
+    # @mara verifies REQ-CONFIG-VALID
+    def test_affected_key_suggests_a_variant(self):
+        pathlib.Path("dev.toml").write_text('format = 1\n[task.test]\nrun = "true"\naffected = "true"\n')
+        error = self.refused("test")
+        self.assertIn("[task.test.variant.affected]", error)
+        self.assertIn("dev test --variant affected", error)
+
+    # @mara verifies REQ-TASK-ARGUMENTS
+    def test_affected_flag_is_not_accepted(self):
+        self.assertIn("unknown flag --affected", self.refused("plain", "--affected"))
+        self.assertIn("dev plain -- --affected", self.refused("plain", "--affected"))
+
     # @mara verifies REQ-SIGNALS
     def test_no_variant_starts_after_a_signal(self):
         process = subprocess.Popen([self.dev, "only", "--variant", "wait,two"], stderr=subprocess.DEVNULL)

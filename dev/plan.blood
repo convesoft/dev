@@ -75,13 +75,6 @@ pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.
     place(run, args, "") ?? run.clone()
 }
 
-/// The commands of `affected` with the ID of the commit `base` in place of each `{base}`.
-fn with_base(affected: Vec<dev.config.Command>, base: str) -> Vec<dev.config.Command> {
-    let out: Vec<dev.config.Command> = []
-    for command in affected { out.push(dev.config.Command { words: [word.replace("{base}", base) for word in command.words] }) }
-    out
-}
-
 fn variant_list(task: dev.config.Task) -> str {
     if task.variants.is_empty() { return "It has no variants" }
     let names: Vec<str> = []
@@ -114,12 +107,11 @@ pub fn call_of(task: str, variant: Option<str>) -> str {
 }
 
 /// Adds the step of `task` and `variant` with everything it needs, unless the plan has it already.
-/// Returns its place. With a `base`, a step runs its affected command if it has one.
+/// Returns its place.
 // @mara implements REQ-NEEDS
 // @mara implements REQ-NEEDS-ONCE
 // @mara implements REQ-VARIANT-LOCAL
-// @mara implements REQ-AFFECTED-COMMAND
-fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, variant: Option<str>, args: Vec<str>, base: Option<str>) -> u64 fails { Refused } {
+fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, variant: Option<str>, args: Vec<str>) -> u64 fails { Refused } {
     for i in 0..steps.len() { if steps[i].task == task.name && steps[i].variant == variant { return i } }
     let .Some(settings) = dev.config.settings_of(task, variant) else {
         fail Refused { message: "${task.name} has no variant ${variant ?? ""}. ${variant_list(task)}" }
@@ -129,9 +121,7 @@ fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, v
     if settings.run is .Some(run) {
         let all = settings.args.clone()
         for arg in args { all.push(arg.clone()) }
-        commands = run.clone()
-        if base is .Some(id) { if settings.affected is .Some(affected) { commands = with_base(affected, id) } }
-        commands = place(commands, all, task.name)?
+        commands = place(run, all, task.name)?
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
         fail Refused { message: "${task.name} runs only as a variant. ${variant_list(task)}. For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }
@@ -142,18 +132,17 @@ fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, v
         fail Refused { message: "${task.name} is a group and takes no arguments. Call one of its tasks: ${std.text.join(names, ", ")}" }
     }
     let after: Vec<u64> = []
-    for need in needs { after.push(add(config, mut steps, find(config, need.task)?, need.variant, [], base)?) }
+    for need in needs { after.push(add(config, mut steps, find(config, need.task)?, need.variant, [])?) }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
     steps.push(Step { task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), root: config.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
     steps.len() - 1
 }
 
-/// The steps of `call`, in the order in which they run. `base` is the full ID of the base commit if
-/// the call runs only what a change affects.
+/// The steps of `call`, in the order in which they run.
 // @mara implements REQ-RUN-TASK
 // @mara implements REQ-VARIANT-SELECT
 // @mara enforces ADR-ONE-PLANNER
-pub fn plan(config: dev.config.Config, call: dev.call.Call, base: Option<str>) -> Vec<Step> fails { Refused } {
+pub fn plan(config: dev.config.Config, call: dev.call.Call) -> Vec<Step> fails { Refused } {
     let task = find(config, call.task)?
     let variants = call.variants.clone()
     let args = call.args.clone()
@@ -169,8 +158,8 @@ pub fn plan(config: dev.config.Config, call: dev.call.Call, base: Option<str>) -
         fail Refused { message: "arguments need one variant, and this call selects ${variants.len()}: ${std.text.join(variants, ", ")}. Call dev once for each" }
     }
     let steps: Vec<Step> = []
-    if variants.is_empty() { let _ = add(config, mut steps, task, .None, args, base)? }
-    for variant in variants { let _ = add(config, mut steps, task, .Some(variant.clone()), args, base)? }
+    if variants.is_empty() { let _ = add(config, mut steps, task, .None, args)? }
+    for variant in variants { let _ = add(config, mut steps, task, .Some(variant.clone()), args)? }
     steps
 }
 
