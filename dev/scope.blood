@@ -150,9 +150,13 @@ fn main_of(dir: str, text: str) -> str needs { std.sys.Fs } {
     if shared.is_empty() { return dir.clone() }
     let common = std.path.normalize(std.path.join(own, shared.trim()))
     if common.ends_with("/.git") { return std.path.parent(common) ?? common }
-    // The Git directory of a submodule names its checkout.
-    let named = worktree_in(std.sys.Fs.read_text(std.path.join(common, "config")) ?? "")
-    if named.is_empty() { common } else { std.path.normalize(std.path.join(common, named)) }
+    // The Git directory of a submodule names its checkout, in the second file once the repository has
+    // settings for each worktree, such as after `git sparse-checkout set`.
+    for file in ["config", "config.worktree"] {
+        let named = worktree_in(std.sys.Fs.read_text(std.path.join(common, file)) ?? "")
+        if !named.is_empty() { return std.path.normalize(std.path.join(common, named)) }
+    }
+    common
 }
 
 /// The value of `core.worktree` in the text of a Git configuration, as `git submodule` writes it. An

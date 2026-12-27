@@ -93,6 +93,11 @@ test "a checkout belongs to the project of its main repository" {
         std.sys.write_text("/src/app/.git/modules/module/worktrees/three/commondir", "../..\n")?
         std.sys.write_text("/trees/three/.git", "gitdir: /src/app/.git/modules/module/worktrees/three\n")?
         assert repository_of("/trees/three") == .Some("/src/app/module")
+        // It moves the line for a sparse checkout.
+        std.sys.write_text("/src/app/.git/modules/module/config", "[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n")?
+        assert repository_of("/trees/three") == .Some("/src/app/.git/modules/module")
+        std.sys.write_text("/src/app/.git/modules/module/config.worktree", "[core]\n\tworktree = ../../../module\n")?
+        assert repository_of("/trees/three") == .Some("/src/app/module")
         for (dir, project) in [("/src/demo.git", "demo.git"), ("/trees/three", "module"), ("/src/app", "app"), ("/trees/one/deep", "app"), ("/src/app/module", "module"), ("/trees/two", "lib"), ("/src/web", "site"), ("/plain", "misc")] {
             std.test.assert_eq(dir, project_of(settings(), dir), project)
         }
