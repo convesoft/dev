@@ -820,6 +820,19 @@ weight = "long_running"
         said = self.said(call, 143)
         self.assertEqual(said[-2:], ["dev: a: failed with status 4", "dev: b: failed with status 143"])
 
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_status_after_a_signal_to_one_step_and_then_to_the_call(self):
+        self.prepare(group({"a": "shared", "b": "shared"}))
+        call = self.begin("all")
+        self.until_started("a")
+        shown = json.loads(subprocess.run([self.dev, "status", "--json"], env=self.environment, capture_output=True, check=True).stdout)
+        os.kill(shown["running"][0]["pid"], signal.SIGHUP)
+        self.until_started("a", "b")
+        call.send_signal(signal.SIGTERM)
+        said = self.said(call, 143)
+        self.assertEqual(said[-2:], ["dev: a: failed with status 129", "dev: b: failed with status 143"])
+
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-QUEUE-FAILURE
     def test_wait_limit_goes_on_after_a_step_of_the_same_call(self):

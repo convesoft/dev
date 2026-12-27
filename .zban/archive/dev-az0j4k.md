@@ -110,3 +110,5 @@ Proof: `dev checks` passed with 410 program tests, and the tests of steps passed
 The eleventh review found one blocking defect, fixed with a test: if a step failed on its own just before the signal, `dev` could exit with its status. Now the process of each step notes whether the signal arrived while it ran, because `dev` can learn of both at the same time. Two findings that do not block became issues of their own.
 
 Proof: `dev checks` passed, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The twelfth review found one blocking defect, fixed with a test: after a signal to the process of one step and a later one to `dev`, the exit status came from the first. Now a step counts for the status only if `dev` had a signal when the step ended. Two findings that do not block became issues.

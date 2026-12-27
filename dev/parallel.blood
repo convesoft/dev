@@ -202,6 +202,8 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     let names = [dev.config.label(step.task, step.variant) for step in steps]
     let states: Vec<State> = [.Waiting for _ in steps]
     let stop = Stop { signal: .None, deadline: .None }
+    // The steps that a signal to the call reached while they ran.
+    let hit = [false for _ in steps]
     let interrupted = false
     // The user learns these at the end, because another step can block the output now.
     let problems: Vec<str> = []
@@ -211,14 +213,19 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             // Ctrl-C can end a step before `dev` reads its own signal.
             stop.catch_up(signals, states, .None)
             for state in states { if state is .Running { worker, .. } { interrupted = interrupted || (worker == ended.pid && dev.process.ended_by_interrupt(ended.exit, stop.signal)) } }
-            // The commands can handle a signal and succeed. If only this step got it, for example from someone
-            // who read the process in `dev status`, that must not start what needs the step.
             let exit = ended.exit
-            if stop.signal.is_none() { for i in 0..states.len() {
+            for i in 0..states.len() {
                 let .Running { worker, .. } = states[i] else { continue }
                 let got = board.signal_of(i)
-                if worker == ended.pid && got != 0 && dev.process.status_of_exit(exit) == 0 { exit = .Code { code: 128 + got } }
-            } }
+                if worker != ended.pid || got == 0 { continue }
+                if stop.signal.is_some() {
+                    hit[i] = true
+                } else if dev.process.status_of_exit(exit) == 0 {
+                    // Only this step got the signal, for example from someone who read the process in `dev
+                    // status`. The commands can handle it and succeed, but that must not start what needs them.
+                    exit = .Code { code: 128 + got }
+                }
+            }
             settle(mut states, dev.process.Child { pid: ended.pid, exit })
         }
         loop {
@@ -237,7 +244,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
                     stop.signal = .Some(signal)
                     // This can be the last of several signals, and only lines of `dev` are left.
                     stop.deadline = .Some(dev.process.last_words())
-                    board.note_signal(i, signal)
+                    hit[i] = true
                 }
                 interrupted = ended.interrupted
                 continue
@@ -274,7 +281,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
         if stop.deadline is .Some(at) { ns = std.num.max(at - std.num.min(at, std.perf.now_ns()), dev.process.POLL_NS) }
         if dev.process.next_event(signals, ns) is .Some(got) { if got.signal != dev.process.CHLD { stop.pass_on(signals, got, states, .None) } }
     }
-    let status = status_of(steps, states, stop.signal, [board.signal_of(i) != 0 for i in 0..steps.len()])
+    let status = status_of(steps, states, stop.signal, hit)
     for i in 0..steps.len() { if !steps[i].commands.is_empty() { problems.push("dev: ${names[i]}: ${result_of(states[i])}") } }
     stop.tell(signals, board, states, "${std.text.join(problems, "\n")}\n")
     if interrupted { dev.process.interrupt(signals) }
