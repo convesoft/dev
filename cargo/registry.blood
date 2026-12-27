@@ -1,0 +1,190 @@
+/// Queries the crates.io sparse index through `curl`.
+namespace cargo
+
+/// The crates.io sparse index base URL.
+pub const SPARSE_INDEX: str = "https://index.crates.io/"
+
+/// User-Agent header sent to crates.io services per crates.io crawler policy.
+pub fn user_agent() -> str { "dev-cargo/${dev.help.VERSION} (+https://github.com/convesoft/dev)" }
+
+/// Result of looking up a crate in the crates.io sparse index.
+/// `versions` maps each published version string to whether it is yanked.
+@derive(std.Eq, std.Show)
+pub enum IndexLookup { Missing, Found { versions: Map<str, bool> } }
+
+/// Why an HTTP request failed. If `can_pass` is true, retrying can succeed.
+@derive(std.Eq, std.Show)
+pub struct NoAnswer { pub why: str, pub can_pass: bool }
+
+/// Whether `name` is a valid Cargo/crates.io crate name (starts with an ASCII letter,
+/// remaining bytes ASCII alphanumeric, `-` or `_`, at most 64 bytes).
+pub fn is_valid_crate_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    let first = name.byte(0)
+    let is_alpha = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+    if !is_alpha { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Normalizes a crate name as crates.io does for uniqueness (lowercase ASCII, `_` treated as `-`).
+pub fn normalized_crate_name(name: str) -> str {
+    std.text.ascii_lower_str(name).replace("_", "-")
+}
+
+/// The sparse index relative path for `name` (exact Cargo sparse index layout).
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn sparse_index_path(name: str) -> str fails { Failure } {
+    if !is_valid_crate_name(name) { fail failure("Not a valid crate name: $name") }
+    let lower = std.text.ascii_lower_str(name)
+    let n = lower.len()
+    if n == 1 { return "1/$lower" }
+    if n == 2 { return "2/$lower" }
+    if n == 3 { return "3/${lower[0..1]}/$lower" }
+    "${lower[0..2]}/${lower[2..4]}/$lower"
+}
+
+/// The full sparse index URL for `name` on `index.crates.io`.
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn sparse_index_url(name: str) -> str fails { Failure } {
+    "$SPARSE_INDEX${sparse_index_path(name)?}"
+}
+
+/// Builds the `curl` invocation for querying the sparse index without `.curlrc`, redirects, or stale caches.
+// @mara implements REQ-CARGO-PUBLISH
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn curl_index_call(url: str) -> Vec<str> {
+    [
+        "curl",
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--connect-timeout", "15",
+        "--max-time", "60",
+        "-A", user_agent(),
+        "-H", "Cache-Control: no-cache",
+        "-H", "Pragma: no-cache",
+        "--write-out", "\n%{http_code}",
+        url.clone(),
+    ]
+}
+
+fn is_three_digits(text: str) -> bool {
+    if text.len() != 3 { return false }
+    for i in 0..3 {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// Splits a `curl --write-out "\n%{http_code}"` response into `(http_status, body)`.
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn parse_http_response(answer: Answer) -> (u64, str) fails { NoAnswer } {
+    if answer.status != 0 {
+        let detail = if answer.err.is_empty() { "curl exited with status ${answer.status}." } else { answer.err.clone() }
+        fail NoAnswer { why: ": $detail", can_pass: true }
+    }
+    let text = std.text.from_utf8(answer.out) catch {
+        std.Malformed { .. } => fail NoAnswer { why: ": its response is not valid UTF-8.", can_pass: false }
+    }
+    let sep: Option<u64> = .None
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { sep = .Some(i) }
+    }
+    let .Some(idx) = sep else {
+        fail NoAnswer { why: ": curl did not report an HTTP status code.", can_pass: true }
+    }
+    let code_text = text[idx + 1..text.len()].trim()
+    if !is_three_digits(code_text) {
+        fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
+    }
+    let code = std.num.parse_u64(code_text) catch {
+        std.Malformed { .. } => fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
+        std.Overflow { .. } => fail NoAnswer { why: ": invalid HTTP status \"$code_text\".", can_pass: true }
+    }
+    if code == 0 {
+        fail NoAnswer { why: ": no HTTP response received.", can_pass: true }
+    }
+    (code, text[0..idx].clone())
+}
+
+/// Parses a crates.io sparse index NDJSON body for `crate_name` into `version -> yanked`.
+/// Every non-empty line must be a valid JSON object matching `crate_name` with a non-empty `vers`.
+// @mara implements REQ-CARGO-PUBLISH
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn parse_index_lines(crate_name: str, body: str) -> Map<str, bool> fails { NoAnswer } {
+    let versions: Map<str, bool> = Map.new()
+    let expected = std.text.ascii_lower_str(crate_name)
+    for line in body.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let obj: std.json.Value = std.json.decode(trimmed) catch {
+            std.json.Bad { .. } => fail NoAnswer { why: ": sparse index line is not valid JSON.", can_pass: false }
+        }
+        let line_name = match (try obj.get("name")) {
+            .Ok(.Str { value }) => value,
+            _ => fail NoAnswer { why: ": sparse index line is missing \"name\".", can_pass: false },
+        }
+        if std.text.ascii_lower_str(line_name) != expected {
+            fail NoAnswer { why: ": sparse index returned \"$line_name\" instead of \"$crate_name\".", can_pass: false }
+        }
+        let vers = match (try obj.get("vers")) {
+            .Ok(.Str { value }) => value,
+            _ => fail NoAnswer { why: ": sparse index line is missing \"vers\".", can_pass: false },
+        }
+        if vers.is_empty() || (try semver.Version.parse(vers)).is_err() {
+            fail NoAnswer { why: ": sparse index line has invalid version \"$vers\".", can_pass: false }
+        }
+        let yanked = match (try obj.get("yanked")) {
+            .Ok(.Bool { value }) => value,
+            _ => false,
+        }
+        versions.insert(vers, yanked)
+    }
+    if versions.len() == 0 {
+        fail NoAnswer { why: ": sparse index returned an empty body with status 200.", can_pass: true }
+    }
+    versions
+}
+
+/// Interprets one `curl` answer for the sparse index of `crate_name`.
+pub fn read_index_answer(crate_name: str, answer: Answer) -> IndexLookup fails { NoAnswer } {
+    let (status, body) = parse_http_response(answer)?
+    if status == 200 {
+        return .Found { versions: parse_index_lines(crate_name, body)? }
+    }
+    if status == 404 || status == 410 {
+        return .Missing
+    }
+    let can_pass = status == 408 || status == 429 || (status >= 500 && status < 600)
+    fail NoAnswer { why: ": it answered with HTTP $status.", can_pass }
+}
+
+/// Looks up `crate_name` in the crates.io sparse index, retrying transient failures
+/// (4 attempts total, pauses of 1s, 2s and 4s).
+// @mara implements REQ-CARGO-PUBLISH
+// @mara implements ADR-CARGO-SPARSE-INDEX
+pub fn lookup_crate(crate_name: str) -> IndexLookup needs { Machine } fails { Failure, Stopped } {
+    let url = sparse_index_url(crate_name)?
+    let call = curl_index_call(url)
+    let pause = SECOND
+    loop {
+        Machine.check_stopped()?
+        let answer = Machine.ask(call)?
+        match (try read_index_answer(crate_name, answer)) {
+            .Ok(found) => return found,
+            .Err(problem) => {
+                if !problem.can_pass || pause > 4 * SECOND {
+                    fail failure("Cannot read $crate_name in the crates.io index${problem.why}")
+                }
+            }
+        }
+        Machine.pause(pause)?
+        pause *= 2
+    }
+}

@@ -1,0 +1,69 @@
+namespace cargo
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "sparse_index_path follows the Cargo sparse index layout and rejects bad names" {
+    assert sparse_index_path("a")? == "1/a"
+    assert sparse_index_path("AB")? == "2/ab"
+    assert sparse_index_path("Foo")? == "3/f/foo"
+    assert sparse_index_path("serde_json")? == "se/rd/serde_json"
+    assert sparse_index_path("My-Crate_1")? == "my/-c/my-crate_1"
+    for bad in ["", "1abc", "-foo", "_foo", "a/b", "a..b", "foo?bar", "foo bar"] {
+        assert (try sparse_index_path(bad)).is_err()
+    }
+}
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "parse_index_lines parses versions and yanked flags and refuses malformed responses" {
+    let body = "{\"name\":\"Demo_Crate\",\"vers\":\"0.1.0\",\"yanked\":true}\n{\"name\":\"demo_crate\",\"vers\":\"0.2.0\",\"yanked\":false}\n"
+    let versions = parse_index_lines("demo_crate", body)?
+    assert versions.lookup("0.1.0") == .Some(true)
+    assert versions.lookup("0.2.0") == .Some(false)
+    assert versions.lookup("0.3.0") == .None
+
+    // Empty body, error JSON, HTML, and mismatched crate name must all be rejected.
+    assert (try parse_index_lines("demo_crate", "")).is_err()
+    assert (try parse_index_lines("demo_crate", "   \n\n")).is_err()
+    assert (try parse_index_lines("demo_crate", "<html>503</html>")).is_err()
+    assert (try parse_index_lines("demo_crate", "{\"error\":\"unavailable\"}")).is_err()
+    assert (try parse_index_lines("demo_crate", "{\"name\":\"other\",\"vers\":\"0.1.0\"}")).is_err()
+    assert (try parse_index_lines("demo_crate", "{\"name\":\"demo_crate\",\"vers\":\"\"}")).is_err()
+    assert (try parse_index_lines("demo_crate", "{\"name\":\"demo_crate\",\"vers\":\"not-semver\"}")).is_err()
+}
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "read_index_answer distinguishes 200, 404, retryable and fatal HTTP statuses" {
+    let ok_ans = Answer { status: 0, out: std.bytes.of_str("{\"name\":\"demo\",\"vers\":\"1.0.0\",\"yanked\":false}\n200"), err: "" }
+    assert read_index_answer("demo", ok_ans)? is .Found { .. }
+
+    let missing_404 = Answer { status: 0, out: std.bytes.of_str("Not Found\n404"), err: "" }
+    assert read_index_answer("demo", missing_404)? == .Missing
+
+    let missing_410 = Answer { status: 0, out: std.bytes.of_str("\n410"), err: "" }
+    assert read_index_answer("demo", missing_410)? == .Missing
+
+    // Transient errors (503, 429, 408, curl non-zero) are retryable.
+    for code in ["503", "500", "429", "408"] {
+        let ans = Answer { status: 0, out: std.bytes.of_str("err\n$code"), err: "" }
+        let res = try read_index_answer("demo", ans)
+        assert res is .Err(NoAnswer { can_pass: true, .. })
+    }
+    let curl_err = Answer { status: 28, out: [], err: "timed out" }
+    assert (try read_index_answer("demo", curl_err)) is .Err(NoAnswer { can_pass: true, .. })
+
+    // Client errors (403, 401, 400) and unexpected redirects (302) are not retryable.
+    for code in ["403", "401", "400", "302"] {
+        let ans = Answer { status: 0, out: std.bytes.of_str("denied\n$code"), err: "" }
+        let res = try read_index_answer("demo", ans)
+        assert res is .Err(NoAnswer { can_pass: false, .. })
+    }
+}
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "stays strips Cargo registry tokens unless allow_token is true" {
+    assert !stays(std.bytes.Bytes.from_vec(std.bytes.of_str("CARGO_REGISTRY_TOKEN=secret")), false)
+    assert !stays(std.bytes.Bytes.from_vec(std.bytes.of_str("CARGO_REGISTRIES_CRATES_IO_TOKEN=secret")), false)
+    assert !stays(std.bytes.Bytes.from_vec(std.bytes.of_str("cargo-registries-custom-token=secret")), false)
+    assert stays(std.bytes.Bytes.from_vec(std.bytes.of_str("CARGO_REGISTRY_TOKEN=secret")), true)
+    assert stays(std.bytes.Bytes.from_vec(std.bytes.of_str("HTTPS_PROXY=http://proxy:8080")), false)
+    assert stays(std.bytes.Bytes.from_vec(std.bytes.of_str("PATH=/usr/bin")), false)
+}

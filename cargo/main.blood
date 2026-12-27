@@ -4,15 +4,20 @@ namespace cargo
 const HELP: str = """
     Usage:
       dev-cargo version [VERSION]
+      dev-cargo publish [VERSION] [--dry-run]
 
     version  Prints the version of the Cargo package or workspace in the current directory, or writes
              VERSION to Cargo.toml, workspace dependencies and Cargo.lock.
+    publish  Publishes the publishable crates in the current directory to crates.io, skipping crates
+             that crates.io already has in this version and crates with publish = false. Cargo orders
+             the remaining crates by their dependencies. With --dry-run, runs cargo publish --dry-run
+             without uploading.
 
     Options:
       --help     Shows this text
       --version  Shows the version
 
-    Settings in dev.toml. version needs none:
+    Settings in dev.toml. version and publish need none:
       [extension.cargo]
       workflow = "release.yml" # the file in .github/workflows that publishes
       environment = "release"  # its environment on GitHub, if it has one
@@ -20,7 +25,7 @@ const HELP: str = """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, SelfVersion, Version { set: Option<str> } }
+pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Publish { version: Option<str>, dry_run: bool } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -32,6 +37,7 @@ fn usage(message: str) -> Usage { Usage { message: message.clone() } }
 pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     let help = false
     let self_version = false
+    let dry_run = false
     let rest: Vec<str> = []
     let options = true
     for word in words {
@@ -43,6 +49,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             "--" => options = false,
             "--help" => help = true,
             "--version" => self_version = true,
+            "--dry-run" => dry_run = true,
             _ => fail usage("Not an option: $word"),
         }
     }
@@ -52,6 +59,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     let given = rest.slice(1, rest.len())
     match rest[0] {
         "version" => {
+            if dry_run { fail usage("version has no --dry-run.") }
             if given.len() > 1 { fail usage("version takes at most one VERSION.") }
             if given.len() == 1 {
                 if !is_valid_version(given[0]) { fail usage("Not a version: ${given[0]}") }
@@ -59,13 +67,33 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             }
             .Version { set: .None }
         }
+        "publish" => {
+            if given.len() > 1 { fail usage("publish takes at most one VERSION.") }
+            if given.len() == 1 {
+                if !is_valid_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+                return .Publish { version: .Some(given[0].clone()), dry_run }
+            }
+            .Publish { version: .None, dry_run }
+        }
         _ => fail usage("Not a command: ${rest[0]}"),
+    }
+}
+
+/// Resolves the expected release version from the CLI argument or `DEV_VERSION`.
+fn expected_version_of(explicit: Option<str>) -> Option<str> needs { std.sys.Env } fails { Failure } {
+    if explicit.is_some() { return explicit.clone() }
+    match std.sys.Env.var("DEV_VERSION") {
+        .Some(v) if !v.is_empty() => {
+            if !is_valid_version(v) { fail failure("DEV_VERSION is not a valid version: $v") }
+            .Some(v)
+        }
+        _ => .None,
     }
 }
 
 /// Does what `request` asks for with the settings in `dev.toml`.
 // @mara implements ADR-CARGO-EXTENSION
-fn answer(request: Request) needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,
@@ -77,6 +105,11 @@ fn answer(request: Request) needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio, de
                 .None => print(read_version(cwd)?)?,
                 .Some(version) => write_version(cwd, version)?,
             }
+        }
+        .Publish { version, dry_run } => {
+            let _ = settings_of(cwd)?
+            let expected = expected_version_of(version)?
+            publish(cwd, expected, dry_run)?
         }
     }
 }
