@@ -25,9 +25,9 @@ Formulas of Berth, which gave sensible values on three machines:
 
 Berth also suggested `CARGO_BUILD_JOBS`. `dev` knows no build tool, so it does not.
 
-## In the same change
+## Not in this change
 
-- [ ] The introduction of `docs/queue.mara.md` no longer shows `[guard]`. It belongs to the deferred hook (dev-rpw628), and `dev` 0.4.0 refuses a `dev.toml` that has it
+The introduction of `docs/queue.mara.md` keeps its `[guard]` example. The work on the hook (dev-rpw628) owns the example and makes it true.
 
 ## Seen
 
