@@ -323,13 +323,25 @@ fn marker_of(text: str) -> Option<str> {
     if fits { .Some(text[0..end + 1].clone()) } else { .None }
 }
 
+/// Whether `text` is an email address, and not code such as `Button @click="save"`.
+fn is_address(text: str) -> bool {
+    for c in text.chars() { if c is ' ' | '\t' | '"' | '\'' | '=' | '/' | '`' { return false } }
+    let parts = text.split("@")
+    parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty()
+}
+
 /// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>` or
 /// `Cc: Name <address>, Name <address>`.
 fn names_person(line: str) -> bool {
     let end = line.find(":") catch { NotFound { .. } => return false }
-    for c in line[0..end].chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
+    let word = line[0..end]
+    for c in word.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
     let parts = line.split("<")
-    for part in parts.slice(1, parts.len()) { if part.split(">")[0].contains("@") && part.contains(">") { return true } }
+    for part in parts.slice(1, parts.len()) {
+        let text = part.split(">")[0]
+        // `Before: install <name@version>` names nobody.
+        if part.contains(">") && is_address(text) && (word.contains("-") || text.split("@")[1].contains(".")) { return true }
+    }
     false
 }
 
