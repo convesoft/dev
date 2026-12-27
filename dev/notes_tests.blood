@@ -159,7 +159,7 @@ test "the text of a breaking change ends where its explanation ends" {
         assert below("BREAKING CHANGE: b\n\n$end\n\nd") == "\n\n  b"
         assert below("BREAKING CHANGE: b\r\n$end\r\nd") == "\n\n  b"
     }
-    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>", "Signed-Off-By:\tC <c@x.y>  ", "Cc: C <c@x.y>", "Reviewed-by: C <c@x.y> (d)", "Reviewed-by: C <c@x.y>, D <d@x.y>", "Signed-off-by: C <c@laptop>"] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
+    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>", "Signed-Off-By:\tC <c@x.y>  ", "Cc: C <c@x.y>", "Reviewed-by: C <c@x.y> (d)", "Reviewed-by: C <c@x.y>, D <d@x.y>", "Signed-off-by: C <c@laptop>", "Signed-off-by: C O'D <c.o'd+a/b=c@x.y>"] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
     // Code with these signs names nobody.
     for line in ["Before: `<Button @click=\"save\" />`", "After: <Button @click=save />", "Before: install <name@version>", "After: `<a:b @c.d>`"] { assert below("BREAKING CHANGE: b\n$line\nd").ends_with("\n  d") }
     for line in ["===", "-----"] {
