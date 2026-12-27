@@ -6,7 +6,7 @@ One planner serves every command. It turns the configuration and the selection i
 
 ```text
 load(root)                         -> Config     parse and validate dev.toml once
-select(Config, Request, Changes)   -> Selection  projects, variants, affected
+select(Config, Request, Changes)   -> Selection  projects, variants, changed
 plan(Config, Selection)            -> [Step]     pure, no side effects
 run([Step], Queue)                 -> [Result]   the only code that starts processes
 

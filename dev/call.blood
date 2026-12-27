@@ -1,14 +1,10 @@
 /// Reads the command line.
 namespace dev.call
 
-/// Where the search for the base commit starts: the default branch of the remote, or a revision.
-@derive(std.Eq, std.Show)
-pub enum Base { DefaultBranch, Revision { name: str } }
-
 /// One call of a task. `bare` says that the first of `args` is a word before `--`, which can name a
-/// variant of a task that runs only as one. `affected` is set if it runs only what a change since the base affects.
+/// variant of a task that runs only as one.
 @derive(std.Eq, std.Show)
-pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub bare: bool, pub affected: Option<Base> }
+pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub bare: bool }
 
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
@@ -39,12 +35,6 @@ fn add_variants(mut variants: Vec<str>, list: str, task: str) fails { Usage } {
         if name.is_empty() { fail Usage { message: "--variant needs a name, for example: dev $task --variant release" } }
         if !variants.contains(name) { variants.push(name.clone()) }
     }
-}
-
-/// The revision that `word` gives to `--base`.
-fn revision_of(word: str, task: str) -> str fails { Usage } {
-    if word.is_empty() { fail Usage { message: "--base needs a revision, for example: dev $task --affected --base main" } }
-    word.clone()
 }
 
 /// The arguments as text. `dev` would otherwise change bytes that are not UTF-8 without a word.
@@ -181,7 +171,6 @@ fn has_own(words: Vec<str>, flag: str) -> bool {
 /// Reads the call of a task, to run it or to print its plan. Everything after `--` goes to the task
 /// unchanged. `--json` is a flag of `dev` only next to `--plan`.
 // @mara implements REQ-TASK-ARGUMENTS
-// @mara implements REQ-AFFECTED-CHANGES
 fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let task = words[0].clone()
     if task.starts_with("-") { fail Usage { message: "unknown flag $task. Name a task first, for example: dev test" } }
@@ -189,9 +178,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let variants: Vec<str> = []
     let own = true
     let names_next = false
-    let affected = has_own(words, "--affected")
-    let revision: Option<str> = .None
-    let revision_next = false
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
     let unknown: Option<str> = .None
@@ -206,21 +192,11 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
             add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task)?
             continue
         }
-        if revision_next {
-            revision_next = false
-            // A revision that starts with "-" needs the form --base=REVISION.
-            revision = .Some(revision_of(if word.starts_with("-") { "" } else { word.clone() }, task)?)
-            continue
-        }
         if own && word == "--" {
             own = false
         } else if own && word == "--variant" {
             names_next = true
-        } else if own && word == "--base" {
-            revision_next = true
-        } else if own && word.starts_with("--base=") {
-            revision = .Some(revision_of(word["--base=".len()..word.len()].clone(), task)?)
-        } else if own && (word == "--plan" || word == "--affected" || (json && word == "--json")) {
+        } else if own && (word == "--plan" || (json && word == "--json")) {
             continue
         } else if own && word.starts_with("--variant=") {
             add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task)?
@@ -236,18 +212,12 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         }
     }
     if names_next { add_variants(mut variants, "", task)? }
-    if revision_next { let _ = revision_of("", task)? }
-    if revision.is_some() && !affected {
-        fail Usage { message: "--base needs --affected, for example: dev $task --affected --base main. To pass it to the task, write it after --" }
-    }
     if unknown is .Some(flag) {
         let call: Vec<str> = ["dev", task.clone()]
         if !variants.is_empty() {
             call.push("--variant")
             call.push(std.text.join(variants, ","))
         }
-        if affected { call.push("--affected") }
-        if revision is .Some(name) { call.push("--base=$name") }
         if plan { call.push("--plan") }
         if json { call.push("--json") }
         for i in 0..args.len() {
@@ -256,7 +226,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         }
         fail Usage { message: "unknown flag $flag. To pass it to the task: ${to_shell(call)}" }
     }
-    let base: Base = if revision is .Some(name) { .Revision { name: name.clone() } } else { .DefaultBranch }
-    let call = Call { task, variants, args, bare, affected: if affected { .Some(base) } else { .None } }
+    let call = Call { task, variants, args, bare }
     if plan { .Plan { call, json } } else { .Run { call } }
 }

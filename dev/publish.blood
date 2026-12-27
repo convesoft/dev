@@ -238,7 +238,7 @@ fn check_real(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fail
 /// The first working tree with replaced objects: `top` or a submodule at any depth.
 fn replaced(top: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     if !dev.checkout.ask(top, ["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"])?.is_empty() { return .Some(top.clone()) }
-    for path in dev.affected.submodules(top)? { if replaced(path)? is .Some(found) { return .Some(found) } }
+    for path in dev.changes.submodules(top)? { if replaced(path)? is .Some(found) { return .Some(found) } }
     .None
 }
 
@@ -271,7 +271,7 @@ fn check_notes(notes: str) fails { dev.version.Refused } {
 // @mara implements REQ-RELEASE-MERGED
 // @mara implements REQ-RELEASE-NEVER
 // @mara enforces ADR-RELEASE-FACTS
-pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.affected.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.changes.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let declared = dev.release.section(config)?
     // `run` stops if the current commit is another one by then, so the version must not come from an earlier one.
     let head = try dev.history.head(config.root)
@@ -282,7 +282,7 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     if dev.version.is_never(dev.version.core(version)) { fail refused("the version $version in the manifest is a prerelease of 0.0.0, which is never released") }
     let _ = publish_step(config, declared, version, args)?
     let tag = dev.release.tag_of(declared.tag, version)?
-    let remote = (dev.affected.known_remote(config.root) catch {
+    let remote = (dev.changes.known_remote(config.root) catch {
         dev.checkout.Refused { message } => fail refused("cannot find the remote: $message"),
         std.Malformed { .. } => fail refused("a remote has a name that is not valid UTF-8"),
     }) ?? fail refused("the repository has no remote, so there is nowhere to publish")
@@ -318,7 +318,7 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     }
     let .Some(now) = seen else { return .Never }
     let (tagged, here) = check_tag(target, now, tag, version, commit)?
-    if dev.affected.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
+    if dev.changes.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
     let known = dev.history.read(config.root, declared.tag, .Some(tag.clone()))?
     dev.version.check_beside(known.names, tag, version)?
     check_merged(target, now, commit)?
@@ -336,10 +336,10 @@ fn check_same(target: Target, work: Work) needs { std.sys.Env, std.sys.Fs, std.s
     let changed = try {
         let head = dev.history.head(target.root)?
         if head != work.commit { fail stuck("the checkout is now at the commit $head") }
-        dev.affected.has_changes(target.root, .None)?
+        dev.changes.has_changes(target.root, .None)?
     } catch {
         dev.history.Unknown { message } => fail stuck(message),
-        dev.affected.Unknown { message } => fail stuck(message),
+        dev.changes.Unknown { message } => fail stuck(message),
         Halt { why, ended } => fail Halt { why, ended },
     }
     if changed { fail stuck("the checkout has uncommitted changes now. See: git status") }
