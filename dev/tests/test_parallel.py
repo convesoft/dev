@@ -306,6 +306,46 @@ needs = ["mixed", "binary", "silent"]
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STREAMS
+    def test_lost_errors_do_not_take_the_output_along(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh -c \'echo payload; echo warning >&2\'"\n[task.b]\nrun = "true"\n[task.all]\nneeds = ["a", "b"]\n')
+        with open("/dev/full", "w") as full:
+            ran = subprocess.run([self.dev, "all"], stdout=subprocess.PIPE, stderr=full, env=self.environment, timeout=30)
+        self.assertEqual((ran.returncode, ran.stdout), (1, b"payload\n"))
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_signal_to_the_process_in_the_status_stops_what_needs_the_step(self):
+        self.prepare("""format = 1
+[task.build]
+run = "sh handle"
+[task.next]
+run = "touch continued"
+needs = ["build"]
+""")
+        pathlib.Path("handle").write_text("trap 'exit 0' TERM; echo build >>started; while :; do sleep .05; done")
+        call = self.begin("next")
+        self.until_started("build")
+        shown = json.loads(subprocess.run([self.dev, "status", "--json"], env=self.environment, capture_output=True, check=True).stdout)
+        os.kill(shown["running"][0]["pid"], signal.SIGTERM)
+        said = self.said(call, 1)
+        self.assertEqual(said[-2:], ["dev: build: failed with status 143", "dev: next: skipped"])
+        self.assertFalse(os.path.exists("continued"))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-SIGNALS
+    def test_unread_output_does_not_take_the_results_along(self):
+        self.prepare('format = 1\n[task.a]\nrun = "head -c 1000000 /dev/zero"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
+        errors = pathlib.Path("errors")
+        with errors.open("w") as file:
+            call = self.begin("all", stderr=file)
+        self.until_started("b")
+        self.until_full(call.stdout)
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(20), 143)
+        self.assertIn("dev: b: failed with status 143\n", errors.read_text())
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STREAMS
     def test_input_is_empty_except_for_a_server(self):
         self.prepare("""format = 1
 [task.a]

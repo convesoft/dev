@@ -78,3 +78,9 @@ The fourth review found three defects with one-page pipes, very long names and a
 Ruled out: asking with `poll` before a write, for the reason above.
 
 Proof: `dev checks` passed with 399 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.
+
+The fifth review found three defects, all fixed with tests: a signal to the process of one step, as `dev status` shows it, let the steps that need it start if its command handled the signal, unread output took the list of results along after SIGTERM, and lost errors took the standard output along.
+
+Settled here: a signal to the process of one step stops only that step, which then counts as failed.
+
+Proof: `dev checks` passed with 402 program tests, and the tests of steps passed 24 times in a row, 6 suites at once.

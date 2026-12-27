@@ -30,13 +30,16 @@ const LOOK_MS: i32 = 20
 
 /// What the processes of one call share: two files in memory. The printer that writes to the output of
 /// `dev` holds the lock of `turn`, so that no line gets into a block. Each `Fact` has a byte in `facts`,
-/// whose lock lasts for a few system calls.
+/// whose lock lasts for a few system calls. A byte for each step follows, which only that step writes.
 @derive(Copy)
 pub struct Board { priv turn: i32, priv facts: i32 }
 
 /// What only one step of a call says.
 @derive(Copy)
 pub enum Fact { NoScope, NoLimits }
+
+/// How many bytes the values of `Fact` take.
+const FACTS: i64 = 2
 
 fn position(fact: Fact) -> i64 {
     match fact {
@@ -97,6 +100,19 @@ pub fn Board.note(b: Board, fact: Fact) -> bool needs { dev.process.Libc } {
     let _: i64 = dev.process.Libc.pwrite(b.facts, std.bytes.of_str("x"), position(fact)) ?? 0
     dev.process.close(own)
     first
+}
+
+/// In the process that runs the step `i`: notes that `signal` arrived while the commands ran, although
+/// they succeeded.
+pub fn Board.note_signal(b: Board, i: u64, signal: i32) needs { dev.process.Libc } {
+    let _: i64 = dev.process.Libc.pwrite(b.facts, [signal.to_u8()], FACTS + i.to_i64()) ?? 0
+}
+
+/// The signal that `note_signal` noted for the step `i`, or 0.
+pub fn Board.signal_of(b: Board, i: u64) -> u8 needs { dev.process.Libc } {
+    let byte: [u8; 1] = [0u8; 1]
+    let _: i64 = dev.process.Libc.pread(b.facts, mut byte[0..1], FACTS + i.to_i64()) ?? 0
+    byte[0]
 }
 
 /// Writes all of `bytes`, also if another program made the terminal answer at once.
@@ -290,20 +306,26 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     if herald is .Some(pid) { dev.process.wait_for(pid) }
     // A step that said nothing does not wait for the reader of another one.
     if lines.is_empty() && out.len == 0 && err.len == 0 && out.lost == 0 && err.lost == 0 { return 0 }
-    let status: i32 = 0
+    // The two outputs can lead to different places. If one is lost, the user still gets the other.
+    let failed: i32 = 0
+    let last: u8 = '\n'
     lock(own)
     try {
         write(dev.process.STDERR, lines.view_of())?
         // On the way to a file or another program, the output stays without a word of `dev`.
         if (if l.together { out.len } else { err.len }) > 0 { write(dev.process.STDERR, std.bytes.of_str("dev: $name: output:\n"))? }
-        let last = err.print(dev.process.STDERR, mut part)?
+        last = err.print(dev.process.STDERR, mut part)?
+    } catch { std.os.Errno { code } => failed = code }
+    try {
         let end = out.print(dev.process.STDOUT, mut part)?
         if l.together { last = end }
-        if last != '\n' { write(dev.process.STDERR, std.bytes.of_str("\n"))? }
-    } catch { std.os.Errno { code } => {
+    } catch { std.os.Errno { code } => failed = code }
+    if last != '\n' { write(dev.process.STDERR, std.bytes.of_str("\n")) catch { std.os.Errno { code } => failed = code } }
+    let status: i32 = 0
+    if failed != 0 {
         status = 1
-        say(dev.process.STDERR, "dev: $name: cannot print its output (error $code)")
-    } }
+        say(dev.process.STDERR, "dev: $name: cannot print its output (error $failed)")
+    }
     for lost in [out.lost, err.lost] {
         if lost == 0 { continue }
         status = 1

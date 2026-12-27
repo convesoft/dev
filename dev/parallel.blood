@@ -75,7 +75,7 @@ priv fn next_step(steps: Vec<dev.plan.Step>, states: Vec<State>, room: Room) -> 
 
 /// In a new process: runs `step` as its worker, and ends with its status.
 // @mara implements ADR-STEP-PROCESS
-fn work(signals: dev.process.Signals, step: dev.plan.Step, lane: dev.output.Lane, board: dev.output.Board, call: i32) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn work(signals: dev.process.Signals, i: u64, step: dev.plan.Step, lane: dev.output.Lane, board: dev.output.Board, call: i32) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     if !dev.process.end_with(call) { dev.process.Libc.exit(1) }
     dev.process.adopt_orphans()
     let place = lane.place(call)
@@ -86,13 +86,14 @@ fn work(signals: dev.process.Signals, step: dev.plan.Step, lane: dev.output.Lane
     } }
     let told = dev.scope.Told.on(board)
     let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut told, .Some(place))
+    if ended.stopped_by is .Some(signal) { if ended.status == 0 { board.note_signal(i, signal) } }
     place.finish()
     if ended.interrupted { dev.process.interrupt(signals) }
     dev.process.Libc.exit(ended.status.to_i32())
 }
 
 /// Starts the printer and the worker of `step`.
-fn start(signals: dev.process.Signals, step: dev.plan.Step, name: str, board: dev.output.Board, together: bool) -> State needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
+fn start(signals: dev.process.Signals, i: u64, step: dev.plan.Step, name: str, board: dev.output.Board, together: bool) -> State needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
     let call = dev.process.Libc.getpid()
     let lane = dev.output.Lane.new(together)?
     // Without a worker, the end of these pipes also ends the printer.
@@ -100,7 +101,7 @@ fn start(signals: dev.process.Signals, step: dev.plan.Step, name: str, board: de
     let printer = dev.process.Libc.fork()?
     if printer == 0 { dev.process.Libc.exit(lane.print(signals, board, name)) }
     let worker = dev.process.Libc.fork()?
-    if worker == 0 { work(signals, step, lane, board, call) }
+    if worker == 0 { work(signals, i, step, lane, board, call) }
     .Running { worker, printer, status: 0 }
 }
 
@@ -130,6 +131,9 @@ fn Stop.catch_up(mut stop: Stop, signals: dev.process.Signals, states: Vec<State
     while dev.process.arrived(signals) is .Some(got) { stop.pass_on(signals, got, states, newest) }
 }
 
+/// The least time for the last lines of `dev`.
+const BRIEF_NS: u64 = 1_000_000_000
+
 /// Tells the user `lines` while no step runs. After SIGTERM, it gives up at the deadline if nobody reads.
 fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, board: dev.output.Board, states: Vec<State>, lines: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let .Some(herald) = board.herald(std.bytes.Bytes.from_vec(std.bytes.of_str(lines))) else {
@@ -142,7 +146,8 @@ fn Stop.tell(mut stop: Stop, signals: dev.process.Signals, board: dev.output.Boa
         let ns: u64 = dev.process.IDLE_NS
         if stop.deadline is .Some(given) {
             // No step needs the time that they have.
-            let at = if is_last { given } else { std.num.min(given, dev.process.last_words()) }
+            // The output of the steps can have used up the time, but these lines can lead somewhere else.
+            let at = if is_last { given } else { std.num.max(std.num.min(given, dev.process.last_words()), std.perf.now_ns() + BRIEF_NS) }
             is_last = true
             stop.deadline = .Some(at)
             let now = std.perf.now_ns()
@@ -207,7 +212,15 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
             // Ctrl-C can end a step before `dev` reads its own signal.
             stop.catch_up(signals, states, .None)
             for state in states { if state is .Running { worker, .. } { interrupted = interrupted || (worker == ended.pid && dev.process.ended_by_interrupt(ended.exit, stop.signal)) } }
-            settle(mut states, ended)
+            // The commands can handle a signal and succeed. If only this step got it, for example from someone
+            // who read the process in `dev status`, that must not start what needs the step.
+            let exit = ended.exit
+            if stop.signal.is_none() { for i in 0..states.len() {
+                let .Running { worker, .. } = states[i] else { continue }
+                let got = board.signal_of(i)
+                if worker == ended.pid && got != 0 { exit = .Code { code: 128 + got } }
+            } }
+            settle(mut states, dev.process.Child { pid: ended.pid, exit })
         }
         loop {
             stop.catch_up(signals, states, .None)
@@ -230,7 +243,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
                 interrupted = ended.interrupted
                 continue
             }
-            states[i] = start(signals, steps[i], names[i], board, together) catch { std.os.Errno { code } => {
+            states[i] = start(signals, i, steps[i], names[i], board, together) catch { std.os.Errno { code } => {
                 problems.push("dev: ${names[i]}: cannot start (error $code)")
                 .Failed { status: 1 }
             } }
