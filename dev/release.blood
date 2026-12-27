@@ -95,18 +95,19 @@ fn publish_steps(config: dev.config.Config, declared: dev.config.Release, target
 }
 
 /// The next release of the repository, as `want` asks for it. It runs `read_version` and asks Git,
-/// and changes nothing.
+/// and changes nothing. With `writes`, the caller will run the steps of `apply`, so there must be some.
 // @mara implements REQ-RELEASE-PLAN
 // @mara implements REQ-RELEASE-NEVER
 // @mara implements REQ-RELEASE-NOTES
 // @mara enforces ADR-RELEASE-FACTS
-pub fn plan(config: dev.config.Config, want: dev.version.Want) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let declared = section(config)?
     let current = version_in(dev.execute.output_of(reading(config, declared))?)?
     if dev.version.is_never(current) {
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
         return Plan { current, outcome: .Never }
     }
+    if writes && declared.set_version.is_empty() { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
     let known = dev.history.read(config.root, declared.tag)?
     let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
     let commits = dev.history.commits(config.root, known.head, last)?
@@ -123,6 +124,14 @@ pub fn plan(config: dev.config.Config, want: dev.version.Want) -> Plan needs { s
     // The release pull request makes the commit that gets the tag, so its ID is not known yet.
     let publish = publish_steps(config, declared, Target { version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: known.remote.clone() ?? "origin", notes: notes.clone() })
     Plan { current, outcome: .Next { release: Release { version, tag, since, notes, apply, publish } } }
+}
+
+/// Runs the steps of `release` that write its version, and checks that the manifest has it.
+// @mara implements REQ-RELEASE-APPLY
+pub fn apply(release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    let found = version_in(dev.execute.output_after(release.apply[0], release.apply[1])?)?
+    if found == release.version { return }
+    fail refused("set_version did not write version ${release.version}: read_version still prints $found")
 }
 
 /// Why nothing happens, if that is so.

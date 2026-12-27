@@ -72,8 +72,19 @@ pub fn main() -> u8 {
                     show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
                 },
                 .ReleasePlan { want, json } => {
-                    let plan = dev.release.plan(declared()?, want)?
+                    let plan = dev.release.plan(declared()?, want, false)?
                     show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
+                },
+                .ReleaseApply { want, dry_run } => {
+                    let plan = dev.release.plan(declared()?, want, true)?
+                    let .Next { release } = plan.outcome else {
+                        std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
+                        return 0
+                    }
+                    // @mara implements REQ-RELEASE-DRY-RUN
+                    if dry_run { return show(dev.preview.text(release.apply)) }
+                    dev.release.apply(release)?
+                    show("wrote version ${release.version}")
                 },
                 .Plan { call, json } => {
                     let steps = planned(call)?

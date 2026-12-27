@@ -22,7 +22,7 @@ assets = ["dist/*.tar.gz"]
 
 `tag` and `read_version` are required. `read_version` prints the version in the manifest. `set_version` updates manifests and lockfiles. `publish` must be safe to repeat, and a repository that only has a GitHub release needs none. `assets` lists files and patterns for the GitHub release. Each command is one command or a list, as in a task. They run like `[setup] run`: from the directory of `dev.toml`, with the shared `[env]` and without waiting in the queue.
 
-This version of `dev` has only the first of these steps:
+This version of `dev` has only the first two of these steps:
 
 1. Run `dev release plan` to see the next version, the notes and every command.
 2. Run `dev release apply` and open a release pull request, where the versions are reviewed.
@@ -157,7 +157,7 @@ The notes are Markdown. They list every commit since the last release with its s
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-HISTORY |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
@@ -172,7 +172,7 @@ In a shallow clone, or if the remote has a tag that fits `tag` and is missing he
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-APPLY |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -187,7 +187,7 @@ In a shallow clone, or if the remote has a tag that fits `tag` and is missing he
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-OVERRIDE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -277,16 +277,31 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag.
 
 <a id="01MAT5N01PZ9S68D7YMA3TAQD9"></a>
 
-### Print release steps without running them
+### Print what apply would run
 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-DRY-RUN |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+`dev release apply --dry-run` prints the commands that the same call would run after the plan, and runs none of them. It changes nothing. Like the plan, it runs `read_version`. A call that would be refused is refused in the same way.
+
+---
+
+<a id="01MAVHYPS7TGPBYA1H5YDARADW"></a>
+
+### Print what publish would run
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RELEASE-PUBLISH-DRY-RUN |
 | Status | Draft |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release apply --dry-run` and `dev release publish --dry-run` print their steps and run none of them.
+`dev release publish --dry-run` prints the steps that the same call would run, and runs none of them.
 
 ---
 

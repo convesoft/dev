@@ -126,6 +126,15 @@ fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { 
 @derive(Copy)
 pub struct Stopped { pub status: u8 }
 
+/// Runs both steps up to the first failure and returns what `last` writes to standard output.
+pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
+    // One set of signals covers both, so that none is lost in between.
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    pass(signals, first)?
+    output(signals, last)?
+}
+
 /// Runs `step`, after which more follows only if it passed and no signal arrived.
 fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
     let ended = run_step(signals, step)

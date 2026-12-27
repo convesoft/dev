@@ -18,6 +18,7 @@ pub fn general() -> str {
       dev cleanup
       dev doctor
       dev release plan [--json] [--version VERSION | --pre LABEL]
+      dev release apply [--dry-run] [--version VERSION | --pre LABEL]
       dev --version
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
@@ -96,23 +97,30 @@ pub fn doctor() -> str {
 // @mara implements REQ-HELP
 pub fn release() -> str {
     """
-    Show the next release: its version, its notes, and every command that writes and publishes it.
+    Prepare the next release of this repository, as [release] in dev.toml declares it.
 
-    It changes nothing. It runs only read_version of [release] in dev.toml, and asks the remote for its
-    tags. The version follows from the commits since the last release. A breaking change is a commit
-    with ! before the colon or a BREAKING CHANGE footer.
+      plan   Show the version, the notes, and every command that writes and publishes the version.
+             It runs only read_version and changes nothing.
+      apply  Run set_version with the same version, and check it with read_version. Commit the result
+             yourself, for example for a pull request.
 
-    Usage: dev release plan [--json] [--version VERSION | --pre LABEL]
+    The version follows from the commits since the last release, and both ask the remote for its tags.
+    A breaking change is a commit with ! before the colon or a BREAKING CHANGE footer.
+
+    Usage:
+      dev release plan [--json] [--version VERSION | --pre LABEL]
+      dev release apply [--dry-run] [--version VERSION | --pre LABEL]
 
       --version VERSION  Release this version instead
       --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1
       --json             Print the plan as JSON
+      --dry-run          Print the commands and run none of them except read_version
 
-    This version of dev cannot run the commands yet.
+    This version of dev cannot publish yet.
 
     Examples:
       dev release plan
-      dev release plan --pre rc
+      dev release apply --pre rc
     """
 }
 

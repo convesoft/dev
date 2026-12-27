@@ -453,6 +453,103 @@ class Release(DevTest):
                 out, _ = process.communicate(timeout=10)
                 self.assertEqual((process.returncode, out), (status, b""))
 
+    def writer(self, set_version="sh set {version}"):
+        """Declares commands that write the version, and logs what they get."""
+        pathlib.Path("set").write_text('echo "set:$1:$SHARED:$PWD" >> ../log; echo changing; echo "$1" > version\n')
+        self.write("0.1.0", RELEASE.replace('["sh set {version}", "echo \'a {version} b\'"]', json.dumps(set_version)))
+        commit("declare")
+        self.log.unlink(missing_ok=True)
+
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-OVERRIDE
+    # @mara verifies REQ-SHARED-ENV
+    def test_apply_writes_the_planned_version(self):
+        self.writer()
+        git("tag", "v0.1.0")
+        self.add("feat!: a")
+        before = git("for-each-ref")
+        read = f"read:yes:{self.root}"
+        for words, version in {(): "0.2.0", ("--pre", "rc"): "0.2.0-rc.1", ("--version=1.0.0",): "1.0.0"}.items():
+            planned = self.next(*words)
+            self.log.unlink()
+            # The version in the manifest does not matter, so a second run writes the same one.
+            for _ in range(2):
+                with self.subTest(words):
+                    ran = self.call("release", "apply", *words)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, f"changing\nwrote version {version}\n", ""))
+                    self.assertEqual(self.log.read_text().splitlines(), [read, f"set:{version}:yes:{self.root}", read])
+                    self.assertEqual((planned, pathlib.Path("version").read_text()), (version, version + "\n"))
+                    self.log.unlink()
+        self.assertEqual(git("for-each-ref"), before)
+        self.assertEqual(git("status", "--porcelain"), "M version")
+
+    # @mara verifies REQ-RELEASE-DRY-RUN
+    def test_apply_dry_run_only_prints(self):
+        self.writer()
+        before = self.state()
+        ran = self.call("release", "apply", "--dry-run", "--version", "1.0.0")
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        cwd = f"  cwd: '{self.root}'\n  env: SHARED=yes\n"
+        read = "'echo read:$SHARED:$PWD >> ../log; cat version'"
+        self.assertEqual(ran.stdout, f"set_version\n{cwd}  run: sh set 1.0.0\n  weight: light\nread_version\n  needs: set_version\n{cwd}  run: sh -c {read}\n  weight: light\n")
+        self.assertEqual(self.log.read_text(), f"read:yes:{self.root}\n")
+        self.assertEqual(self.state(), before)
+
+    # @mara verifies REQ-RELEASE-APPLY
+    def test_apply_stops_if_the_version_is_not_written(self):
+        for command, status, problem in (
+            ("echo {version}", 2, "set_version did not write version 0.1.1: read_version still prints 0.1.0"),
+            (["sh -c 'exit 5' {version}", "sh set {version}"], 5, "set_version: failed with status 5"),
+            ("sh -c 'echo broken {version} > version'", 2, "it printed 'broken 0.1.1'"),
+            ("no-such-program {version}", 127, "cannot find the program no-such-program"),
+        ):
+            with self.subTest(command):
+                self.writer(command)
+                git("tag", "-f", "v0.1.0")
+                self.add("fix: a")
+                ran = self.call("release", "apply")
+                self.assertEqual(ran.returncode, status)
+                self.assertIn(problem, ran.stderr)
+                self.assertNotIn("wrote", ran.stdout)
+                self.assertNotIn("set:", self.log.read_text())
+
+    # @mara verifies REQ-RELEASE-APPLY
+    def test_apply_with_nothing_to_write(self):
+        self.write("0.1.0", "format = 1\n[release]\ntag = 'v{version}'\nread_version = 'cat version'\n")
+        self.assertIn("has no set_version in [release]", self.refused("apply"))
+        self.writer()
+        git("tag", "v0.1.0")
+        self.assertIn("nothing to release, because there is no commit since v0.1.0", self.refused("apply", status=0))
+        self.write("0.0.0")
+        self.assertIn("this repository is not released", self.refused("apply", status=0))
+        self.assertIn("Write its first version", self.refused("apply", "--pre", "rc"))
+        self.assertIn("does not accept --json", self.refused("apply", "--json"))
+        self.assertNotIn("set:", self.log.read_text())
+
+    # @mara verifies REQ-RELEASE-HISTORY
+    def test_apply_needs_the_whole_history(self):
+        self.writer()
+        remote = self.remote()
+        git("tag", "v0.1.0", cwd=remote)
+        self.assertIn("Run: git fetch --no-prune --tags -- origin\n", self.refused("apply"))
+        git("tag", "v0.1.0", self.first)
+        self.assertIn("names " + self.first + " here, but ", self.refused("apply"))
+        shallow = os.path.join(self.base, "shallow")
+        git("clone", "-q", "--depth", "1", f"file://{remote}", shallow)
+        self.assertIn("Run: git fetch --no-prune --unshallow --tags -- origin\n", self.refused("apply", cwd=shallow))
+        self.assertNotIn("set:", self.log.read_text())
+
+    # @mara verifies REQ-SIGNALS
+    def test_signal_during_set_version_ends_apply(self):
+        self.writer("sh -c 'trap \"exit 0\" TERM; echo ready; while :; do sleep 0.02; done' {version}")
+        process = subprocess.Popen([self.dev, "release", "apply"], stdout=subprocess.PIPE)
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.send_signal(signal.SIGTERM)
+        out, _ = process.communicate(timeout=10)
+        self.assertEqual((process.returncode, out), (128 + signal.SIGTERM, b""))
+        # The check after set_version did not start.
+        self.assertEqual(self.log.read_text(), f"read:yes:{self.root}\n")
+
     # @mara verifies REQ-RELEASE-SECTION
     def test_call_without_a_release_or_of_a_missing_action(self):
         self.write("0.1.0", "format = 1\n")
@@ -465,8 +562,8 @@ class Release(DevTest):
     # @mara verifies REQ-HELP
     def test_help(self):
         os.chdir(self.base)
-        for words in (("release",), ("release", "plan")):
+        for words in (("release",), ("release", "plan"), ("release", "apply")):
             ran = self.call(*words, "--help")
             self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-            self.assertIn("Usage: dev release plan", ran.stdout)
-            self.assertIn("Examples:\n  dev release plan\n", ran.stdout)
+            self.assertIn("Usage:\n  dev release plan ", ran.stdout)
+            self.assertIn("Examples:\n  dev release plan\n  dev release apply ", ran.stdout)

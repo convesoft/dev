@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -83,21 +83,23 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
 // @mara implements REQ-RELEASE-OVERRIDE
 fn parse_release(words: Vec<str>) -> Request fails { Usage } {
     let action = if words.len() > 1 { words[1].clone() } else { "" }
-    if action is "apply" | "publish" { fail Usage { message: "this version of dev cannot run release $action yet. To see what it will run: dev release plan" } }
-    if action != "plan" { fail Usage { message: "release needs an action. Call: dev release plan" } }
+    if action == "publish" { fail Usage { message: "this version of dev cannot run release publish yet. To see what it will run: dev release plan" } }
+    if action != "plan" && action != "apply" { fail Usage { message: "release needs an action. Call: dev release plan, or dev release apply" } }
+    // The only flag without a value: how `plan` prints, or that `apply` only prints.
+    let plain = if action == "plan" { "--json" } else { "--dry-run" }
     let want: Option<dev.version.Want> = .None
-    let json = false
+    let has_plain = false
     let i: u64 = 2
     while i < words.len() {
         let word = words[i]
         i += 1
-        if word == "--json" {
-            json = true
+        if word == plain {
+            has_plain = true
             continue
         }
         let exact = word == "--version" || word.starts_with("--version=")
         if !exact && word != "--pre" && !word.starts_with("--pre=") {
-            fail Usage { message: "release $action does not accept ${to_shell([word.clone()])}. It accepts --version VERSION or --pre LABEL, and --json" }
+            fail Usage { message: "release $action does not accept ${to_shell([word.clone()])}. It accepts --version VERSION or --pre LABEL, and $plain" }
         }
         if want.is_some() { fail Usage { message: "release $action accepts only one --version or one --pre" } }
         let flag = if exact { "--version" } else { "--pre" }
@@ -111,7 +113,8 @@ fn parse_release(words: Vec<str>) -> Request fails { Usage } {
             dev.version.Invalid { problem } => fail Usage { message: "$flag: ${to_shell([value])} $problem" }
         })
     }
-    .ReleasePlan { want: want ?? .Next, json }
+    let chosen = want ?? .Next
+    if action == "plan" { .ReleasePlan { want: chosen, json: has_plain } } else { .ReleaseApply { want: chosen, dry_run: has_plain } }
 }
 
 /// Whether `flag` stands before `--`.

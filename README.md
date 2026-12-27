@@ -29,6 +29,7 @@ programs = ["cargo"]
 [release]
 tag = "v{version}"
 read_version = "scripts/version.sh"
+set_version = "scripts/set-version.sh {version}"
 ```
 
 ```sh
@@ -42,6 +43,7 @@ dev test --affected --base main  # the same for another branch, or without a rem
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
 dev release plan               # the next version, its notes and the commands that make it
+dev release apply              # writes that version, ready for a pull request
 ```
 
 `dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
