@@ -8,7 +8,7 @@ created_at: 2026-12-27T12:52:03Z
 
 Goal: a release of zban goes through `dev release`, and Nx is gone from zban.
 
-This is a plan. The operator has not agreed to it yet, and other work goes on in zban. The change starts after `zb-ry54d2` there, which removes Rust and edits the same workflow, scripts and documents. It gets a thread of its own in zban.
+The operator agreed to this plan on 2026-12-27, also that stable versions go to `latest`. Other work goes on in zban, so it starts only when the operator says that zban is free. That is after `zb-ry54d2` there, which removes Rust and edits the same workflow, scripts and documents. It gets a thread of its own in zban.
 
 ## What changes in zban
 
