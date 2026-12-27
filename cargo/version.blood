@@ -166,7 +166,7 @@ fn entry_path(section: toml.CstSection, entry: toml.CstEntry) -> Vec<str> {
 fn dep_table_end(keys: Vec<str>) -> Option<u64> {
     if keys.is_empty() { return .None }
     if keys[0] is "dependencies" | "dev-dependencies" | "build-dependencies" | "dev_dependencies" | "build_dependencies" { return .Some(1) }
-    if keys.len() >= 2 && keys[0] == "workspace" && keys[1] == "dependencies" { return .Some(2) }
+    if keys.len() >= 2 && ((keys[0] == "workspace" && keys[1] == "dependencies") || keys[0] == "patch") { return .Some(2) }
     if keys.len() >= 3 && keys[0] == "target" && (keys[2] is "dependencies" | "dev-dependencies" | "build-dependencies" | "dev_dependencies" | "build_dependencies") { return .Some(3) }
     .None
 }
@@ -181,14 +181,14 @@ fn toml_at(root: toml.Value, path: Vec<str>) -> Option<toml.Value> {
     .Some(cur)
 }
 
-/// Collects `(registry, crate_name)` pairs from `[patch.<registry>]` in a workspace root manifest
+/// Collects `registry -> (crate_name -> old_version)` from `[patch.<registry>]` in a workspace root manifest
 /// whose `path` resolves to one of the target crates in `member_dirs`.
-fn collect_patched_crates(root_toml: toml.Value, root_dir: str, member_dirs: Map<str, str>) -> Map<str, Set<str>> needs { std.sys.Fs } {
-    let patched: Map<str, Set<str>> = Map.new()
+fn collect_patched_crates(root_toml: toml.Value, root_dir: str, member_dirs: Map<str, str>, updated_crates: Map<str, str>) -> Map<str, Map<str, str>> needs { std.sys.Fs } {
+    let patched: Map<str, Map<str, str>> = Map.new()
     let .Some(.Table { entries: registries }) = toml_field(root_toml, "patch") else { return patched }
     for reg_entry in registries {
         let .Table { entries: deps } = reg_entry.value else { continue }
-        let names: Set<str> = Set.new()
+        let names: Map<str, str> = Map.new()
         for dep_entry in deps {
             let .Some(.Str { v: rel_path }) = toml_field(dep_entry.value, "path") else { continue }
             let dep_name = match toml_field(dep_entry.value, "package") {
@@ -196,7 +196,9 @@ fn collect_patched_crates(root_toml: toml.Value, root_dir: str, member_dirs: Map
                 _ => dep_entry.key.clone(),
             }
             if matches_member_dir(root_dir, rel_path, dep_name, member_dirs) {
-                let _ = names.insert(dep_name)
+                if updated_crates.lookup(dep_name) is .Some(old_ver) {
+                    names.insert(dep_name, old_ver)
+                }
             }
         }
         if names.len() > 0 { patched.insert(reg_entry.key.clone(), names) }
@@ -204,12 +206,14 @@ fn collect_patched_crates(root_toml: toml.Value, root_dir: str, member_dirs: Map
     patched
 }
 
-/// Checks whether `rel_path` relative to `manifest_dir` (checking both Cargo's logical path and
-/// its canonical path) points to target crate `dep_name` in `member_dirs`.
+/// Checks whether `rel_path` relative to `manifest_dir` (checking both Cargo's logical path,
+/// logically folded `..` before symlink resolution, and canonical path) points to target crate
+/// `dep_name` in `member_dirs`.
 fn matches_member_dir(manifest_dir: str, rel_path: str, dep_name: str, member_dirs: Map<str, str>) -> bool needs { std.sys.Fs } {
     for base in [manifest_dir.clone(), canonical_path(manifest_dir)] {
         let joined = std.path.join(base, rel_path)
-        for candidate in [canonical_path(joined), std.path.normalize(joined)] {
+        let norm = std.path.normalize(joined)
+        for candidate in [canonical_path(norm), canonical_path(joined), norm] {
             match member_dirs.lookup(candidate) {
                 .Some(crate_name) if crate_name == dep_name => return true,
                 _ => (),
@@ -219,20 +223,22 @@ fn matches_member_dir(manifest_dir: str, rel_path: str, dep_name: str, member_di
     false
 }
 
-/// Whether `dep_name` is locally patched to a target workspace crate for `registry`.
-fn is_patched_dep(patched_crates: Map<str, Set<str>>, registry: str, dep_name: str) -> bool {
-    match patched_crates.lookup(registry) {
-        .Some(names) => names.contains(dep_name),
-        .None => false,
-    }
+/// Whether `dep_name` with requirement `old_req` is actually overridden by a local workspace patch
+/// for `registry` (Cargo only applies `[patch]` when the patched crate's version matches `old_req`).
+fn matches_patched_dep(patched_crates: Map<str, Map<str, str>>, registry: str, dep_name: str, old_req: str) -> bool {
+    let .Some(names) = patched_crates.lookup(registry) else { return false }
+    let .Some(old_ver_str) = names.lookup(dep_name) else { return false }
+    let .Ok(old_ver) = (try semver.Version.parse(old_ver_str)) else { return false }
+    let .Ok(req) = (try semver.VersionReq.parse(old_req)) else { return false }
+    req.matches(old_ver)
 }
 
 /// Checks whether the dependency `dep_val` (under key `dep_key` in manifest at `manifest_dir`)
-/// refers to one of the target crates in `member_dirs` (either by `path` or via `[patch.<registry>]`),
-/// and returns the current `version` string if `Cargo.toml` names one.
-fn workspace_dep_version(dep_val: toml.Value, dep_key: str, manifest_dir: str, member_dirs: Map<str, str>, patched_crates: Map<str, Set<str>>) -> Option<str> needs { std.sys.Fs } {
+/// refers to one of the target crates in `member_dirs` (either by `path` or via a matching
+/// `[patch.<registry>]` entry), and returns the current `version` string if `Cargo.toml` names one.
+fn workspace_dep_version(dep_val: toml.Value, dep_key: str, manifest_dir: str, member_dirs: Map<str, str>, patched_crates: Map<str, Map<str, str>>) -> Option<str> needs { std.sys.Fs } {
     if dep_val is .Str { v: old_ver } {
-        return if is_patched_dep(patched_crates, "crates-io", dep_key) { .Some(old_ver.clone()) } else { .None }
+        return if matches_patched_dep(patched_crates, "crates-io", dep_key, old_ver) { .Some(old_ver.clone()) } else { .None }
     }
     if is_workspace_inherited(dep_val) { return .None }
     let .Some(.Str { v: old_ver }) = toml_field(dep_val, "version") else { return .None }
@@ -248,7 +254,7 @@ fn workspace_dep_version(dep_val: toml.Value, dep_key: str, manifest_dir: str, m
         .Some(.Str { v }) => v,
         _ => "crates-io",
     }
-    if is_patched_dep(patched_crates, registry, dep_name) { .Some(old_ver) } else { .None }
+    if matches_patched_dep(patched_crates, registry, dep_name, old_ver) { .Some(old_ver) } else { .None }
 }
 
 /// Walks a CST value (including nested inline tables like `package = { version = "0.1.0" }` or
@@ -305,7 +311,7 @@ fn collect_value_edits(req: ManifestEdit, parsed: toml.Value, keys: Vec<str>, va
 }
 
 /// Inputs for editing one `Cargo.toml` file.
-pub struct ManifestEdit { pub path: str, pub text: str, pub new_version: str, pub manifest_dir: str, pub member_dirs: Map<str, str>, pub patched_crates: Map<str, Set<str>>, pub update_workspace_package: bool, pub update_package: bool }
+pub struct ManifestEdit { pub path: str, pub text: str, pub new_version: str, pub manifest_dir: str, pub member_dirs: Map<str, str>, pub patched_crates: Map<str, Map<str, str>>, pub update_workspace_package: bool, pub update_package: bool }
 
 /// Computes the updated text of one `Cargo.toml` file, preserving all comments, whitespace and unrelated entries.
 // @mara implements REQ-CARGO-VERSION
@@ -348,7 +354,7 @@ pub fn edit_cargo_lock(path: str, text: str, updated_crates: Map<str, str>, new_
     let cst = toml.parse_cst_bytes_with(std.bytes.of_str(text), toml.Spec.V1_1) catch { toml.Error { .. } => fail failure("Cannot parse $path as TOML.") }
     let packages: Vec<toml.Value> = match toml_field(parsed, "package") {
         .Some(.Array { items }) => items,
-        _ => return text.clone(),
+        _ => [],
     }
     // Check that bumping will not collide with an unrelated sourceless package already at (name, new_version).
     for pkg in packages {
@@ -582,11 +588,11 @@ pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process
     let ws_root_manifest = std.path.join(ws.root, "Cargo.toml")
     let ws_root_target = canonical_path(ws_root_manifest)
     let cwd_target = canonical_path(ws.cwd_manifest)
-    let patched_crates: Map<str, Set<str>> = if ws_root_target == cwd_target {
-        collect_patched_crates(root_toml, std.path.parent(ws.cwd_manifest) ?? cwd, member_dirs)
+    let patched_crates: Map<str, Map<str, str>> = if ws_root_target == cwd_target {
+        collect_patched_crates(root_toml, std.path.parent(ws.cwd_manifest) ?? cwd, member_dirs, updated_crates)
     } else if std.sys.Fs.exists(ws_root_manifest) ?? false {
         let ws_root_parsed = parse_toml(ws_root_manifest, read_regular_file(ws_root_manifest)?)?
-        collect_patched_crates(ws_root_parsed, ws.root, member_dirs)
+        collect_patched_crates(ws_root_parsed, ws.root, member_dirs, updated_crates)
     } else {
         Map.new()
     }

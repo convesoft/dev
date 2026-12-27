@@ -21,7 +21,7 @@ test "edit_cargo_toml preserves comments, single quotes, and updates inline tabl
         let members: Map<str, str> = Map.new()
         members.insert("/ws/crates/core", "my-core")
         members.insert("/ws/crates/cli", "my-cli")
-        let no_patch: Map<str, Set<str>> = Map.new()
+        let no_patch: Map<str, Map<str, str>> = Map.new()
 
         let root = """
             # Workspace manifest
