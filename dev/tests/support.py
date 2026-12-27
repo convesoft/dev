@@ -3,6 +3,7 @@ import datetime
 import os
 import pathlib
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -39,6 +40,11 @@ def queue_environment(folder, settings):
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(settings)
     return {**os.environ, "XDG_CONFIG_HOME": os.path.join(folder, "config"), "DEV_RUNTIME_DIR": os.path.join(folder, "runtime")}
+
+
+def scoped(text):
+    """`text` without the line in which a call says that it reached no systemd, as in most tests."""
+    return re.sub(r"dev: [^\n]* This runs outside a systemd scope, so the limits of the machine do not hold\n", "", text, count=1)
 
 
 def alive(pid):

@@ -65,14 +65,11 @@ pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, machine: Vec<d
 
 /// What gives a command its share of the machine: `ticket` is its place in the queue, and `env` holds
 /// the variables that the machine adds. Without `is_queued`, the command runs at once, in the slot of a
-/// call above `dev` if there is one.
-///
-/// A command that shall run in a scope of systemd gets it where `attempt` starts it, after the wait and
-/// with the ticket still held.
-linear struct Share { ticket: Option<dev.queue.Ticket>, env: Vec<dev.config.Variable>, is_queued: bool }
+/// call above `dev` if there is one. `scope` is where systemd shall run it, also without a ticket.
+linear struct Share { ticket: Option<dev.queue.Ticket>, env: Vec<dev.config.Variable>, is_queued: bool, scope: Option<dev.scope.Scope> }
 
 fn Share.release(move share: Share) needs { std.sys.Fs } {
-    let Share { ticket, env: _, is_queued: _ } = share
+    let Share { ticket, env: _, is_queued: _, scope: _ } = share
     if move ticket is .Some(held) { held.release() }
 }
 
@@ -80,7 +77,7 @@ fn Share.release(move share: Share) needs { std.sys.Fs } {
 @derive(Copy)
 struct NotStarted { ended: Ended }
 
-fn at_once() -> Share { Share { ticket: .None, env: [], is_queued: false } }
+fn at_once() -> Share { Share { ticket: .None, env: [], is_queued: false, scope: .None } }
 
 /// Whether the system can start `argv` for `step` with the PATH `path`. Otherwise it does not wait for
 /// a slot, and `dev` reports it as always.
@@ -108,6 +105,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
     }
     let env: Vec<dev.config.Variable> = []
     let why = ""
+    let scope: Option<dev.scope.Scope> = .None
     match machine {
         .Err(broken) => {
             if !can_start(step, argv, declared_path(step.env)) { return at_once() }
@@ -116,9 +114,11 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
         .Ok(.None) => {}
         .Ok(.Some(settings)) => {
             env = settings.env.clone()
-            if !can_start(step, argv, path_of(step.env, env)) { return Share { ticket: .None, env, is_queued: true } }
+            if !can_start(step, argv, path_of(step.env, env)) { return Share { ticket: .None, env, is_queued: true, scope: .None } }
+            let task = dev.config.label(step.task, step.variant)
+            scope = dev.scope.plan(settings, step.root, task)
             try {
-                return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task: dev.config.label(step.task, step.variant), command: dev.call.to_shell(argv) })?), env, is_queued: true }
+                return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task, command: dev.call.to_shell(argv) })?), env, is_queued: true, scope }
             } catch {
                 dev.queue.Denied.Busy => why = "the machine is busy"
                 dev.queue.Denied.Unavailable { why: problem } => why = problem.clone()
@@ -132,7 +132,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
         fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, interrupted: false } }
     }
     std.sys.Stdio.eprintln("dev: $why. This runs without a slot")
-    Share { ticket: .None, env, is_queued: true }
+    Share { ticket: .None, env, is_queued: true, scope }
 }
 
 /// The PATH that the variables `task` of a task or those of the machine set. That of the task wins.
@@ -176,6 +176,24 @@ fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs {
     126
 }
 
+/// Becomes the command in `words` if `dev` started itself in the place of one, with
+/// `dev.scope.WAITING` or `dev.scope.ASKING`. Otherwise it returns `None`, or the exit status if the
+/// command cannot start.
+// @mara implements ADR-SCOPE-COMMAND
+pub fn take_place(words: Vec<std.bytes.Bytes>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
+    if words.len() < 3 { return .None }
+    let waits = words[0].view_of() == std.bytes.of_str(dev.scope.WAITING).view_of()
+    if !waits && words[0].view_of() != std.bytes.of_str(dev.scope.ASKING).view_of() { return .None }
+    // A file descriptor or a process ID.
+    let number: u64 = try { std.num.parse_u64(words[1].to_str()?)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if number > std.i32.MAX.to_u64() { return .None }
+    if !(if waits { dev.process.is_released(number.to_i32()) } else { dev.process.end_with(number.to_i32()) }) { return .Some(1) }
+    let argv = words.slice(2, words.len())
+    // The command has its own directory, environment and PATH already.
+    let why = dev.process.become(argv, search_path(.None))
+    .Some(refused(dev.process.Start { argv: [std.text.from_utf8_lossy(argv[0])], env: [], path: .None, cwd: "." }, why))
+}
+
 @derive(Copy)
 /// How a step ended. After a signal to `dev`, nothing more may start. If `interrupted`, Ctrl-C ended
 /// the command, and `dev` has to end with `dev.process.interrupt`.
@@ -190,8 +208,8 @@ fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
 }
 
 /// Runs the commands of `step` up to the first failure. If Ctrl-C ends one, it ends `dev` too.
-fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
-    let ended = attempt(signals, step, environment(step.env, step.cwd))
+fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let ended = attempt(signals, step, environment(step.env, step.cwd), mut told)
     if ended.interrupted { dev.process.interrupt(signals) }
     ended
 }
@@ -199,13 +217,13 @@ fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { 
 /// The same for a caller that still has something to say after Ctrl-C.
 // @mara implements REQ-COMMAND-LIST
 // @mara implements REQ-TASK-CWD
-fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let left = step.commands.len()
     for command in step.commands {
         left -= 1
         let given = share(signals, step, command.words) catch { NotStarted { ended } => return ended }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
-        let ran = try dev.process.run(signals, start, step.weight is .LongRunning)
+        let ran = try dev.process.run(signals, start, step.weight is .LongRunning, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
             let .Err(why) = ran else { return Ended { status: 126, stopped_by: .None, interrupted: false } }
@@ -227,7 +245,8 @@ pub fn run_loud(signals: dev.process.Signals, step: dev.plan.Step) -> Ended need
         for variable in step.env { if dev.process.starts_with(entry, variable.name) { local = false } }
         if !local { env.push(entry.clone()) }
     }
-    attempt(signals, step, env)
+    let told = dev.scope.Told.nothing()
+    attempt(signals, step, env, mut told)
 }
 
 /// How a call that `dev` makes for itself ended, and what it wrote.
@@ -252,7 +271,8 @@ pub fn run_quiet(signals: dev.process.Signals, step: dev.plan.Step) -> Said need
     try {
         let out = dev.process.divert(dev.process.STDOUT)?
         let err = dev.process.divert(dev.process.STDERR)?
-        let ended = attempt(signals, step, env)
+        let told = dev.scope.Told.nothing()
+        let ended = attempt(signals, step, env, mut told)
         let said = err.end()?
         Said { ended, out: out.end()?, err: std.text.from_utf8_lossy(said).trim() }
     } catch {
@@ -276,7 +296,8 @@ pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs 
 
 /// Runs `step`, after which more follows only if it passed and no signal arrived.
 fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
-    let ended = run_step(signals, step)
+    let told = dev.scope.Told.nothing()
+    let ended = run_step(signals, step, mut told)
     if ended.stopped_by is .Some(signal) { fail Stopped { status: if ended.status == 0 { 128 + signal.to_u8() } else { ended.status } } }
     if ended.status == 0 { return }
     std.sys.Stdio.eprintln("dev: ${dev.config.label(step.task, step.variant)}: failed with status ${ended.status}")
@@ -327,6 +348,7 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
     let passed: Vec<bool> = []
     let results: Vec<str> = []
     let failed = false
+    let told = dev.scope.Told.nothing()
     for step in steps {
         let ready = all_passed(passed, step.after)
         if step.commands.is_empty() {
@@ -340,7 +362,7 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
             results.push("dev: $name: skipped")
             continue
         }
-        let ended = run_step(signals, step)
+        let ended = run_step(signals, step, mut told)
         if ended.stopped_by is .Some(signal) {
             if ended.status != 0 { return ended.status }
             if left > 0 { return 128 + signal.to_u8() }

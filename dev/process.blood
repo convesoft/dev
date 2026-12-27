@@ -31,6 +31,9 @@ pub extern service Libc {
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn sysconf(name: i32) -> i64 = "sysconf";
 }
 
 const HUP: i32 = 1
@@ -44,12 +47,15 @@ const CONT: i32 = 18
 /// `si_code` of a signal that the kernel sent, such as Ctrl-C in a terminal.
 const SI_KERNEL: i32 = 128
 const WSTOPPED: i32 = 2
+const PR_SET_PDEATHSIG: i32 = 1
 const PR_SET_CHILD_SUBREAPER: i32 = 36
 
 pub const STDOUT: i32 = 1
 pub const STDERR: i32 = 2
 const MFD_CLOEXEC: u32 = 1
 const F_DUPFD_CLOEXEC: i32 = 1030
+const SC_PAGESIZE: i32 = 30
+const SC_PHYS_PAGES: i32 = 85
 
 /// Time between SIGTERM and SIGKILL.
 const GRACE_NS: u64 = 10_000_000_000
@@ -268,6 +274,10 @@ fn collect(leader: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
     .None
 }
 
+/// The errors after which `posix_spawnp` goes on to the next directory of the PATH, besides EACCES:
+/// ENOENT, ENODEV, ENOTDIR, ETIMEDOUT and ESTALE.
+const PASSED_OVER: [i32; 5] = [2, 19, 20, 110, 116]
+
 /// A relative path starts from the current directory.
 const AT_FDCWD: i32 = -100
 
@@ -320,7 +330,7 @@ fn pointers(words: Vec<std.bytes.Bytes>) -> Vec<u64> needs { std.mem.Arena } fai
 
 @derive(Copy)
 /// A signal arrived before the command started, so it did not start.
-struct Stopped { signal: i32 }
+pub struct Stopped { pub signal: i32 }
 
 fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
     let mask = signals.before
@@ -355,6 +365,177 @@ fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.Pr
         }
     }
     child.value
+}
+
+/// The size of a page of memory.
+pub fn page() -> u64 needs { Libc } { std.num.max(Libc.sysconf(SC_PAGESIZE), 1).to_u64() }
+
+/// The memory of the machine.
+pub fn memory() -> u64 needs { Libc } { std.num.max(Libc.sysconf(SC_PHYS_PAGES), 0).to_u64() * page() }
+
+/// A child that waits in the place of a command. It becomes the command after `release`, and ends if
+/// the other end of its pipe is closed before that, such as when `dev` is killed.
+@derive(Copy)
+pub struct Waiting { pub pid: i32, priv read: i32, priv write: i32 }
+
+fn close(fd: i32) needs { Libc } { let _: i32 = Libc.close(fd) ?? 0 }
+
+/// Starts a child that shall become `command`. It has the environment and the directory of the command.
+pub fn start_waiting(signals: Signals, command: Start) -> Waiting needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped, std.os.Errno } {
+    let ends = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe2(mut ends, std.os.O_CLOEXEC)?
+    errdefer {
+        close(ends.read)
+        close(ends.write)
+    }
+    // Only this child may inherit its end.
+    let _ = Libc.fcntl(ends.read, std.os.F_SETFD, 0)?
+    let argv: Vec<str> = ["/proc/self/exe", dev.scope.WAITING.clone(), "${ends.read}"]
+    for word in command.argv { argv.push(word.clone()) }
+    let pid = start(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() })?
+    let _: i32 = Libc.fcntl(ends.read, std.os.F_SETFD, std.os.FD_CLOEXEC) ?? 0
+    Waiting { pid, read: ends.read, write: ends.write }
+}
+
+/// Lets the child become its command.
+pub fn Waiting.release(w: Waiting) needs { Libc } {
+    // `dev` still holds the other end, so this works also if the child is gone.
+    let _: i64 = Libc.write(w.write, std.bytes.of_str(".")) ?? 0
+    close(w.write)
+    close(w.read)
+}
+
+/// Kills the child before it becomes its command.
+pub fn Waiting.discard(w: Waiting) needs { std.sys.ProcSys, Libc } {
+    send(w.pid, KILL)
+    reap(w.pid)
+    close(w.write)
+    close(w.read)
+}
+
+/// Passes `signal` on to the child, which ends without becoming its command. Returns its process ID.
+pub fn Waiting.interrupt(w: Waiting, signal: i32) -> i32 needs { std.sys.ProcSys, Libc } {
+    // The signal comes before the end of the pipe, so the child ends with it.
+    send(w.pid, signal)
+    close(w.write)
+    close(w.read)
+    w.pid
+}
+
+/// In the child of `start_waiting`: waits for `release` on `fd`. False if it must end.
+pub fn is_released(fd: i32) -> bool needs { Libc } {
+    let byte: [u8; 1] = [0u8; 1]
+    let got: i64 = Libc.read(fd, mut byte[0..1]) ?? 0
+    close(fd)
+    got == 1
+}
+
+fn is_passed_over(errno: i32) -> bool {
+    for one in PASSED_OVER { if one == errno { return true } }
+    false
+}
+
+/// In a child of `dev`: lets the system kill this process, also after `become`, when `dev` ends. False
+/// if `dev`, the process `parent`, already ended.
+pub fn end_with(parent: i32) -> bool needs { std.sys.Fs, Libc } {
+    let _ = Libc.prctl(PR_SET_PDEATHSIG, KILL.to_u64(), 0, 0, 0)
+    if read_proc(Libc.getpid()) is .Some(own) { own.parent == parent } else { false }
+}
+
+/// The files that `posix_spawnp` tries for `program` with the PATH `path`, in its order. Each is
+/// named as there, because a script gets that name as `$0`.
+fn candidates(program: std.bytes.Bytes, path: std.bytes.Bytes) -> Vec<std.bytes.Bytes> {
+    for i in 0..program.len() { if program.byte(i) == '/' { return [program.clone()] } }
+    let out: Vec<std.bytes.Bytes> = []
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte(i) != ':' { continue }
+        let file = std.bytes.Bytes.new()
+        file.push_bytes(path.view_range(from, i))
+        // An empty entry is the current directory.
+        if i > from { file.push_byte('/') }
+        file.push_bytes(program.view_of())
+        out.push(file)
+        from = i + 1
+    }
+    out
+}
+
+/// Replaces this process with the program `words[0]`, found on `path` by the rules of `posix_spawnp`.
+/// Returns only if that fails.
+///
+/// `execvpe` is no replacement: that of glibc gives a script without a first line to a shell.
+// @mara implements REQ-SCOPE-FAILURE
+pub fn become(words: Vec<std.bytes.Bytes>, path: std.bytes.Bytes) -> CannotStart needs { Libc } {
+    let errno = std.os.ENOENT
+    let denied = false
+    provide { std.mem.Arena } {
+        try {
+            let argv = pointers(words)?
+            for file in candidates(words[0], path) {
+                let _ = Libc.execv(std.ffi.CStr.from_bytes(file)?, argv) catch {
+                    std.os.Errno { code } => {
+                        errno = code
+                        0
+                    }
+                    _ => ?,
+                }
+                if errno == std.os.EACCES { denied = true } else if !is_passed_over(errno) { break }
+            }
+        } catch { std.Malformed { .. } => errno = std.os.EINVAL }
+    }
+    CannotStart { errno: if denied && is_passed_over(errno) { std.os.EACCES } else { errno }, step: .Program }
+}
+
+/// How a program that `dev` asks ended, and what it wrote to standard error. `status` is that of a shell.
+pub struct Answer { pub status: u8, pub said: str }
+
+/// Runs a program that `dev` needs for itself while a command waits, and shows none of its output.
+/// `None` if it takes longer than `ns`. A signal ends it, and so does the end of `dev`.
+pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped, std.os.Errno, std.sys.IoError } {
+    let out = divert(STDOUT)?
+    let err = divert(STDERR) catch {
+        std.os.Errno { code } => {
+            let _: Vec<u8> = out.end() ?? []
+            fail std.os.Errno { code }
+        }
+    }
+    // Only the program itself can ask the system to end it with `dev`, so `dev` starts in its place first.
+    let argv: Vec<str> = ["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"]
+    for word in command.argv { argv.push(word.clone()) }
+    let ending = finish(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() }, ns)
+    let said = err.end()?
+    let _ = out.end()?
+    match ending {
+        .Ended { status } => .Some(Answer { status: if status % 128 == 0 { (status / 256).to_u8() } else { 128 + (status % 128).to_u8() }, said: std.text.from_utf8_lossy(said) }),
+        .Late => .None,
+        .Interrupted { signal } => fail Stopped { signal },
+        .NotStarted { why } => fail why,
+    }
+}
+
+@derive(Copy)
+enum Ending { Ended { status: i32 }, Late, Interrupted { signal: i32 }, NotStarted { why: CannotStart } }
+
+/// Runs `command` for at most `ns`. Its end has the wait status.
+priv fn finish(signals: Signals, command: Start, ns: u64) -> Ending needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+    let deadline = std.perf.now_ns() + ns
+    let pid = start(signals, command) catch {
+        CannotStart { errno, step } => return .NotStarted { why: CannotStart { errno, step } }
+        Stopped { signal } => return .Interrupted { signal }
+    }
+    loop {
+        let status = std.sys.SpawnStatus { value: 0 }
+        let ended: i32 = std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) ?? pid
+        if ended == pid { return .Ended { status: status.value } }
+        let now = std.perf.now_ns()
+        // Its end is a signal too, so this wakes at once.
+        let got: Option<Received> = if now < deadline { next_signal(unblocked(signals) | bit(CHLD), deadline - now) } else { .None }
+        if got is .Some(received) { if received.signal == CHLD { continue } } else if now < deadline { continue }
+        send(pid, KILL)
+        reap(pid)
+        return if got is .Some(received) { .Interrupted { signal: received.signal } } else { .Late }
+    }
 }
 
 /// Sends SIGTERM to what the command left in the group, and SIGKILL to what remains after the
@@ -444,26 +625,33 @@ fn grace(deadline: Option<u64>, signal: i32) -> Option<u64> {
     if signal == TERM && deadline.is_none() { .Some(std.perf.now_ns() + GRACE_NS) } else { deadline }
 }
 
+/// Starts `command`, in `scope` if possible.
+fn begin(signals: Signals, command: Start, scope: Option<dev.scope.Scope>, mut told: dev.scope.Told) -> dev.scope.Begun needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, Libc } fails { CannotStart, Stopped } {
+    if scope is .Some(wanted) { if dev.scope.begin(signals, command, wanted, mut told)? is .Some(begun) { return begun } }
+    dev.scope.Begun { leader: start(signals, command)?, stopped_by: .None }
+}
+
 /// Runs `command` with the input, output and error of `dev`, and waits for it.
 ///
 /// Signals to `dev` go on to the command. After one, `run` returns only when no descendant is left
 /// in the process group. With `stops_rest`, this holds without a signal too. Otherwise background
-/// processes of the command keep running.
+/// processes of the command keep running. With `scope`, the command runs there if systemd allows it.
 // @mara implements REQ-STREAMS
 // @mara implements REQ-SIGNALS
 // @mara implements REQ-STOP-GROUP
 // @mara implements REQ-LONG-RUNNING
-pub fn run(signals: Signals, command: Start, stops_rest: bool) -> Outcome needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart } {
+pub fn run(signals: Signals, command: Start, stops_rest: bool, scope: Option<dev.scope.Scope>, mut told: dev.scope.Told) -> Outcome needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, Libc } fails { CannotStart } {
     // A daemon of an earlier command does not belong to this one.
     let earlier = if has_children() { descendants([]) } else { [] }
-    let leader = start(signals, command) catch {
+    let begun = begin(signals, command, scope, mut told) catch {
         CannotStart { errno, step } => fail CannotStart { errno, step }
         // A signal between two commands counts as if it had ended this one.
         Stopped { signal } => return stopped_early(signal)
     }
+    let leader = begun.leader
     // The terminal can have sent these before the command existed, so they are always passed on.
-    let early: Option<i32> = .None
-    let deadline: Option<u64> = .None
+    let early = begun.stopped_by
+    let deadline: Option<u64> = if early is .Some(signal) { grace(.None, signal) } else { .None }
     while next_signal(signals.stops, 0) is .Some(got) {
         send(leader, got.signal)
         early = .Some(got.signal)

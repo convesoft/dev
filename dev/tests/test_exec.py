@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from support import DevTest, alive, queue_environment
+from support import DevTest, alive, queue_environment, scoped
 
 # Prints its arguments and its directory as JSON.
 SHOW = "import json, os, sys; print(json.dumps([sys.argv[1:], os.getcwd()]))"
@@ -29,7 +29,9 @@ class Exec(DevTest):
         self.environment = queue_environment(self.root, text)
 
     def exec(self, *words, cwd=None, **more):
-        return self.call("exec", *words, cwd=cwd, env={**self.environment, **more})
+        ran = self.call("exec", *words, cwd=cwd, env={**self.environment, **more})
+        ran.stderr = scoped(ran.stderr)
+        return ran
 
     def begin(self, name, *flags):
         """Starts a command that runs until `finish`."""

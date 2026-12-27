@@ -83,6 +83,13 @@ test "a slice has a name that systemd accepts" {
 
 // @mara verifies REQ-MACHINE-LIMITS
 test "memory is an amount or a percentage" {
-    for text in ["", "infinity", "0", "1024", "9G", "9g", "1.5T", ".5M", "100B", "50%"] { std.test.assert_eq(text, "${is_size(text)}", "true") }
-    for text in ["G", "%", ".", "1.2.3G", "9GB", "-1", "9 G", "1e3", "max"] { std.test.assert_eq(text, "${is_size(text)}", "false") }
+    let none = std.u64.MAX
+    let cases: [(str, u64); 16] = [
+        ("", none), ("infinity", none), ("0", 0), ("1024", 1024), ("9G", 9_663_676_416), ("9g", 9_663_676_416), ("1.5T", 1_649_267_441_664), (".5M", 524_288),
+        ("100B", 100), ("2.K", 2048), ("50%", 500), ("87.5%", 875), ("100%", 1000), ("0.1%", 1), ("1P", 1_125_899_906_842_624), ("15.5E", 17_870_283_321_406_128_128),
+    ]
+    for (text, bytes) in cases { std.test.assert_eq(text, "${bytes_of(text, 1000)}", "${Option.Some(bytes)}") }
+    for text in ["G", "%", ".", "1.2.3G", "9GB", "-1", "9 G", "1e3", "max", "100.1%", "200%", "16E", "15.9999999999999999999E", "99999999999999999999", "99999999999999999999999999999999999999999"] {
+        std.test.assert_eq(text, "${bytes_of(text, 1000).is_none()}", "true")
+    }
 }
