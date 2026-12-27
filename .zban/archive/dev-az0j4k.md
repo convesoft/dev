@@ -112,3 +112,11 @@ The eleventh review found one blocking defect, fixed with a test: if a step fail
 Proof: `dev checks` passed, and the tests of steps passed 24 times in a row, 6 suites at once.
 
 The twelfth review found one blocking defect, fixed with a test: after a signal to the process of one step and a later one to `dev`, the exit status came from the first. Now a step counts for the status only if `dev` had a signal when the step ended. Two findings that do not block became issues.
+
+## Open: blocks the merge
+
+The thirteenth review found that Ctrl-C can count as success. If all commands have ended and `dev` still prints, no step is left that the signal could stop, so `dev` exits with 0, and `dev all && echo CONTINUED` goes on. On `main`, the command itself waits for the terminal, and Ctrl-C ends it.
+
+Reproduction: `a` runs `sh -c 'seq 100000; touch a-done'`, `b` runs `touch b-done`, both `light`, and `all` needs them. Start `bash -c 'dev all && echo CONTINUED'` in a pseudoterminal, read nothing for 0.6 seconds, write the byte 3 to it, and read the rest after 0.1 seconds.
+
+It is not patched, because most defects of the reviews were in the part that prints through helper processes. The operator decides about a simpler design first.
