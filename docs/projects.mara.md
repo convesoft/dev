@@ -1,26 +1,30 @@
 # Projects
 
-A monorepo declares its projects. A repository without them is one project.
+A monorepo declares its projects in the `dev.toml` at the root. A repository without them is one project.
 
 ```toml
-[project.engine]
-path = "crates/engine"
+[project.server]
+path = "server"
 
-[project.engine.task.test]
-run = "cargo nextest run -p engine"
-
-[project.npm]
-path = "packages/npm"
-depends_on = ["engine"]
-
-[project.npm.task.pack]
-run = "node scripts/pack.mjs"
-needs = [{ project = "engine", task = "build", variant = "release" }]
+[project.web]
+path = "web"
+affected_by = ["server/helmet.json", "i18n/**"]
 ```
 
-`depends_on` says whose changes affect a project. [Task order](task-order.mara.md) comes from `needs`.
+A project is a folder with tools of its own, such as a server in Go or a web app. The packages inside it stay with the package manager. Each project has a `dev.toml` in its folder, which declares its tasks as in any other repository:
 
-Run everything in CI on the main branch. It finds what an affected run skipped because of a missing `depends_on`. Each repository sets this up in its own CI workflow. `dev` does not enforce it.
+```toml
+# web/dev.toml
+format = 1
+
+[task.test]
+run = "pnpm test"
+needs = [{ project = "server", task = "build" }]
+```
+
+`affected_by` lists the files outside the folder that the project uses. [Task order](task-order.mara.md) comes from `needs`.
+
+Run everything in CI on the main branch. It finds what an affected run skipped because of a file that `affected_by` lacks. Each repository sets this up in its own CI workflow. `dev` does not enforce it.
 
 ## Requirements
 
@@ -37,7 +41,7 @@ Run everything in CI on the main branch. It finds what an affected run skipped b
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. `--project <name>` selects one project. `dev list` includes the projects and their tasks.
+At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project. `dev list` includes the projects and their tasks.
 
 ---
 
@@ -67,7 +71,7 @@ If a call with task arguments selects steps in several projects, `dev` starts no
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A project task without `cwd` runs in the project's `path`.
+A project declares its tasks in the `dev.toml` in its `path`. A task without `cwd` runs there, and `cwd` starts there.
 
 ---
 
@@ -82,7 +86,7 @@ A project task without `cwd` runs in the project's `path`.
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A `needs` entry can name a task of another project. Such an entry implies `depends_on` for that project.
+A `needs` entry can name a task of another project. If that other project is affected, so is this one.
 
 ---
 
@@ -154,7 +158,7 @@ In a repository without projects, any change affects every task. Without a chang
 
 <a id="01MAT5N01PE1QVEHHNA8VMPJZ5"></a>
 
-### Keep changed projects and their dependents
+### Keep the projects that a change affects
 
 | Type | Requirement |
 | --- | --- |
@@ -163,7 +167,12 @@ In a repository without projects, any change affects every task. Without a chang
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`--affected` keeps the projects whose files changed and the projects that depend on them. A changed file outside every project affects all projects.
+A selection of affected projects keeps a project if one of these is true:
+
+- A file in its `path` changed.
+- A changed file fits one of its patterns in `affected_by`, which start at the root.
+- One of its tasks needs a task of an affected project.
+- A file changed that is in no project and fits no `affected_by`. It affects all projects.
 
 ## Risks
 
@@ -171,7 +180,7 @@ In a repository without projects, any change affects every task. Without a chang
 
 <a id="01MAT5N01PARH97VXYYVMDZA03"></a>
 
-### A missing depends_on makes affected runs skip work
+### A file that affected_by lacks makes affected runs skip work
 
 | Type | Risk |
 | --- | --- |
@@ -180,4 +189,4 @@ In a repository without projects, any change affects every task. Without a chang
 | Kind | Operational |
 | Threatens | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev` cannot detect a project dependency that nobody declared. `--affected` then skips the dependent project.
+A project can use a file of another project that nobody listed in `affected_by`. `dev` cannot detect that, and an affected run then skips the project.
