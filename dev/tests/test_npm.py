@@ -423,9 +423,9 @@ class Publish(NpmTest):
         self.environment["FAKE"] = str(self.folder)
         self.reset()
 
-    def write_tarball(self, file, name, version="1.2.3", path="package/package.json", **fields):
+    def write_tarball(self, file, name, version="1.2.3", path="package/package.json", mark="", **fields):
         """Writes a tarball. Its file name says nothing about the package."""
-        content = json.dumps({"name": name, "version": version, **fields}).encode()
+        content = (mark + json.dumps({"name": name, "version": version, **fields})).encode()
         with tarfile.open(self.tarballs / f"{file}.tgz", "w:gz") as tar:
             for member, data in (("package/a file", b"x" * 600), (path, content)):
                 entry = tarfile.TarInfo(member)
@@ -521,6 +521,8 @@ class Publish(NpmTest):
         self.refuses("d.tgz has no valid package name.")
         self.write_tarball("d", "other", private=True)
         self.refuses("other is private")
+        self.write_tarball("d", "other", tag="beta")
+        self.refuses('other has the field "tag"')
         self.write_tarball("d", "other", path="elsewhere/package.json")
         self.refuses("d.tgz: it does not have exactly one package/package.json")
         (self.tarballs / "d.tgz").write_text("no tarball")
@@ -534,6 +536,14 @@ class Publish(NpmTest):
         self.tarballs.rmdir()
         self.refuses("Cannot read")
         self.assertEqual(self.calls(), [])
+
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_publish_takes_what_npm_takes(self):
+        self.clear()
+        self.write_tarball("a", "@some/_tool", mark="\ufeff")
+        ran = self.publish()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.packages(), {"@some/_tool@1.2.3": "latest"})
 
     def test_check_names_the_packages_that_npm_lacks(self):
         ran = self.run_program("check", *NAMES)

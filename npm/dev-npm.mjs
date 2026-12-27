@@ -134,13 +134,16 @@ function readTarball(file) {
 	const bytes = readFileSync(file);
 	let manifest;
 	try {
-		manifest = JSON.parse(manifestIn(bytes));
+		// npm accepts a byte order mark, and JSON.parse does not.
+		manifest = JSON.parse(manifestIn(bytes).replace(/^\uFEFF/, ""));
 	} catch (error) {
 		throw new Failure(`Cannot read ${file}: ${error.message}`);
 	}
 	const { name, version } = manifest;
 	if (!isName(name)) throw new Failure(`${file} has no valid package name.`);
 	if (manifest.private) throw new Failure(`${name} is private, so npm would refuse it.`);
+	// npm prefers this field to the option --tag.
+	if (manifest.tag !== undefined) throw new Failure(`${name} has the field "tag" in its package.json, which would replace the dist-tag. Remove it.`);
 	const dependencies = Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies });
 	return {
 		file,
@@ -153,7 +156,7 @@ function readTarball(file) {
 }
 
 function isName(word) {
-	return typeof word === "string" && /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i.test(word);
+	return typeof word === "string" && /^(@[a-z0-9_~-][a-z0-9._~-]*\/[a-z0-9_~-]|[a-z0-9~-])[a-z0-9._~-]*$/i.test(word);
 }
 
 /** The tarballs in `directory`, each after those that it depends on. `needs` holds only these. */
