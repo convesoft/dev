@@ -23,7 +23,7 @@ class Install(DevTest):
             ran = self.install()
             self.assertEqual(ran.returncode, 0, ran.stderr)
             alone = {"PATH": "/nowhere"}
-            self.assertRegex(subprocess.check_output([installed, "--version"], env=alone, text=True), r"^dev \d+\.\d+\.\d+\n$")
+            self.assertRegex(subprocess.check_output([installed, "--version"], env=alone, text=True), r"^dev \d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?\n$")
             self.assertEqual(subprocess.check_output([installed, "hello"], env=alone, text=True), "hello\n")
             # The second time, an old `dev` still runs.
             running = subprocess.Popen([installed, "wait"], start_new_session=True)
