@@ -85,7 +85,17 @@ A group does not accept task arguments. With arguments, `dev` starts nothing and
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-Members of a group run in parallel where their dependencies and weights allow it.
+Steps that do not need each other run at the same time. The [weight](queue.mara.md) of each step sets the limit:
+
+| Weight | Limit |
+| --- | --- |
+| `light` | The step takes no slot. One call runs at most as many `light` steps at once as the machine has CPU threads |
+| `shared` | The step takes one slot. On a machine with one slot, these steps run one after another |
+| `exclusive` | The step runs alone |
+
+If a call has several steps, `dev` prints a line when a step starts. It prints the whole output of the step as one block when the step ends. If a call has one step, the step writes directly to the terminal.
+
+A signal reaches every running step.
 
 ## Decisions
 
@@ -102,3 +112,17 @@ Members of a group run in parallel where their dependencies and weights allow it
 | Justifies | [REQ-NEEDS](#01MAT5N01PTPYPRSV11MS31GF5) |
 
 `needs` orders steps. `affected_by` selects projects and never orders steps. Rejected: deriving the order of steps from project dependencies.
+
+---
+
+<a id="01MAWFRJ4AY3WDC2H0SNKY54P3"></a>
+
+### Let the slots limit parallel steps
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-PARALLEL-SLOTS |
+| Status | Draft |
+| Justifies | [REQ-PARALLEL-STEPS](#01MAT5N01PZQ1D5SDEXRZ1QV15) |
+
+Other calls of `dev` share the machine with this one, and only the slots count the work of all of them. So `dev` has no option for the number of parallel steps. Rejected: one slot for a whole group, as when one task calls Nx. Then the machine runs more heavy work than it has slots for.

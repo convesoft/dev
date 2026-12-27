@@ -13,7 +13,7 @@ Build this only when it is needed.
 
 Trigger: a repository ships packages with different versions.
 
-Items: REQ-RELEASE-GROUPS, REQ-RELEASE-DEPENDENTS. Both are drafts and describe the older idea, in which groups name projects. Change them before the work starts.
+Items: REQ-RELEASE-NAMED. It replaces two older drafts, in which groups named projects and dependents were released automatically.
 
 ## Direction
 
@@ -23,6 +23,7 @@ The operator put this here on 2026-12-27, apart from the work on monorepos (dev-
 [release.vite]
 tag = "v{version}"
 paths = ["packages/vite"]
+latest = true
 
 [release.create-vite]
 tag = "create-vite@{version}"

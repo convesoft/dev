@@ -9,7 +9,7 @@ created_at: 2026-12-26T21:57:15Z
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
 
-Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-PROJECT-SETTINGS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
+Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-PROJECT-SETTINGS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY, ADR-PROJECT-FILES, ADR-AFFECTED-BY, ADR-PROJECT-ROOT.
 
 The operator wants this version next, after the release with `dev npm`. It starts with steps side by side (dev-az0j4k), which mara needs too and which make several projects fast. Split the rest when its turn comes.
 
@@ -65,6 +65,8 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 `dev` 0.4.0 in a scratch repository with two folders: `cwd` works, and so does a `dev.toml` in a folder when called from there. At the root, each task needs a name for each folder and a group, written by hand.
 
-No question about the behaviour is open.
+## Open question
+
+- `--changed` compares with the remote's default branch, as `--affected` does. Does it keep `--base` for another branch? dev-yw30x7 removes `--base` together with `--affected`.
 
 Versions for each package are in dev-ttdw0d and need no projects.

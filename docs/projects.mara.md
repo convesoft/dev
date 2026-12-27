@@ -2,6 +2,8 @@
 
 In a monorepo, each folder with a `dev.toml` of its own is a project. A repository without such folders is one project.
 
+This version of `dev` does not know projects. Their requirements are drafts.
+
 ```text
 dev.toml                 the tasks of the whole repository, if there are any
 server/dev.toml          the project "server"
@@ -21,7 +23,11 @@ run = "pnpm test"
 needs = [{ project = "server", task = "build" }]
 ```
 
-`affected_by` lists the files outside the folder that the project uses. [Task order](task-order.mara.md) comes from `needs`.
+`affected_by` lists the files outside the folder that the project uses. [Task order](task-order.mara.md) comes from `needs`. An entry with `root = true` in place of `project` names a task of the root:
+
+```toml
+needs = [{ root = true, task = "build" }]
+```
 
 A `dev.toml` can be there for another reason, such as an example or the input of a test. The one at the root names such folders:
 
@@ -137,7 +143,7 @@ A project declares its tasks in the `dev.toml` in its `path`. A task without `cw
 A project adds to the settings of the root and never has to repeat them:
 
 - The variables in `[env]` of the root reach the commands of every project. If a project sets the same variable, its own value counts there.
-- `dev setup` runs the commands of the root first and then those of each project. In the folder of a project, it runs those of the root and of that project. `dev cleanup` goes the other way: the projects first, the root last.
+- `dev setup` runs the commands of the root first and then those of each project. In the folder of a project, it runs those of the root and of that project. `dev cleanup` runs the commands of the projects first and those of the root last.
 - `dev doctor` checks the programs of the root and of all projects, and names the project that needs a missing one.
 
 ---
@@ -234,14 +240,60 @@ In a repository without projects, any change affects every task. Without a chang
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`--changed` keeps a project if one of these is true, and says for each project which one:
+`--changed` finds the changed files as [REQ-AFFECTED-CHANGES](#01MAT5N01PCEWE6KA4EYADDNTY) and [REQ-AFFECTED-BASE](#01MAV7N4AP01SBE6V8H6WSJPX5) say. It keeps a project if one of these is true, and says for each project which one:
 
 - A file anywhere in its folder changed, also in a project inside it.
 - A changed file fits one of its patterns in `affected_by`, which start at the root of the repository.
 - One of its tasks needs a task of an affected project. The root does not count here, because every change affects it.
-- A file changed that is in no project and fits no `affected_by`. It affects all projects.
+- A file changed that is in no project and fits no `affected_by`.
 
 The folder of the root is the whole repository, so any change keeps the tasks of the root. Without a change, `dev` runs nothing, says so and succeeds.
+
+## Decisions
+
+---
+
+<a id="01MAWFRJ4AJ7R8E8KRDT86Z55J"></a>
+
+### Make a folder with a dev.toml a project
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-PROJECT-FILES |
+| Status | Draft |
+| Justifies | [REQ-PROJECT-FOUND](#01MAWCVE9ED6SDB35P2GNXK9MQ) |
+
+The `dev.toml` in a folder already says that the folder has tasks of its own. So nothing at the root repeats it, and a new project needs one new file. Rejected: a list of the projects at the root, and all tasks in one file at the root. Rejected: reading manifests or code to find projects, as Nx does with plugins, because `dev` knows no languages.
+
+---
+
+<a id="01MAWFRJ4A810PD799ZH7EFJQ4"></a>
+
+### List the outside files of a project by hand
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-AFFECTED-BY |
+| Status | Draft |
+| Justifies | [REQ-AFFECTED-PROJECTS](#01MAT5N01PE1QVEHHNA8VMPJZ5) |
+
+A project can use a single file of another one, also across languages. No package manager sees such a link, and a dependency on the whole project would run too much. So `affected_by` names files. A file that nobody claims runs every project, because running too much is safer than a test that is skipped.
+
+`--changed` selects projects, and a variant selects inside a project. The tool of the project knows its packages and tests, and `dev` does not. Rejected: storing the output of builds to restore it later, because compilers and build tools have caches of their own.
+
+---
+
+<a id="01MAWFRJ4AQRDZ2GWAZHWNBZ6E"></a>
+
+### Name the root with a key of its own
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-PROJECT-ROOT |
+| Status | Draft |
+| Justifies | [REQ-PROJECT-NEEDS](#01MAT5N01P327SGZWREQNBWFMH) |
+
+`root = true` cannot clash with the name of a folder, and it reads without a rule. Rejected: `"."`, which means the folder of the file in other keys, and `"/"`, which reads like the root of the disk. Rejected: `workspace`, which means all packages in Cargo and npm.
 
 ## Risks
 

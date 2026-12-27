@@ -50,18 +50,17 @@ steps:
 
 Add the files that the job builds or downloads to `.gitignore`. Git ignores them then, and they do not count as changes. If a later push fixes the job of an unfinished release, that release still belongs to its own commit. So run the old job again, or check out the commit that `dev` prints. For a server with GitHub Enterprise, set `GH_HOST` to its name.
 
-Later, a repository with several packages can declare groups. This version of `dev` refuses them. Packages in a `fixed` group share a version. Packages in an `independent` group each get their own. In a group, the three commands may use `{project}`:
+Later, a repository can release packages with versions of their own. This version of `dev` refuses these tables:
 
 ```toml
-[release.group.engine]
-projects = ["engine", "cli"]
-versions = "fixed"
+[release.engine]
 tag = "engine-v{version}"
+paths = ["crates/engine"]
+latest = true
 
-[release.group.plugins]
-projects = ["plugin-a", "plugin-b"]
-versions = "independent"
-tag = "{project}-v{version}"
+[release.plugin]
+tag = "plugin-v{version}"
+paths = ["crates/plugin"]
 ```
 
 ## Requirements
@@ -405,31 +404,23 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag. They 
 
 <a id="01MAT5N01PXRBAM2H98NJJTCP9"></a>
 
-### Version packages together or separately
+### Release packages with versions of their own
 
 | Type | Requirement |
 | --- | --- |
-| ID | REQ-RELEASE-GROUPS |
+| ID | REQ-RELEASE-NAMED |
 | Status | Draft |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-Packages in a `fixed` release group share a version. Each package in an `independent` group has its own. In a group, `{project}` in `read_version`, `set_version` and `publish` becomes the package's project name.
+A repository can declare several releases as `[release.<name>]` in place of `[release]`. Each has the keys of `[release]` and `paths`. `paths` lists files and folders, relative to the directory of `dev.toml`.
 
----
+- `dev release plan <name>` plans one release. `apply` and `publish` take the name in the same way. Without a name, each of them starts nothing and lists the names.
+- Only commits that changed a file in `paths` count for the version and the notes.
+- Packages that share a version are one release with several `paths`.
+- One release has `latest = true`. GitHub shows only its releases as "Latest".
 
-<a id="01MAT5N01PYPXZG96VNYSSZSR6"></a>
-
-### Release packages that depend on a new version
-
-| Type | Requirement |
-| --- | --- |
-| ID | REQ-RELEASE-DEPENDENTS |
-| Status | Draft |
-| Enforcement | Behavioral |
-| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
-
-If a package in `depends_on` gets a new version, the dependent package is released too. Packages are published in dependency order.
+`dev` releases no dependent package on its own. The caller names every release.
 
 ## Decisions
 
