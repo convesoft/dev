@@ -360,15 +360,19 @@ priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticke
 // @mara implements REQ-QUEUE-FAILURE
 // @mara implements REQ-WAIT-SIGNALS
 fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str, beside: Option<dev.output.Place>) needs { std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
-    let started = std.perf.now_ns()
+    let looked = std.perf.now_ns()
+    // The time that counts for the limit.
+    let spent: u64 = 0
     let shown = place.clone()
     while true {
         if dev.process.pause(signals, POLL_NS) is .Some(signal) { fail .Interrupted { signal } }
         let entries: Vec<Entry> = []
         // Most looks need no lock. A look that fails says nothing, so the next step finds out more.
         if (try scan(dir, false)) is .Ok(found) { entries = found.entries.clone() }
-        if runs_beside(entries, beside) { started = std.perf.now_ns() }
-        let waited = (std.perf.now_ns() - started) / 1_000_000_000
+        let now = std.perf.now_ns()
+        if !runs_beside(entries, beside) { spent += now - looked }
+        looked = now
+        let waited = spent / 1_000_000_000
         let overdue = waited >= seconds
         let there = false
         for entry in entries { there = there || entry.sequence == ticket.sequence }

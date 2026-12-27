@@ -58,3 +58,11 @@ Items: REQ-PARALLEL-STEPS, ADR-PARALLEL-SLOTS, ADR-STEP-PROCESS, REQ-STREAMS, RE
 The review by another model found five defects, all fixed with tests: lost output could count as success, a step that held a slot could wait for a slow reader, a stuck printer led to the end of daemons of earlier steps, Ctrl-C ended the process that reads on for a detached daemon, and SIGTERM limited the time of a step also if the caller blocks it.
 
 Bash can miss Ctrl-C in a loop of short commands: 18 of 3000 runs without `dev`, and 4 of 3000 with `dev` before this change. So the test of Ctrl-C uses one long command.
+
+The second review found three defects, all fixed with tests: the list of results could wait for ever for a reader after SIGTERM, a step that only waited to be printed kept others from starting, and a step of the same call restarted the wait limit instead of pausing it.
+
+Repeats of the tests found one more: a step that had already failed counted as hit by a later signal while its output was still being printed, so `dev` returned the wrong status. Fixed with a test. `test_needs.py` now checks the order that `needs` promises, not one exact order.
+
+One more test of Ctrl-C hung in about 1 of 40 runs of the suite. The process list shows that `dev` got the signal and that Bash went on with its loop. The test now uses one long command.
+
+Proof: `dev checks` passed with 393 program tests, and the tests of steps passed 24 times in a row, 4 suites at once.

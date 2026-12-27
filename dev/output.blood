@@ -23,6 +23,8 @@ const SIGPIPE: i32 = 13
 const SIGXFSZ: i32 = 25
 const IGNORE: u64 = 1
 const PART: u64 = 65_536
+/// `PIPE_BUF` of Linux.
+const AT_ONCE: u64 = 4096
 /// The byte in `news` that ends the step.
 const END: u8 = 0
 /// Time between two looks at a lock or an output that is not free, in milliseconds.
@@ -302,6 +304,16 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     dev.process.close(own)
     if out.from >= 0 || err.from >= 0 { read_on(signals, out.from, err.from) }
     status
+}
+
+/// Writes the first part of `text` for the user if that is possible within a moment. Returns how much, which
+/// is all of it if nobody can read it.
+pub fn write_soon(text: [u8]) -> u64 needs { dev.process.Libc } {
+    if !wait([std.os.PollFd { fd: dev.process.STDERR, events: std.os.POLLOUT, revents: 0 }], LOOK_MS)[0] { return 0 }
+    // A pipe that is ready has room for this much.
+    let count = std.num.min(text.len(), AT_ONCE)
+    write(dev.process.STDERR, text[0..count]) catch { std.os.Errno { .. } => return text.len() }
+    count
 }
 
 /// Writes `lines` if that is possible at once, because the step must not wait for a slow reader.

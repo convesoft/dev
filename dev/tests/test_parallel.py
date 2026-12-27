@@ -471,13 +471,62 @@ weight = "light"
 needs = ["daemon"]
 """)
         # Nobody reads what `dev` prints.
-        call = self.begin("b", stderr=subprocess.DEVNULL)
+        call = self.begin("b")
         self.until(lambda: len(self.names("pids")) == 2, "both run")
         daemon, step = (int(pid) for pid in self.names("pids"))
         self.addCleanup(lambda: alive(daemon) and os.kill(daemon, signal.SIGKILL))
         call.send_signal(signal.SIGTERM)
         self.assertEqual(call.wait(20), 143)
         self.assertEqual((alive(daemon), alive(step)), (True, False))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_slow_reader_does_not_delay_independent_steps(self):
+        large = '[task.a]\nrun = "sh -c \'echo a >>started; head -c 1000000 /dev/zero\'"\n'
+        self.prepare(group({"b": "shared", "c": "exclusive"}, needs=["a"], text=large).replace('["b", "c", "a"]', '["a", "b", "c"]'), None)
+        self.end("b", "c")
+        call = subprocess.Popen([self.dev, "all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.environment, start_new_session=True)
+        self.addCleanup(call.communicate)
+        self.addCleanup(self.stop, call.pid)
+        # Nobody has read anything yet.
+        self.until(lambda: self.names("ended") == ["b", "c"], "b and c run")
+        self.assertIn(b"dev: c: passed\n", call.communicate(timeout=10)[0])
+        self.assertEqual(call.returncode, 0)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-GROUP-FAILURE
+    def test_signal_does_not_count_for_a_step_that_already_failed(self):
+        large = '[task.a]\nrun = "sh -c \'head -c 1000000 /dev/zero; exit 4\'"\n'
+        self.prepare(group({"b": "shared"}, needs=["a"], text=large).replace('["b", "a"]', '["a", "b"]'), None)
+        call = subprocess.Popen([self.dev, "all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.environment, start_new_session=True)
+        self.addCleanup(call.communicate)
+        self.addCleanup(self.stop, call.pid)
+        # The output of `a` still waits for a reader then.
+        self.until_started("b")
+        call.send_signal(signal.SIGTERM)
+        self.assertIn(b"dev: a: failed with status 4\n", call.communicate(timeout=10)[0])
+        self.assertEqual(call.returncode, 143)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-QUEUE-FAILURE
+    def test_wait_limit_goes_on_after_a_step_of_the_same_call(self):
+        tasks = "".join(f'[task.{name}]\nrun = "sh hold {name}"\nweight = "{weight}"\n' for name, weight in (("one", "shared"), ("two", "shared"), ("alone", "exclusive")))
+        self.prepare(group({"a": "shared", "b": "shared"}, text=tasks), "slots = 2\nwait_shared_secs = 4\nwait_exclusive_secs = 60\n")
+        self.begin("one")
+        self.begin("two")
+        self.until_started("one", "two")
+        self.begin("all")
+        time.sleep(3)
+        self.end("one")
+        self.until(lambda: len(self.names("started")) == 3, "one step runs")
+        first = self.names("started")[2]
+        # This keeps the other step from the next free slot.
+        self.begin("alone")
+        self.until(lambda: len(list(self.slots.glob("[0-9]*"))) == 4, "alone waits")
+        self.end(first)
+        self.until(lambda: first in self.names("ended"), "the step ends")
+        since = time.monotonic()
+        self.until(lambda: len(self.names("started")) == 4, "the other step runs without a slot")
+        self.assertLess(time.monotonic() - since, 2.5)
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies ADR-STEP-PROCESS
@@ -487,10 +536,11 @@ needs = ["daemon"]
 run = "setsid -f sh later"
 weight = "light"
 [task.b]
-run = "sh hold b"
+run = "sh -c 'echo b >>started; exec sleep 20'"
 weight = "light"
 needs = ["a"]
 """, None)
+        # `b` is one long command, because Bash can miss Ctrl-C at the end of a short one.
         pathlib.Path("later").write_text("until [ -e go ]; do sleep .02; done; echo text && echo wrote >>ended")
         script = '"$DEV" b; echo prompt; read x; touch go; until [ -e ended ] || [ $((i += 1)) = 100 ]; do sleep .05; done; cat ended; exit'
         # The first key is Ctrl-C for `dev`. The line after it is for the shell.
