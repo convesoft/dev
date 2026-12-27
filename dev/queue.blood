@@ -13,7 +13,8 @@
 ///   deletes the tickets of dead processes. A new ticket gets its name when it is complete and locked.
 /// - The number of a ticket is the time since the machine started, in nanoseconds, or one more than the
 ///   highest number in the queue if that is later. So no name comes again while the machine runs, and a
-///   process that a finished command left behind cannot take the slot of a later one for its own.
+///   process that a finished command left behind cannot take the slot of a later one for its own. Dead
+///   tickets do not count, because one can be from before a restart, when the clock was ahead.
 /// - A waiting `dev` looks at the queue every 100 ms, because nothing tells it that a lock is gone.
 namespace dev.queue
 
@@ -38,7 +39,7 @@ pub struct Work { pub checkout: str, pub task: str, pub command: str }
 @derive(std.Eq, std.Show)
 pub struct Entry { pub sequence: u64, pub pid: u64, pub state: State, pub exclusive: bool, pub work: Work, pub since: std.time.Timestamp }
 
-/// The live tickets in the order of arrival, the highest number of any ticket, and why a ticket that
+/// The live tickets in the order of arrival, the highest number of one that can be live, and why a ticket that
 /// can be live is missing from `entries`, if one is.
 pub struct Scan { pub entries: Vec<Entry>, pub last: u64, pub unreadable: Option<str> }
 
@@ -159,9 +160,9 @@ pub fn scan(dir: str, sweep: bool) -> Scan needs { std.sys.Fs } fails { std.sys.
             if sweep && item.name.starts_with(".new-") { remove(path) }
             continue
         }
-        if sequence > found.last { found.last = sequence }
         try {
             if live_ticket(path, sequence, pid)? is .Some(entry) {
+                found.last = std.num.max(found.last, sequence)
                 found.entries.push(entry.clone())
             } else if sweep {
                 remove(path)
@@ -169,7 +170,10 @@ pub fn scan(dir: str, sweep: bool) -> Scan needs { std.sys.Fs } fails { std.sys.
         } catch {
             // The command ended after the directory was read.
             std.sys.IoError { kind: .NotFound, .. } => continue,
-            std.sys.IoError { kind, .. } => found.unreadable = .Some("cannot read $path: $kind"),
+            std.sys.IoError { kind, .. } => {
+                found.last = std.num.max(found.last, sequence)
+                found.unreadable = .Some("cannot read $path: $kind")
+            }
         }
     }
     found.entries.sort_by { a, b => a.sequence.cmp(b.sequence) }
