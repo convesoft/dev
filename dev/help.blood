@@ -176,7 +176,10 @@ pub fn release() -> str {
       dev release publish [--dry-run] [-- ARGUMENT...]
 
       --version VERSION  Release this version instead
-      --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1
+      --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1. A label holds
+                         letters, digits and hyphens, such as alpha, beta or rc. Each label counts on
+                         its own. A version lower than a contained one is refused, such as a beta
+                         after an rc. On npm, dev npm publish gives every label the tag next
       --json             Print the plan as JSON
       --dry-run          Check everything and print the commands, but run none except read_version
       -- ARGUMENT...     Pass these arguments to the publish command

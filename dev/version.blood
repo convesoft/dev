@@ -181,6 +181,11 @@ fn check_free(facts: Facts, version: semver.Version) fails { Refused } {
     check_beside(facts.names, tag, version)?
 }
 
+/// Refuses a version that is not higher than each one that the current commit contains.
+fn check_higher(facts: Facts, version: semver.Version) fails { Refused } {
+    if highest(facts.contained) is .Some(known) && !is_higher(version, known) { fail Refused { message: "version $version is not higher than $known, which the current commit contains" } }
+}
+
 /// The version to release next.
 // @mara implements REQ-RELEASE-NEXT
 // @mara implements REQ-RELEASE-FIRST
@@ -188,9 +193,7 @@ fn check_free(facts: Facts, version: semver.Version) fails { Refused } {
 // @mara implements ADR-RELEASE-OVERRIDE
 pub fn next(facts: Facts, want: Want) -> semver.Version fails { Refused } {
     if want is .Exactly(version) {
-        for known in facts.contained {
-            if !is_higher(version, known) { fail Refused { message: "version $version is not higher than $known, which the current commit contains" } }
-        }
+        check_higher(facts, version)?
         check_free(facts, version)?
         return version.clone()
     }
@@ -209,6 +212,7 @@ pub fn next(facts: Facts, want: Want) -> semver.Version fails { Refused } {
     for known in facts.tags { if core(known) == target { last = std.num.max(last, number_of(known, label)?) } }
     let number = after(last, labelled(target, label, last)?)?
     let chosen = labelled(target, label, number)?
+    check_higher(facts, chosen)?
     check_free(facts, chosen)?
     chosen
 }
