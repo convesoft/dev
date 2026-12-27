@@ -1,0 +1,89 @@
+/// The command line of `dev`.
+namespace dev
+
+/// The exit status for a wrong call or a wrong `dev.toml`.
+const USAGE: u8 = 2
+
+fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("dev: $message")
+    USAGE
+}
+
+fn show(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("dev: cannot write the output: $kind")
+            return 1
+        }
+    }
+    0
+}
+
+fn declared() -> dev.config.Config needs { std.sys.FsSys, std.sys.Fs } fails { dev.config.Invalid, std.sys.IoError } {
+    dev.config.load(std.sys.cwd()?)?
+}
+
+/// The steps of `call`. With `--affected` and without a change, there are none.
+// @mara implements REQ-AFFECTED-REPOSITORY
+fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { dev.config.Invalid, dev.plan.Refused, dev.affected.Unknown, std.sys.IoError } {
+    let config = declared()?
+    let .Some(from) = call.affected else { return dev.plan.plan(config, call, .None)? }
+    let base = dev.affected.base(config.root, from)?
+    // A call that cannot run is refused without a change too.
+    let steps = dev.plan.plan(config, call, .Some(base.clone()))?
+    if dev.affected.has_changes(config.root, base)? { return steps }
+    std.sys.Stdio.eprintln("dev: nothing changed since the commit $base, so nothing runs")
+    []
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys, dev.process.Libc } {
+        try {
+            let request = dev.call.parse(dev.call.read(std.os.args_bytes())?)?
+            match request {
+                // Help about `dev` itself also works outside a repository.
+                .Help { topic: .None } => show(dev.help.general()),
+                .Help { topic: .Some("list") } => show(dev.help.list()),
+                .Help { topic: .Some("setup") } => show(dev.help.setup()),
+                .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
+                .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
+                .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
+                .Version => show("dev ${dev.help.VERSION}"),
+                .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
+                .Setup { undo } => {
+                    let config = declared()?
+                    // @mara implements REQ-SETUP
+                    // @mara implements REQ-CLEANUP
+                    let setup = config.setup ?? dev.config.Setup { run: [], cleanup: [], env: [] }
+                    let commands = if undo { setup.cleanup.clone() } else { setup.run.clone() }
+                    if commands.is_empty() {
+                        std.sys.Stdio.eprintln(if undo { "dev: nothing to clean up, because dev.toml has no cleanup in [setup]" } else { "dev: nothing to set up, because dev.toml has no run in [setup]" })
+                        return 0
+                    }
+                    dev.execute.run(dev.plan.setup(config.root, if undo { "cleanup" } else { "setup" }, commands, setup.env, dev.checkout.main_checkout(config.root)?))?
+                },
+                .Doctor => {
+                    let config = declared()?
+                    // @mara implements REQ-DOCTOR
+                    let missing = dev.execute.missing(config.programs, config.env, config.root)
+                    for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
+                    if !missing.is_empty() { return 1 }
+                    show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
+                },
+                .Plan { call, json } => {
+                    let steps = planned(call)?
+                    show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) })
+                },
+                .Run { call } => dev.execute.run(planned(call)?)?,
+            }
+        } catch {
+            dev.call.Usage { message } => report(message),
+            dev.config.Invalid { message } => report(message),
+            dev.plan.Refused { message } => report(message),
+            dev.checkout.Unknown { message } => report(message),
+            dev.affected.Unknown { message } => report(message),
+            dev.process.NoProcfs {} => report("cannot read /proc, which dev needs to stop what a command leaves running"),
+            std.sys.IoError { .. } => report("cannot read the current directory"),
+        }
+    }
+}

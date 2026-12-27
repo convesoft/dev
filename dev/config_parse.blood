@@ -1,0 +1,293 @@
+/// Reads the text of `dev.toml` into a `Config` and checks every rule that needs only the file.
+namespace dev.config
+
+const SETTINGS: str = "run, affected, args, env, cwd, needs, weight"
+
+/// What makes a file invalid, where it is, and what to change. Ready to print.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub message: str }
+
+fn invalid(at: str, problem: str) -> Invalid { Invalid { message: "$at $problem" } }
+
+fn unknown_key(at: str, key: str, known: str) -> Invalid {
+    invalid(at, "has the unknown key \"$key\". This version of dev knows: $known.")
+}
+
+fn text_of(at: str, value: toml.Value) -> str fails { Invalid } {
+    let .Str(v) = value else { fail invalid(at, "must be a string.") }
+    // The system ends an argument, a variable and a path at the first NUL.
+    if v.contains("\0") { fail invalid(at, "contains a NUL character. Remove it.") }
+    v.clone()
+}
+
+fn texts_of(at: str, value: toml.Value) -> Vec<str> fails { Invalid } {
+    let .Array(items) = value else { fail invalid(at, "must be a list of strings.") }
+    let texts: Vec<str> = []
+    for item in items { texts.push(text_of("an entry of $at", item)?) }
+    texts
+}
+
+fn commands_of(at: str, value: toml.Value) -> Vec<Command> fails { Invalid } {
+    let texts: Vec<str> = if value is .Str(_) { [text_of(at, value)?] } else {
+        if !(value is .Array(_)) { fail invalid(at, "must be a command or a list of commands.") }
+        texts_of(at, value)?
+    }
+    if texts.is_empty() { fail invalid(at, "is an empty list. Add a command, or remove the key.") }
+    let commands: Vec<Command> = []
+    for text in texts {
+        let words = dev.words.split(text) catch {
+            dev.words.Invalid { problem } => fail invalid("$at: the command `$text`", problem)
+        }
+        if words.is_empty() || words[0].is_empty() { fail invalid(at, "has an empty command. Name a program to run.") }
+        commands.push(Command { words })
+    }
+    commands
+}
+
+fn variables_of(at: str, value: toml.Value) -> Vec<Variable> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid(at, "must be a table of strings, such as { NAME = \"value\" }.") }
+    let variables: Vec<Variable> = []
+    for entry in entries {
+        if entry.key.is_empty() || entry.key.contains("=") || entry.key.contains("\0") {
+            fail invalid(at, "has the variable name \"${entry.key}\". A name is not empty and has no \"=\" or NUL.")
+        }
+        // The runner sets it for the directory of the command, so a declared value would never count.
+        if entry.key == "PWD" { fail invalid("$at.PWD", "has no effect, because PWD always names the directory of the command. Use cwd, or remove it.") }
+        variables.push(Variable { name: entry.key.clone(), value: text_of("$at.${entry.key}", entry.value)? })
+    }
+    variables
+}
+
+/// The variables of a table that `dev setup` and `dev cleanup` use.
+fn setup_variables_of(at: str, value: toml.Value) -> Vec<Variable> fails { Invalid } {
+    let variables = variables_of(at, value)?
+    for variable in variables {
+        if variable.name == "DEV_MAIN_CHECKOUT" { fail invalid("$at.DEV_MAIN_CHECKOUT", "cannot be declared, because dev setup and dev cleanup always set it to the main checkout. Remove it.") }
+    }
+    variables
+}
+
+/// `shared` with the variables of `own` added. The last value of a variable counts.
+fn with_shared(shared: Vec<Variable>, own: Vec<Variable>) -> Vec<Variable> {
+    let out = shared.clone()
+    for variable in own { out.push(variable.clone()) }
+    out
+}
+
+fn needs_of(at: str, value: toml.Value) -> Vec<Need> fails { Invalid } {
+    let form = "must be a list whose entries are a task name or { task = \"name\", variant = \"name\" }."
+    let .Array(items) = value else { fail invalid(at, form) }
+    let needs: Vec<Need> = []
+    for item in items {
+        if item is .Str(_) {
+            needs.push(Need { task: text_of(at, item)?, variant: .None })
+            continue
+        }
+        let .Table(entries) = item else { fail invalid(at, form) }
+        let task: Option<str> = .None
+        let variant: Option<str> = .None
+        for entry in entries {
+            match entry.key {
+                "task" => task = .Some(text_of("$at: task", entry.value)?),
+                "variant" => variant = .Some(text_of("$at: variant", entry.value)?),
+                _ => fail unknown_key("an entry of $at", entry.key, "task, variant"),
+            }
+        }
+        let .Some(name) = task else { fail invalid(at, "has an entry without a task. Add task = \"name\" to it.") }
+        needs.push(Need { task: name, variant })
+    }
+    needs
+}
+
+fn weight_of(at: str, value: toml.Value) -> Weight fails { Invalid } {
+    if value is .Str(v) {
+        if v == "light" { return .Light }
+        if v == "shared" { return .Shared }
+        if v == "exclusive" { return .Exclusive }
+        if v == "long_running" { return .LongRunning }
+    }
+    fail invalid(at, "must be \"light\", \"shared\", \"exclusive\" or \"long_running\".")
+}
+
+fn no_settings() -> Settings {
+    Settings { run: .None, affected: .None, args: [], env: [], cwd: .None, needs: .None, weight: .None }
+}
+
+/// Sets `key` if a task and a variant share it, and says whether they do.
+fn Settings.set(mut s: Settings, at: str, key: str, value: toml.Value) -> bool fails { Invalid } {
+    let here = "$at.$key"
+    match key {
+        "run" => s.run = .Some(commands_of(here, value)?),
+        "affected" => s.affected = .Some(commands_of(here, value)?),
+        "args" => s.args = texts_of(here, value)?,
+        "env" => s.env = variables_of(here, value)?,
+        "cwd" => {
+            let cwd = text_of(here, value)?
+            if cwd.is_empty() { fail invalid(here, "is empty. Name a directory, or remove the key.") }
+            s.cwd = .Some(cwd)
+        }
+        "needs" => s.needs = .Some(needs_of(here, value)?),
+        "weight" => s.weight = .Some(weight_of(here, value)?),
+        _ => return false,
+    }
+    true
+}
+
+/// Refuses a name that a call such as `dev build --variant release,wasm32` could not express.
+fn check_name(kind: str, at: str, name: str) fails { Invalid } {
+    let bad = name.is_empty() || name.starts_with("-") || name.contains(",")
+    for c in name.chars() { bad = bad || c <= ' ' || c == 0x7f }
+    if bad {
+        fail invalid(at, "has a $kind named \"$name\". A name is not empty, does not start with \"-\", and has no comma, whitespace or control character.")
+    }
+}
+
+/// Checks what a call would run: the values of a task, or of a variant combined with its task.
+fn check_step(at: str, run: Option<Vec<Command>>, has_args: bool, needs: Option<Vec<Need>>) fails { Invalid } {
+    let .Some(commands) = run else {
+        if has_args { fail invalid(at, "has args but no command that gets them. Add run, or remove args.") }
+        if needs is .Some(list) && !list.is_empty() { return }
+        fail invalid(at, "has nothing to run. Add run or needs.")
+    }
+    if !has_args || commands.len() == 1 { return }
+    for command in commands {
+        if command.words.contains("{args}") { return }
+    }
+    fail invalid(at, "has args and several commands. Write {args} as a word of its own in the command that gets them.")
+}
+
+/// Checks the command for `--affected` of a task, or of a variant combined with its task.
+// @mara implements REQ-AFFECTED-COMMAND
+fn check_affected(at: str, settings: Settings) fails { Invalid } {
+    if settings.affected.is_none() { return }
+    if settings.run.is_none() { fail invalid(at, "has affected but no run. Add run, or remove affected.") }
+    check_step("$at.affected", settings.affected, !settings.args.is_empty(), .None)?
+}
+
+fn variants_of(at: str, value: toml.Value) -> Vec<Variant> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("$at.variant", "must be a table, such as [$at.variant.release].") }
+    let variants: Vec<Variant> = []
+    for entry in entries {
+        check_name("variant", at, entry.key)?
+        let here = "$at.variant.${entry.key}"
+        let .Table(fields) = entry.value else { fail invalid(here, "must be a table, such as [$here].") }
+        let settings = no_settings()
+        for field in fields {
+            if !settings.set(here, field.key, field.value)? { fail unknown_key(here, field.key, SETTINGS) }
+        }
+        variants.push(Variant { name: entry.key.clone(), settings })
+    }
+    variants
+}
+
+fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
+    check_name("task", "[task]", name)?
+    let at = "task.$name"
+    // @mara implements REQ-RESERVED-NAMES
+    if name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" {
+        fail invalid(at, "has the name of a command of dev. Rename the task.")
+    }
+    let settings = no_settings()
+    // @mara implements REQ-SHORT-FORM
+    if value is .Str(_) {
+        settings.run = .Some(commands_of(at, value)?)
+        return Task { name: name.clone(), settings, variants: [] }
+    }
+    let .Table(entries) = value else {
+        fail invalid(at, "must be a command or a table. Write a list of commands as run in [$at].")
+    }
+    let variants: Vec<Variant> = []
+    for entry in entries {
+        if entry.key == "variant" {
+            variants = variants_of(at, entry.value)?
+        } else if !settings.set(at, entry.key, entry.value)? {
+            fail unknown_key(at, entry.key, "$SETTINGS, variant")
+        }
+    }
+    check_affected(at, settings)?
+    // A task that has only variants runs nothing itself.
+    if variants.is_empty() || settings.run.is_some() || !settings.args.is_empty() {
+        check_step(at, settings.run, !settings.args.is_empty(), settings.needs)?
+    }
+    for variant in variants {
+        // The check of the task covers its own args: they reach only its own command.
+        let own = variant.settings
+        let run = if own.run.is_some() { own.run.clone() } else { settings.run.clone() }
+        let needs = if own.needs.is_some() { own.needs.clone() } else { settings.needs.clone() }
+        check_affected("$at.variant.${variant.name}", combine(settings, own))?
+        check_step("$at.variant.${variant.name}", run, !own.args.is_empty(), needs)?
+    }
+    Task { name: name.clone(), settings, variants }
+}
+
+fn setup_of(value: toml.Value) -> Setup fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("setup", "must be a table. Write [setup], and run or cleanup below it.") }
+    let run: Vec<Command> = []
+    let cleanup: Vec<Command> = []
+    let env: Vec<Variable> = []
+    for entry in entries {
+        match entry.key {
+            "run" => run = commands_of("setup.run", entry.value)?,
+            "cleanup" => cleanup = commands_of("setup.cleanup", entry.value)?,
+            "env" => env = setup_variables_of("setup.env", entry.value)?,
+            _ => fail unknown_key("setup", entry.key, "run, cleanup, env"),
+        }
+    }
+    if run.is_empty() && cleanup.is_empty() { fail invalid("setup", "has nothing to run. Add run or cleanup, or remove [setup].") }
+    Setup { run, cleanup, env }
+}
+
+/// The programs that `[doctor]` lists.
+// @mara implements REQ-DOCTOR
+fn programs_of(value: toml.Value) -> Vec<str> fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("doctor", "must be a table. Write [doctor] and programs below it.") }
+    let programs: Vec<str> = []
+    for entry in entries {
+        if entry.key != "programs" { fail unknown_key("doctor", entry.key, "programs") }
+        programs = texts_of("doctor.programs", entry.value)?
+    }
+    if programs.contains("") { fail invalid("doctor.programs", "has an empty name. Name a program, or remove the entry.") }
+    programs
+}
+
+// @mara implements REQ-CONFIG-FORMAT
+fn check_format(document: toml.Value) fails { Invalid } {
+    let .Some(value) = document.get("format") else { fail invalid("format", "is missing. Add format = 1 at the top.") }
+    let .Int(format) = value else { fail invalid("format", "must be the number 1.") }
+    if format > 1 { fail invalid("format", "is $format, and this version of dev reads only format 1. Install a newer dev.") }
+    if format < 1 { fail invalid("format", "is $format, which does not exist. Write format = 1.") }
+}
+
+/// The configuration that `text` declares for the repository in `root`. A message names the place in
+/// the file, but not the file.
+// @mara implements REQ-CONFIG-VALID
+// @mara implements REQ-SHARED-ENV
+fn parse(root: str, text: str) -> Config fails { Invalid } {
+    let document = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => fail invalid("line $line:", "$msg.")
+    }
+    // A newer format can have other keys, so its number comes first.
+    check_format(document)?
+    let config = Config { root: root.clone(), tasks: [], setup: .None, env: [], programs: [] }
+    let shared: Vec<Variable> = []
+    let .Table(entries) = document else { return config }
+    for entry in entries {
+        match entry.key {
+            "format" => {}
+            "env" => shared = setup_variables_of("env", entry.value)?,
+            "task" => {
+                let .Table(tasks) = entry.value else { fail invalid("task", "must be a table. Write [task] or [task.name].") }
+                for task in tasks { config.tasks.push(task_of(task.key, task.value)?) }
+            }
+            "setup" => config.setup = .Some(setup_of(entry.value)?),
+            "doctor" => config.programs = programs_of(entry.value)?,
+            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor"),
+        }
+    }
+    config.env = shared.clone()
+    // Variants add to the env of their task, so they get the shared variables from it.
+    for i in 0..config.tasks.len() { config.tasks[i].settings.env = with_shared(shared, config.tasks[i].settings.env) }
+    if config.setup is .Some(setup) { config.setup = .Some(Setup { run: setup.run.clone(), cleanup: setup.cleanup.clone(), env: with_shared(shared, setup.env) }) }
+    check_needs(config)?
+    config
+}

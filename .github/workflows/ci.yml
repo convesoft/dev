@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call: # The release publishes the program that this tested.
+
+permissions:
+  contents: read
+
+concurrency:
+  # In a release, this is the name of the workflow that calls. A push to main cannot cancel it then.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_VERSION: 0.0.24
+      BLOOD_SHA256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+      BERTH_VERSION: 0.1.0
+      BERTH_SHA256: da9abc52becc14ff5a07a374de02290d2aa511ef01cd5ffbe479972a39cd5289
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26 # Mara needs 26.1 or later
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$HOME/.blood/bin"
+          tar -xzf "$archive" -C "$HOME/.blood/bin"
+          "$HOME/.blood/bin/blood" --version
+      - name: Install musl for the static build
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-dev lld
+      - name: Install Berth
+        run: |
+          archive="$RUNNER_TEMP/berth.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/convesoft/berth/releases/download/v$BERTH_VERSION/convesoft-berth-linux-x64-gnu-$BERTH_VERSION.tgz"
+          echo "$BERTH_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$archive" -C "$HOME/.local/bin" --strip-components=2 package/bin/berth
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          "$HOME/.local/bin/berth" --version
+      - name: Install Mara and zban
+        run: npm install --global --ignore-scripts @convesoft/mara@0.4.1-rc.4 @convesoft/zban@1.0.0
+      - name: Fetch the grammars that .mara/config.toml pins
+        run: |
+          # GitHub sometimes answers a download with 503.
+          for grammar in blood python; do
+            for wait in 5 20 60 0; do
+              if mara code add "$grammar"; then break; fi
+              if [ "$wait" = 0 ]; then exit 1; fi
+              sleep "$wait"
+            done
+          done
+      - run: scripts/check-assumptions.sh
+      - run: scripts/check.sh
+      - run: scripts/build.sh dist
+      - run: DEV="$PWD/dist/dev" scripts/test.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev
+          path: dist
+          if-no-files-found: error

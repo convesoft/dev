@@ -1,0 +1,36 @@
+/// Finds `dev.toml` and reads it.
+namespace dev.config
+
+/// The nearest directory with a `dev.toml`, from `start` upward to the Git root. The Git root is the
+/// nearest directory with a `.git` file or directory.
+fn find_root(start: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let dir = std.sys.Fs.resolve(start)?
+    loop {
+        if std.sys.Fs.exists(std.path.join(dir, "dev.toml"))? { return dir }
+        let parent = std.path.parent(dir) ?? dir
+        if parent == dir || std.sys.Fs.exists(std.path.join(dir, ".git"))? {
+            fail Invalid { message: "no dev.toml in $start or in a directory above it, up to $dir. Create ${std.path.join(dir, "dev.toml")}." }
+        }
+        dir = parent
+    }
+}
+
+/// Finds the nearest `dev.toml` from `start` upward, not above the Git root, and validates it.
+// @mara implements REQ-CONFIG-VALID
+pub fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
+    let root = find_root(start) catch {
+        std.sys.IoError { path, kind } => fail Invalid { message: "cannot look for dev.toml: $path: $kind." }
+        Invalid { message } => fail Invalid { message }
+    }
+    let file = std.path.join(root, "dev.toml")
+    // Reading a pipe would wait forever.
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "$file: cannot read the file: $kind." }
+    }
+    if stat.kind != .File { fail Invalid { message: "$file: cannot read the file: it is not a regular file." } }
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "$file: cannot read the file: $kind." }
+        std.Malformed { .. } => fail Invalid { message: "$file: the file is not valid UTF-8. Save it as UTF-8." }
+    }
+    parse(root, text) catch { Invalid { message } => fail Invalid { message: "$file: $message" } }
+}

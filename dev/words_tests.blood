@@ -1,0 +1,58 @@
+namespace dev.words
+
+fn problem(command: str) -> str {
+    let result = try split(command)
+    match result {
+        .Ok(words) => "accepted as $words",
+        .Err(e) => e.problem.clone(),
+    }
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "whitespace separates words" {
+    assert split("  cargo\tbuild\n --locked ")? == ["cargo", "build", "--locked"]
+    assert split(" \t\n")? == []
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "quotes and backslashes group words as in a shell" {
+    assert split("a 'b  \"c\" \\d' e")? == ["a", "b  \"c\" \\d", "e"]
+    assert split("a \"b 'c' \\\" \\\\ \\$$ \\` \\d\" e")? == ["a", "b 'c' \" \\ $$ ` \\d", "e"]
+    assert split(r"a\ b \'c \\")? == ["a b", "'c", r"\"]
+    assert split("a'b'\"c\"d")? == ["abcd"]
+    assert split("a '' \"\"")? == ["a", "", ""]
+    assert split("a \\\n b c\\\nd \"e\\\nf\"")? == ["a", "b", "cd", "ef"]
+    assert split("écho 'ü ö'")? == ["écho", "ü ö"]
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "nothing is expanded" {
+    assert split("echo $$HOME $${X} *.rs ~ `id` {args}")? == ["echo", "$$HOME", "$${X}", "*.rs", "~", "`id`", "{args}"]
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "an unquoted shell operator is an error that names the word" {
+    let words: Vec<str> = [
+        "&&", "||", "|", ";", "&", "<", ">", ">>", "a;", "a&", "|b", ">file", "2>file", "2>&1", "&>file", "'a';", "<in", "(", ")", "(a", "''&&''", "''>file", "\"\";",
+    ]
+    for word in words {
+        for command in ["x $word y", "x $word"] {
+            let found = problem(command)
+            assert found.contains("shell operator")
+            assert found.contains("list of commands or call a script")
+        }
+    }
+    assert problem("x 2>file y").contains("\"2>file\"")
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "a quoted operator is an ordinary word" {
+    assert split("x '&&' \"|\" \\; 'a;' \"2>f\" 2\\>f '2'>f a\\&")? == ["x", "&&", "|", ";", "a;", "2>f", "2>f", "2>f", "a&"]
+    assert split("curl http://localhost/?a=1&b=2")? == ["curl", "http://localhost/?a=1&b=2"]
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "an unfinished quote or escape is an error" {
+    for command in ["a 'b", "a \"b", "a 'b\"", "a \"b\\\""] { assert problem(command).contains("quote that is not closed") }
+    assert problem("a \\").contains("backslash")
+}

@@ -1,0 +1,115 @@
+/// Asks Git what changed since a base commit.
+namespace dev.affected
+
+/// Git cannot say what changed. `message` says why.
+pub struct Unknown { pub message: str }
+
+/// The line that `git` prints when it runs with `words` in `dir`.
+fn line_of(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+    std.text.from_utf8(dev.checkout.ask(dir, words)?)?.trim()
+}
+
+/// The remote whose default branch counts: `origin`, or the only one.
+fn remote_of(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+    let remotes = std.text.from_utf8(dev.checkout.ask(dir, ["remote"])?)?.trim().lines()
+    if remotes.contains("origin") { return "origin" }
+    if remotes.is_empty() { fail dev.checkout.Refused { message: "the repository has no remote" } }
+    if remotes.len() > 1 { fail dev.checkout.Refused { message: "no remote is named origin, and there are several: ${std.text.join(remotes, ", ")}" } }
+    remotes[0].clone()
+}
+
+/// The commit that `revision` names.
+fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+    // The ending would change the meaning of a revision such as `:/text`, so it follows the ID.
+    let id = line_of(dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", revision.clone()])?
+    line_of(dir, ["rev-parse", "--verify", "--quiet", "$id^{commit}"])?
+}
+
+/// The full ID of the merge base of `HEAD` and `from`, for the repository that holds `root`.
+// @mara implements REQ-AFFECTED-CHANGES
+// @mara implements REQ-AFFECTED-BASE
+pub fn base(root: str, from: dev.call.Base) -> str needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    let remote = "<remote>"
+    let problem = try {
+        // A cut history can hide the merge base and show an older one.
+        if line_of(root, ["rev-parse", "--is-shallow-repository"])? == "true" {
+            fail dev.checkout.Refused { message: "this is a shallow clone, and its history can lack the merge base. Run git fetch --unshallow first" }
+        }
+        let _ = commit_of(root, "HEAD") catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "HEAD has no commit yet" }, _ => ? }
+        let name = match from {
+            .Revision { name } => name.clone(),
+            .DefaultBranch => {
+                remote = remote_of(root)?
+                "refs/remotes/$remote/HEAD"
+            }
+        }
+        // Git also looks for a tag with the name of a missing branch, so the default branch is read as it is.
+        let commit = try {
+            commit_of(root, if from == (.DefaultBranch) { line_of(root, ["show-ref", "--verify", "--hash", name.clone()])? } else { name.clone() })?
+        } catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "$name names no commit" }, _ => ? }
+        return line_of(root, ["merge-base", "HEAD", commit]) catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "HEAD and $name have no merge base" }, _ => ? }
+    } catch {
+        dev.checkout.Refused { message } => message,
+        std.Malformed { .. } => "Git printed a name that is not valid UTF-8",
+    }
+    fail Unknown { message: "cannot find the base commit: $problem. To name a base, pass --base REVISION, or let Git ask the remote for its default branch: git remote set-head $remote --auto" }
+}
+
+/// Options that keep the user's configuration from changing the answer. Git passes them on to the
+/// `git status` that it runs in each submodule.
+const FIXED: [str; 6] = [
+    "-c", "diff.autoRefreshIndex=true", "-c", "diff.ignoreSubmodules=none",
+    "-c", "status.showUntrackedFiles=normal",
+]
+
+/// Runs `git` with the options of `FIXED`.
+fn asked(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let all: Vec<str> = []
+    for word in FIXED { all.push(word.clone()) }
+    for word in words { all.push(word.clone()) }
+    dev.checkout.answer(dir, all)?
+}
+
+/// The submodules of the working tree `top` that have a checkout.
+fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    let out: Vec<str> = []
+    // An entry is "MODE ID STAGE<TAB>PATH", and only a submodule has this mode.
+    let mode = std.bytes.of_str("160000 ")
+    for entry in dev.checkout.fields(asked(top, ["ls-files", "--stage", "-z"])?.out) {
+        if entry.len() < mode.len() || entry.slice(0, mode.len()) != mode { continue }
+        let at: u64 = 0
+        while entry[at] != 9 { at += 1 }
+        let path = std.path.join(top, std.text.from_utf8(entry.slice(at + 1, entry.len()))?)
+        // Without its own `.git`, Git would look at the repository around it again.
+        if std.sys.Fs.exists(std.path.join(path, ".git"))? { out.push(path) }
+    }
+    out
+}
+
+/// Whether the working tree `top` differs from the commit `base`.
+fn differs(top: str, base: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    if !asked(top, ["diff", "--name-only", "-z", "--ignore-submodules=none", base.clone(), "--"])?.out.is_empty() { return true }
+    // Git only warns about a directory that it cannot read. It can hold a new file, so it counts.
+    let untracked = asked(top, ["ls-files", "--others", "--exclude-standard", "-z"])?
+    if !untracked.out.is_empty() || !untracked.said.is_empty() { return true }
+    // A submodule can tell Git to ignore the submodules in it, so each one is asked itself.
+    for path in submodules(top)? { if differs(path, "HEAD")? { return true } }
+    false
+}
+
+/// Whether the working tree that holds `root` differs from the commit `base`, or has an untracked
+/// file that Git does not ignore.
+// @mara implements REQ-AFFECTED-CHANGES
+pub fn has_changes(root: str, base: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Unknown } {
+    let problem = try {
+        // `git ls-files` looks only below its directory, and `git diff` too if `diff.relative` is set.
+        return differs(dev.checkout.path_of(root, "--show-toplevel")?, base)?
+    } catch {
+        dev.checkout.Refused { message } => message,
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "Git names a path that is not valid UTF-8",
+    }
+    fail Unknown { message: "cannot compare the working tree with the base commit $base: $problem" }
+}

@@ -1,0 +1,88 @@
+/// Splits a command string into words by the quoting rules of a POSIX shell, and expands nothing.
+namespace dev.words
+
+/// Why a string is not one plain command, as the end of a sentence about it.
+@derive(std.Eq, std.Show)
+pub struct Invalid { pub problem: str }
+
+@derive(Copy)
+enum Quote { None, Single, Double }
+
+/// A word that is still being read.
+struct Word {
+    text: str = "",
+    /// It exists, even if `text` is empty, as in `''`.
+    started: bool = false,
+    /// It has only unquoted digits so far, which can be the file descriptor of a redirect.
+    only_digits: bool = true,
+    starts_with_operator: bool = false,
+    ends_with_operator: bool = false,
+}
+
+fn Word.push_quoted(mut w: Word, c: u32) {
+    w.text.push_scalar(c)
+    w.started = true
+    w.only_digits = false
+    w.ends_with_operator = false
+}
+
+fn Word.push_plain(mut w: Word, c: u32) {
+    let redirect = c == '<' || c == '>'
+    let operator = redirect || c == '&' || c == '|' || c == ';' || c == '(' || c == ')'
+    if operator && w.only_digits && (redirect || w.text.is_empty()) { w.starts_with_operator = true }
+    let digits = w.only_digits && c >= '0' && c <= '9'
+    w.push_quoted(c)
+    w.only_digits = digits
+    w.ends_with_operator = operator
+}
+
+fn finish(mut words: Vec<str>, mut word: Word) fails { Invalid } {
+    let done = std.mem.replace(mut word, Word {})
+    if done.starts_with_operator || done.ends_with_operator {
+        fail Invalid {
+            problem: "has a shell operator in \"${done.text}\", but dev uses no shell. Write a list of commands or call a script. Quote the word if the program needs it as an argument.",
+        }
+    }
+    if done.started { words.push(done.text) }
+}
+
+/// The words of `command`. A command without words gives an empty list.
+// @mara implements REQ-COMMAND-WORDS
+pub fn split(command: str) -> Vec<str> fails { Invalid } {
+    let words: Vec<str> = []
+    let word = Word {}
+    let quote: Quote = .None
+    let escaped = false
+    for c in command.chars() {
+        if escaped {
+            escaped = false
+            // A backslash before a line break joins the two lines.
+            if c == '\n' { continue }
+            let special = c == '$' || c == '`' || c == '"' || c == '\\'
+            if quote is .Double && !special { word.push_quoted('\\') }
+            word.push_quoted(c)
+            continue
+        }
+        match quote {
+            .Single => if c == '\'' { quote = .None } else { word.push_quoted(c) },
+            .Double => if c == '"' { quote = .None } else if c == '\\' { escaped = true } else { word.push_quoted(c) },
+            .None => {
+                if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+                    finish(mut words, mut word)?
+                } else if c == '\\' {
+                    escaped = true
+                } else if c == '\'' || c == '"' {
+                    quote = if c == '"' { .Double } else { .Single }
+                    // Empty quotes add nothing, so an operator next to them still counts.
+                    word.started = true
+                } else {
+                    word.push_plain(c)
+                }
+            }
+        }
+    }
+    if quote is .Single | .Double { fail Invalid { problem: "has a quote that is not closed. Close it, or write \\ before it." } }
+    if escaped { fail Invalid { problem: "ends with a backslash that escapes nothing. Remove it, or write \\\\." } }
+    finish(mut words, mut word)?
+    words
+}

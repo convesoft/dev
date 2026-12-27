@@ -1,0 +1,296 @@
+namespace dev.config
+
+fn read(text: str) -> Config fails { Invalid } { parse("/repo", "format = 1\n$text")? }
+
+/// The message for a file that must be invalid.
+fn refusal(text: str) -> str {
+    let result = try parse("/repo", text)
+    match result {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+/// Checks that the file is refused with a message that starts with `at` and contains `problem`.
+fn refuses(text: str, at: str, problem: str) needs { std.test.Asserts } {
+    let message = refusal("format = 1\n$text")
+    std.test.assert_eq(text, "${message.starts_with("$at ") && message.contains(problem)}: $message", "true: $message")
+}
+
+fn command(words: Vec<str>) -> Command { Command { words: words.clone() } }
+
+fn only_run(run: Vec<Command>) -> Settings { Settings { run: .Some(run.clone()), ..no_settings() } }
+
+// @mara verifies REQ-CONFIG-VALID
+test "every key of a valid file is read" {
+    let config = read("""
+        [setup]
+        run = ["npm ci", "scripts/copy.sh 'a b'"]
+
+        [task.test]
+        run = "cargo test"
+        affected = "nx affected --base={base}"
+        args = ["--locked", "a b"]
+        env = { A = "1", B = "" }
+        cwd = "core"
+        needs = ["build", { task = "check", variant = "fast" }, { task = "lint" }]
+        weight = "light"
+
+        [task.test.variant.release]
+        run = ["cargo build", "cargo test {args}"]
+        args = ["--release"]
+        env.A = "2"
+        cwd = "."
+        needs = []
+        weight = "exclusive"
+
+        [task.test.variant.plain]
+        weight = "shared"
+
+        [task.build]
+        run = "b"
+
+        [task.lint]
+        run = "l"
+
+        [task.check.variant.fast]
+        run = "c"
+    """)?
+    let release = Settings {
+        run: .Some([command(["cargo", "build"]), command(["cargo", "test", "{args}"])]),
+        affected: .None,
+        args: ["--release"],
+        env: [Variable { name: "A", value: "2" }],
+        cwd: .Some("."),
+        needs: .Some([]),
+        weight: .Some(.Exclusive),
+    }
+    let settings = Settings {
+        run: .Some([command(["cargo", "test"])]),
+        affected: .Some([command(["nx", "affected", "--base={base}"])]),
+        args: ["--locked", "a b"],
+        env: [Variable { name: "A", value: "1" }, Variable { name: "B", value: "" }],
+        cwd: .Some("core"),
+        needs: .Some([
+            Need { task: "build", variant: .None },
+            Need { task: "check", variant: .Some("fast") },
+            Need { task: "lint", variant: .None },
+        ]),
+        weight: .Some(.Light),
+    }
+    assert config.root == "/repo"
+    assert config.setup == .Some(Setup { run: [command(["npm", "ci"]), command(["scripts/copy.sh", "a b"])], cleanup: [], env: [] })
+    assert config.tasks.len() == 4
+    assert config.tasks[0] == Task {
+        name: "test",
+        settings,
+        variants: [
+            Variant { name: "release", settings: release },
+            Variant { name: "plain", settings: Settings { weight: .Some(.Shared), ..no_settings() } },
+        ],
+    }
+}
+
+// @mara verifies REQ-SHORT-FORM
+test "a task that is only a command means the same as its run key" {
+    let short = read("[task]\nbuild = \"cargo build --locked\"")?
+    assert short == read("[task.build]\nrun = \"cargo build --locked\"")?
+    assert short.tasks == [Task { name: "build", settings: only_run([command(["cargo", "build", "--locked"])]), variants: [] }]
+}
+
+// @mara verifies REQ-SHORT-FORM
+test "one file can use both forms and keeps their order" {
+    let config = read("[task]\nz = \"one\"\na = \"two\"\n[task.m]\nrun = \"three\"")?
+    let names = [task.name.clone() for task in config.tasks]
+    assert names == ["z", "a", "m"]
+    refuses("[task]\na = \"one\"\n[task.a]\nrun = \"two\"", "line", "")
+    refuses("[task]\na = [\"one\", \"two\"]", "task.a", "[task.a]")
+    refuses("[task]\na = \"one && two\"", "task.a:", "shell operator in \"&&\"")
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a file without tasks or setup is valid" {
+    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, env: [], programs: [] }
+}
+
+// @mara verifies REQ-CONFIG-FORMAT
+test "only format 1 is read" {
+    assert parse("/repo", "format = 1")?.tasks.is_empty()
+    assert refusal("").starts_with("format is missing")
+    assert refusal("[task]\na = \"b\"").contains("Add format = 1")
+    assert refusal("format = \"1\"").contains("must be the number 1")
+    assert refusal("format = 1.0").contains("must be the number 1")
+    assert refusal("format = 0").contains("does not exist")
+}
+
+// @mara verifies REQ-CONFIG-FORMAT
+test "a newer format asks for a newer dev, even with keys that this version does not know" {
+    let message = refusal("future = true\nformat = 2")
+    assert message == "format is 2, and this version of dev reads only format 1. Install a newer dev."
+}
+
+// @mara verifies REQ-RESERVED-NAMES
+test "a task cannot have the name of a command of dev" {
+    for name in ["init", "setup", "cleanup", "doctor", "list", "status", "release"] {
+        refuses("[task]\n$name = \"a\"", "task.$name", "Rename the task")
+        refuses("[task.$name]\nrun = \"a\"", "task.$name", "Rename the task")
+    }
+    assert read("[task]\nreleases = \"a\"\n[task.a]\nrun = \"b\"\nvariant.release.args = [\"c\"]")?.tasks.len() == 2
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a name that a call could not express is refused" {
+    for name in ["", "-a", "--", "a,b", "a b", "a\\tb", "a\\u0001"] {
+        refuses("[task]\n\"$name\" = \"a\"", "[task]", "has a task named")
+        refuses("[task.a]\nrun = \"a\"\n[task.a.variant.\"$name\"]", "task.a", "has a variant named")
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "an unknown key is an error that names the key and its place" {
+    refuses("other = 1", "the top level", "\"other\"")
+    refuses("[project]\nname = \"a\"", "the top level", "\"project\"")
+    refuses("[setup]\nrun = \"a\"\nundo = \"b\"", "setup", "\"undo\"")
+    refuses("[task.a]\nrun = \"a\"\nextends = \"b\"", "task.a", "\"extends\"")
+    refuses("[task.a]\nrun = \"a\"\n[task.a.variant.b]\nextends = \"c\"", "task.a.variant.b", "\"extends\"")
+    refuses("[task.a]\nrun = \"a\"\n[task.a.variant.b.variant.c]", "task.a.variant.b", "\"variant\"")
+    refuses("[task.a]\nneeds = [{ task = \"b\", project = \"c\" }]", "an entry of task.a.needs", "\"project\"")
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a value of the wrong kind is refused" {
+    refuses("task = 1", "task", "must be a table")
+    refuses("[[task]]", "task", "must be a table")
+    refuses("setup = \"a\"", "setup", "must be a table")
+    refuses("[task]\na = 1", "task.a", "must be a command or a table")
+    refuses("[task.a]\nrun = 1", "task.a.run", "must be a command or a list of commands")
+    refuses("[task.a]\nrun = [\"a\", 1]", "an entry of task.a.run", "must be a string")
+    refuses("[task.a]\nrun = \"a\"\nargs = \"b\"", "task.a.args", "must be a list of strings")
+    refuses("[task.a]\nrun = \"a\"\nargs = [1]", "an entry of task.a.args", "must be a string")
+    refuses("[task.a]\nrun = \"a\"\nenv = [\"B=1\"]", "task.a.env", "must be a table")
+    refuses("[task.a]\nrun = \"a\"\nenv.B = 1", "task.a.env.B", "must be a string")
+    refuses("[task.a]\nrun = \"a\"\ncwd = 1", "task.a.cwd", "must be a string")
+    refuses("[task.a]\nneeds = \"b\"", "task.a.needs", "must be a list")
+    refuses("[task.a]\nneeds = [1]", "task.a.needs", "must be a list")
+    refuses("[task.a]\nneeds = [{ task = 1 }]", "task.a.needs: task", "must be a string")
+    refuses("[task.a]\nneeds = [{ task = \"b\", variant = 1 }]", "task.a.needs: variant", "must be a string")
+    refuses("[task.a]\nrun = \"a\"\nvariant = \"b\"", "task.a.variant", "must be a table")
+    refuses("[task.a]\nrun = \"a\"\nvariant.b = \"c\"", "task.a.variant.b", "must be a table")
+}
+
+// @mara verifies REQ-CONFIG-VALID
+// @mara verifies REQ-TASK-ENV
+test "a value that cannot work is refused" {
+    refuses("[task.a]\nrun = \"a\"\nweight = \"heavy\"", "task.a.weight", "\"light\", \"shared\", \"exclusive\" or \"long_running\"")
+    refuses("[task.a]\nrun = \"a\"\ncwd = \"\"", "task.a.cwd", "is empty")
+    refuses("[task.a]\nneeds = [{ variant = \"b\" }]", "task.a.needs", "without a task")
+    refuses("[task.a]\nrun = \"a\"\nenv = { \"\" = \"b\" }", "task.a.env", "variable name")
+    refuses("[task.a]\nrun = \"a\"\nenv = { \"B=C\" = \"b\" }", "task.a.env", "\"B=C\"")
+    refuses("[task.a]\nrun = \"a\"\nenv = { PWD = \"b\" }", "task.a.env.PWD", "has no effect")
+    refuses("[task.a]\nrun = \"a\"\n[task.a.variant.v]\nenv = { PWD = \"b\" }", "task.a.variant.v.env.PWD", "has no effect")
+    refuses("[task.a]\nrun = \"a\\u0000b\"", "task.a.run", "NUL")
+    assert refusal("format = 1\n[task.a\n").starts_with("line 2: ")
+}
+
+// @mara verifies REQ-CLEANUP
+test "cleanup is a command or a list and can stand without run" {
+    let one = Setup { run: [], cleanup: [command(["a", "b c"])], env: [] }
+    assert read("[setup]\ncleanup = \"a 'b c'\"")?.setup == .Some(one)
+    let both = Setup { run: [command(["r"])], cleanup: [command(["a"]), command(["b"])], env: [Variable { name: "A", value: "1" }, Variable { name: "B", value: "2" }] }
+    assert read("[env]\nA = \"1\"\n[setup]\nrun = \"r\"\ncleanup = [\"a\", \"b\"]\nenv.B = \"2\"")?.setup == .Some(both)
+    refuses("[setup]\ncleanup = 1", "setup.cleanup", "must be a command or a list of commands")
+    refuses("[setup]\nrun = \"a\"\ncleanup = []", "setup.cleanup", "is an empty list")
+    refuses("[setup]\ncleanup = \"\"", "setup.cleanup", "has an empty command")
+    refuses("[setup]", "setup", "Add run or cleanup")
+}
+
+// @mara verifies REQ-DOCTOR
+test "doctor lists the names of programs" {
+    assert read("[doctor]\nprograms = [\"a\", \"./b c\"]")?.programs == ["a", "./b c"]
+    assert read("[doctor]\nprograms = []")?.programs.is_empty()
+    refuses("doctor = \"a\"", "doctor", "must be a table")
+    refuses("[doctor]\nprogram = [\"a\"]", "doctor", "\"program\"")
+    refuses("[doctor]\nprograms = \"a\"", "doctor.programs", "must be a list of strings")
+    refuses("[doctor]\nprograms = [\"a\", 1]", "an entry of doctor.programs", "must be a string")
+    refuses("[doctor]\nprograms = [\"a\", \"\"]", "doctor.programs", "has an empty name")
+}
+
+// @mara verifies REQ-SHARED-ENV
+test "shared variables and those of setup follow the rules of env" {
+    refuses("env = \"A=1\"", "env", "must be a table")
+    refuses("[env]\nA = 1", "env.A", "must be a string")
+    refuses("[env]\n\"B=C\" = \"b\"", "env", "\"B=C\"")
+    refuses("[env]\nPWD = \"b\"", "env.PWD", "has no effect")
+    refuses("[env]\nDEV_MAIN_CHECKOUT = \"b\"", "env.DEV_MAIN_CHECKOUT", "cannot be declared")
+    let setup = "[setup]\nrun = \"a\"\n"
+    refuses("${setup}env = [\"B=1\"]", "setup.env", "must be a table")
+    refuses("${setup}env.B = 1", "setup.env.B", "must be a string")
+    refuses("${setup}env.PWD = \"b\"", "setup.env.PWD", "has no effect")
+    refuses("${setup}env.DEV_MAIN_CHECKOUT = \"b\"", "setup.env.DEV_MAIN_CHECKOUT", "cannot be declared")
+    refuses("[setup]\nenv.B = \"b\"", "setup", "has nothing to run")
+}
+
+// @mara verifies REQ-COMMAND-WORDS
+test "a command that is empty or needs a shell is refused" {
+    for run in ["\"\"", "\"  \"", "\"''\"", "[\"a\", \"\"]"] {
+        refuses("[task.a]\nrun = $run", "task.a.run", "has an empty command")
+        refuses("[setup]\nrun = $run", "setup.run", "has an empty command")
+    }
+    refuses("[task]\na = \"\"", "task.a", "has an empty command")
+    refuses("[task.a]\nrun = []", "task.a.run", "is an empty list")
+    refuses("[task.a]\nrun = \"b | c\"", "task.a.run:", "the command `b | c` has a shell operator in \"|\"")
+    refuses("[task.a]\nrun = \"b 'c\"", "task.a.run:", "quote that is not closed")
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a task or variant with nothing to run is refused" {
+    refuses("[task.a]", "task.a", "has nothing to run")
+    refuses("[task.a]\nneeds = []", "task.a", "has nothing to run")
+    refuses("[task.a]\nweight = \"light\"\n[task.a.variant]", "task.a", "has nothing to run")
+    refuses("[task.a.variant.b]", "task.a.variant.b", "has nothing to run")
+    refuses("[task.a]\nneeds = [\"c\"]\n[task.a.variant.b]\nneeds = []", "task.a.variant.b", "has nothing to run")
+    refuses("[setup]", "setup", "has nothing to run")
+    assert read("[task.a]\nneeds = [{ task = \"b\", variant = \"c\" }]\n[task.b.variant.c]\nrun = \"d\"")?.tasks.len() == 2
+    assert read("[task.b]\nrun = \"d\"\n[task.a]\nneeds = [\"b\"]\n[task.a.variant.c]\nweight = \"light\"")?.tasks.len() == 2
+    assert read("[task.a]\nneeds = []\n[task.a.variant.b]\nrun = \"c\"")?.tasks.len() == 1
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "args need a command that gets them" {
+    let two = "run = [\"b\", \"c\"]\n"
+    let args = "args = [\"d\"]\n"
+    let several = "has args and several commands"
+    refuses("[task.a]\n$two$args", "task.a", several)
+    refuses("[task.a]\nrun = [\"b\", \"c --x={args}\"]\n$args", "task.a", several)
+    refuses("[task.a]\n$two[task.a.variant.v]\n$args", "task.a.variant.v", several)
+    refuses("[task.a]\nrun = \"b\"\n[task.a.variant.v]\n$two$args", "task.a.variant.v", several)
+    refuses("[task.a]\nneeds = [\"b\"]\n$args", "task.a", "no command that gets them")
+    refuses("[task.a]\n$args[task.a.variant.v]\nrun = \"b\"", "task.a", "no command that gets them")
+    refuses("[task.a]\nneeds = [\"b\"]\n[task.a.variant.v]\n$args", "task.a.variant.v", "no command that gets them")
+
+    assert read("[task.a]\n$two[task.a.variant.v]\nweight = \"light\"")?.tasks.len() == 1
+    assert read("[task.a]\nrun = [\"b\", \"c {args}\"]\n$args[task.a.variant.v]\n$args")?.tasks.len() == 1
+    // The variant's own command drops the args of the task.
+    assert read("[task.a]\nrun = \"b\"\n$args[task.a.variant.v]\n$two")?.tasks.len() == 1
+}
+
+// @mara verifies REQ-AFFECTED-COMMAND
+test "affected needs a run, and a command that gets the args" {
+    let missing = "has affected but no run"
+    refuses("[task.a]\naffected = \"b\"", "task.a", missing)
+    refuses("[task.a]\nneeds = [\"b\"]\naffected = \"b\"", "task.a", missing)
+    refuses("[task.a]\naffected = \"b\"\n[task.a.variant.v]\nrun = \"c\"", "task.a", missing)
+    refuses("[task.a.variant.v]\naffected = \"b\"", "task.a.variant.v", missing)
+    refuses("[task.a]\nrun = \"b\"\naffected = []", "task.a.affected", "is an empty list")
+
+    let run = "[task.a]\nrun = \"b\"\n"
+    let two = "affected = [\"c\", \"d\"]\n"
+    let args = "args = [\"e\"]\n"
+    let several = "has args and several commands"
+    refuses("$run$two$args", "task.a.affected", several)
+    refuses("$run$two[task.a.variant.v]\n$args", "task.a.variant.v.affected", several)
+    refuses("$run$args[task.a.variant.v]\n$two", "task.a.variant.v.affected", several)
+
+    assert read("$run$two[task.a.variant.v]\nrun = \"f\"\n$args")?.tasks.len() == 1
+    assert read("$run$args[task.a.variant.v]\naffected = [\"c\", \"d {args}\"]")?.tasks.len() == 1
+}

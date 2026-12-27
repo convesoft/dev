@@ -1,0 +1,10 @@
+#!/bin/sh
+# Checks and lints the Blood code. Advice counts as a failure too.
+set -eu
+cd "$(dirname "$0")/.."
+PATH="$HOME/.blood/bin:$PATH"
+blood pkg fetch
+blood check
+findings=$(blood lint 2>&1) || { echo "$findings"; exit 1; }
+echo "$findings"
+case "$findings" in *"ok: 0 lint findings"*) ;; *) exit 1 ;; esac

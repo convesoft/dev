@@ -1,0 +1,90 @@
+name: Release
+
+# Version 0.3 replaces this with `dev release publish`.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test the release without publishing it
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  # Runs the program, so it has no right to publish.
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Publish only from main."
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev
+          path: dist
+      - id: package
+        name: Pack the tested program
+        working-directory: dist
+        run: |
+          # An artifact does not keep the mode of a file.
+          chmod 755 dev
+          version="$(./dev --version)"
+          version="${version#dev }"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a version: $version"
+            exit 1
+          fi
+          mkdir release
+          name="dev-$version-linux-x86_64.tar.gz"
+          tar -czf "release/$name" dev THIRD-PARTY-NOTICES.txt
+          (cd release && sha256sum "$name" | tee SHA256SUMS)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/release
+          if-no-files-found: error
+
+  publish:
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # The tag reserves the version for the tested commit before anything is public. GitHub refuses
+      # a second tag with that name. If this job failed later, a rerun finds its own tag.
+      - name: Tag the tested commit
+        run: |
+          if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent; then
+            tagged="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG names the commit $tagged. Raise the version in dev/help.blood."
+              exit 1
+            fi
+          fi
+      - name: Publish the release
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes release/*

@@ -1,0 +1,70 @@
+/// Checks that every entry of `needs` can run.
+namespace dev.config
+
+fn find_task(config: Config, name: str) -> Option<Task> {
+    for task in config.tasks { if task.name == name { return .Some(task.clone()) } }
+    .None
+}
+
+/// Longer chains of needs are surely a mistake, and following them would exhaust the stack.
+const MAX_CHAIN: u64 = 100
+
+/// A step that can run, and the length of the longest chain of needs that starts with it.
+struct Checked { step: Need, chain: u64 }
+
+fn too_long(step: Need) -> Invalid {
+    Invalid { message: "the needs of ${label(step.task, step.variant)} form a chain of more than $MAX_CHAIN tasks." }
+}
+
+/// Follows the needs of `step` and returns the length of its longest chain. `path` holds the steps
+/// that led to it, and `done` those that were checked before.
+fn follow(config: Config, path: Vec<Need>, mut done: Vec<Checked>, step: Need) -> u64 fails { Invalid } {
+    for known in done { if known.step == step { return known.chain } }
+    let name = label(step.task, step.variant)
+    if path.contains(step) {
+        let names: Vec<str> = []
+        for earlier in path { names.push(label(earlier.task, earlier.variant)) }
+        names.push(name)
+        fail Invalid { message: "needs has a cycle: ${std.text.join(names, ", which needs ")}. Remove one of these needs." }
+    }
+    if path.len() >= MAX_CHAIN { fail too_long(path[0]) }
+    let by = if path.is_empty() { "" } else { label(path[path.len() - 1].task, path[path.len() - 1].variant) }
+    let .Some(found) = find_task(config, step.task) else {
+        fail Invalid { message: "$by needs ${step.task}, but there is no such task." }
+    }
+    let .Some(settings) = settings_of(found, step.variant) else {
+        fail Invalid { message: "$by needs $name, but there is no such variant." }
+    }
+    // @mara implements REQ-LONG-RUNNING
+    let endless = settings.weight is .Some(.LongRunning)
+    if endless && !path.is_empty() {
+        fail Invalid { message: "$by needs $name, which is long_running. It runs until it is stopped, so nothing could start after it. Remove it from needs and start it with a call of its own." }
+    }
+    let needs = settings.needs ?? []
+    if settings.run.is_none() && needs.is_empty() {
+        fail Invalid { message: "$by needs ${step.task}, which runs only as a variant. Write { task = \"${step.task}\", variant = \"${found.variants[0].name}\" }." }
+    }
+    let next = path.clone()
+    next.push(step.clone())
+    let chain: u64 = 1
+    for need in needs {
+        let below = follow(config, next, mut done, need)?
+        if below + 1 > chain { chain = below + 1 }
+    }
+    // The steps below can have been checked before, from another start.
+    if chain > MAX_CHAIN { fail too_long(step) }
+    // A long_running step can only start a chain. Every need that names it must get here again.
+    if !endless { done.push(Checked { step: step.clone(), chain }) }
+    chain
+}
+
+/// Refuses unknown tasks, unknown variants, long_running steps, cycles and overlong chains in `needs`.
+// @mara implements REQ-CONFIG-VALID
+fn check_needs(config: Config) fails { Invalid } {
+    let done: Vec<Checked> = []
+    for task in config.tasks {
+        let plain = task.settings.run.is_some() || !(task.settings.needs ?? []).is_empty()
+        if plain { let _ = follow(config, [], mut done, Need { task: task.name.clone(), variant: .None })? }
+        for variant in task.variants { let _ = follow(config, [], mut done, Need { task: task.name.clone(), variant: .Some(variant.name.clone()) })? }
+    }
+}

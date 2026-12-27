@@ -1,0 +1,68 @@
+# dev
+
+One command to set up, build, test, check and release any repository. `dev` runs the commands that a repository declares in its `dev.toml`, and knows nothing about languages or build tools. It is written in [Blood](https://github.com/anomalyco/blood).
+
+## Use
+
+```toml
+# dev.toml
+format = 1
+
+[task.test]
+run = "cargo test"
+
+[task.build]
+run = "cargo build"
+
+[task.build.variant.release]
+args = ["--release"]
+
+[task.checks]
+needs = ["test", "build"]
+
+[setup]
+run = "cargo fetch"
+
+[doctor]
+programs = ["cargo"]
+```
+
+```sh
+dev list                       # the tasks of this repository
+dev test my_test               # arguments go to the command
+dev build --variant release
+dev checks                     # everything it needs, with a list of results
+dev checks --plan              # what that would run
+dev test --affected            # only if something changed since the remote's default branch
+dev test --affected --base main  # the same for another branch, or without a remote
+dev setup                      # prepares a new checkout
+dev doctor                     # names the programs of [doctor] that are missing
+```
+
+`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md).
+
+## Install
+
+`dev` runs on Linux with an x86-64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine. With access to this repository, download the latest release:
+
+```sh
+(
+  cd "$(mktemp -d)" &&
+    gh release download -R convesoft/dev -p 'dev-*-linux-x86_64.tar.gz' -p SHA256SUMS &&
+    sha256sum -c SHA256SUMS &&
+    tar -xzf dev-*-linux-x86_64.tar.gz &&
+    mkdir -p ~/.local/bin &&
+    cp dev ~/.local/bin/.dev.new &&
+    mv ~/.local/bin/.dev.new ~/.local/bin/dev
+)
+```
+
+Run it again to update. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.24 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+
+## Release
+
+Raise `VERSION` in `dev/help.blood` and merge it. Then start the workflow `Release` on `main`. It tests the program that it publishes. Without `dry_run=false`, it publishes nothing.
+
+```sh
+gh workflow run release.yml -R convesoft/dev -f dry_run=false
+```

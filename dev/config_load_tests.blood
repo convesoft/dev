@@ -1,0 +1,81 @@
+namespace dev.config
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+fn refusal_in(start: str) -> str needs { std.sys.Fs } {
+    let result = try load(start)
+    match result {
+        .Ok(config) => "accepted ${config.root}",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "the nearest dev.toml upward is read" {
+    provide { std.sys.MemFs } {
+        write("/repo/.git/HEAD", "")?
+        write("/repo/dev.toml", "format = 1")?
+        write("/repo/a/b/file", "")?
+        assert load("/repo")?.root == "/repo"
+        assert load("/repo/a/b")?.root == "/repo"
+        write("/repo/a/dev.toml", "format = 1")?
+        assert load("/repo/a/b")?.root == "/repo/a"
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a dev.toml above the Git root is not used" {
+    provide { std.sys.MemFs } {
+        write("/dev.toml", "format = 1")?
+        write("/repo/.git/HEAD", "")?
+        write("/repo/a/file", "")?
+        // A worktree has a `.git` file.
+        write("/tree/.git", "gitdir: /repo/.git/worktrees/tree")?
+        let message = "no dev.toml in /repo/a or in a directory above it, up to /repo. Create /repo/dev.toml."
+        assert refusal_in("/repo/a") == message
+        assert refusal_in("/tree").contains("Create /tree/dev.toml.")
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "without a Git root the search ends at the top" {
+    provide { std.sys.MemFs } {
+        write("/a/b/file", "")?
+        assert refusal_in("/a/b").contains("up to /. Create /dev.toml.")
+        write("/dev.toml", "format = 1")?
+        assert load("/a/b")?.root == "/"
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a message names the file and the place in it" {
+    provide { std.sys.MemFs } {
+        write("/repo/dev.toml", "format = 1\n[task.a]\nrun = \"b\"\nextends = \"c\"")?
+        assert refusal_in("/repo").starts_with("/repo/dev.toml: task.a has the unknown key \"extends\".")
+        write("/repo/dev.toml", "format = 1\n=")?
+        assert refusal_in("/repo").starts_with("/repo/dev.toml: line 2: ")
+        std.sys.Fs.write("/repo/dev.toml", [0xff])?
+        assert refusal_in("/repo").starts_with("/repo/dev.toml: the file is not valid UTF-8")
+        write("/other/dev.toml/file", "")?
+        assert refusal_in("/other").starts_with("/other/dev.toml: cannot read the file")
+    }
+}
+
+// @mara verifies REQ-CONFIG-VALID
+test "a relative start gives an absolute root on a real disk" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("config")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let repo = std.sys.Fs.resolve(temp.path())?
+        write("$repo/.git/HEAD", "")?
+        write("$repo/dev.toml", "format = 1")?
+        write("$repo/a/file", "")?
+        let up = std.path.relative(std.sys.Fs.resolve(".")?, "$repo/a")
+        let root = (try load(up)).ok().map({ move config => config.root.clone() })
+        assert !up.starts_with("/")
+        assert root == .Some(repo)
+    }
+}

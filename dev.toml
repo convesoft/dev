@@ -1,0 +1,26 @@
+format = 1
+
+[doctor]
+programs = ["python3", "clang", "node", "mara", "zban", "berth"]
+
+[task.test]
+run = "scripts/test.sh"
+
+# Every check that CI runs, the fast ones first.
+[task.checks]
+needs = ["check", "check:assumptions", "test"]
+
+[task.check]
+run = "scripts/check.sh"
+weight = "light"
+
+[task."check:assumptions"]
+run = "scripts/check-assumptions.sh"
+weight = "light"
+
+# The static program of a release, in dist/.
+[task.build]
+run = "scripts/build.sh dist"
+
+[task.install]
+run = "scripts/install.sh"

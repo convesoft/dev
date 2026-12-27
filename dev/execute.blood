@@ -1,0 +1,175 @@
+/// Runs the steps of a plan.
+namespace dev.execute
+
+/// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`.
+// @mara implements REQ-TASK-ENV
+fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+    let own: std.Map<str, str> = std.Map.new()
+    for variable in declared { own.insert(variable.name.clone(), variable.value.clone()) }
+    own.insert("PWD", cwd.clone())
+    let out: Vec<std.bytes.Bytes> = []
+    for entry in dev.process.inherited() {
+        let replaced = false
+        for name in own.keys_view() { if dev.process.starts_with(entry, name) { replaced = true } }
+        if !replaced { out.push(entry.clone()) }
+    }
+    for name in own.keys_view() { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$name=${own.lookup(name) ?? ""}"))) }
+    out
+}
+
+fn declared_path(declared: Vec<dev.config.Variable>) -> Option<str> {
+    let path: Option<str> = .None
+    for variable in declared { if variable.name == "PATH" { path = .Some(variable.value.clone()) } }
+    path
+}
+
+fn bytes(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+/// The PATH on which a step finds its programs: the declared one, else that of `dev`, else the one
+/// that the system uses. A directory can have any bytes in its name.
+fn search_path(declared: Option<str>) -> std.bytes.Bytes needs { std.sys.Env } {
+    if declared is .Some(path) { return bytes(path) }
+    std.sys.Env.var_bytes("PATH") ?? bytes("/bin:/usr/bin")
+}
+
+/// Where the system finds `program` from `cwd` or on `path`, or `None` if it can start no such file.
+fn locate(program: str, cwd: str, path: std.bytes.Bytes) -> Option<std.path.OsPath> needs { std.sys.Fs, dev.process.Libc } {
+    let start = std.path.OsPath.from_str(cwd)
+    if program.contains("/") {
+        let file = start.join_str(program)
+        return if dev.process.is_program(file) { .Some(file) } else { .None }
+    }
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte(i) != ':' { continue }
+        let file = start.join(path.view_range(from, i)).join_str(program)
+        if dev.process.is_program(file) { return .Some(file) }
+        from = i + 1
+    }
+    .None
+}
+
+/// Those of `programs` that a task with the shared variables `env` would not find from `root`.
+// @mara implements REQ-DOCTOR
+pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let path = search_path(declared_path(env))
+    let out: Vec<str> = []
+    for program in programs { if locate(program, root, path).is_none() { out.push(program.clone()) } }
+    out
+}
+
+/// The words before `argv` that give it the share of the machine that `step` declares.
+///
+/// Berth queues the command, and runs it at once inside a slot that a caller of `dev` holds. Each
+/// command takes a slot of its own, so `dev` holds none between two of them.
+// @mara implements REQ-WEIGHT
+// @mara implements REQ-NO-QUEUE
+// @mara implements REQ-LONG-RUNNING
+// @mara implements ADR-BERTH-FIRST
+fn queue(step: dev.plan.Step, argv: Vec<str>) -> Vec<std.bytes.Bytes> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    if step.weight is .Light | .LongRunning { return [] }
+    let .Some(berth) = locate("berth", step.cwd, search_path(.None)) else { return [] }
+    // A program that cannot start does not wait for a slot, and `dev` reports it as always.
+    if locate(argv[0], step.cwd, search_path(declared_path(step.env))).is_none() { return [] }
+    let out: Vec<std.bytes.Bytes> = [berth.into_bytes()]
+    if step.weight is .Exclusive { out.push(bytes("--exclusive")) }
+    out.push(bytes("--"))
+    out
+}
+
+/// Says why a command did not start. Returns the status of a shell: 127 if the program or the
+/// directory is missing, and 126 if it cannot be used.
+fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
+    let missing = why.errno == std.os.ENOENT
+    if why.step is .Directory {
+        std.sys.Stdio.eprintln(if missing { "dev: the directory ${start.cwd} does not exist" } else { "dev: cannot enter the directory ${start.cwd} (error ${why.errno})" })
+        return if missing { 127 } else { 126 }
+    }
+    let program = if start.queue.is_empty() { start.argv[0].clone() } else { "berth" }
+    if missing && locate(program, start.cwd, search_path(if start.queue.is_empty() { start.path.clone() } else { .None })).is_none() {
+        std.sys.Stdio.eprintln("dev: cannot find the program $program")
+        return 127
+    }
+    std.sys.Stdio.eprintln(if missing { "dev: cannot start $program, because the interpreter in its first line does not exist" } else { "dev: cannot start $program (error ${why.errno})" })
+    126
+}
+
+@derive(Copy)
+/// How a step ended. After a signal to `dev`, nothing more may start.
+struct Ended { status: u8, stopped_by: Option<i32> }
+
+/// Runs the commands of `step` up to the first failure.
+// @mara implements REQ-COMMAND-LIST
+// @mara implements REQ-TASK-CWD
+fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let env = environment(step.env, step.cwd)
+    let left = step.commands.len()
+    for command in step.commands {
+        left -= 1
+        let start = dev.process.Start { queue: queue(step, command.words), argv: command.words.clone(), env: env.clone(), path: declared_path(step.env), cwd: step.cwd.clone() }
+        let ran = try dev.process.run(signals, start, step.weight is .LongRunning)
+        let .Ok(outcome) = ran else {
+            let .Err(why) = ran else { return Ended { status: 126, stopped_by: .None } }
+            return Ended { status: refused(start, why), stopped_by: .None }
+        }
+        let status = dev.process.finish(signals, outcome)
+        if outcome.stopped_by is .Some(signal) {
+            // The command can handle a signal and succeed. The rest never runs, so the step did not.
+            return Ended { status: if status == 0 && left > 0 { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal) }
+        }
+        if status != 0 { return Ended { status, stopped_by: .None } }
+    }
+    Ended { status: 0, stopped_by: .None }
+}
+
+fn all_passed(passed: Vec<bool>, places: Vec<u64>) -> bool {
+    for i in places { if !passed[i] { return false } }
+    true
+}
+
+/// Runs `steps` one after the other and returns the exit status of `dev`.
+///
+/// After a failed step, only those that need it are skipped. With several steps, the result of each
+/// one is listed.
+// @mara implements REQ-NEEDS
+// @mara implements REQ-GROUP-FAILURE
+pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    let signals = dev.process.watch()?
+    // A group runs nothing itself, so it has no result of its own.
+    let left: u64 = 0
+    for step in steps { if !step.commands.is_empty() { left += 1 } }
+    let single = left == 1
+    let passed: Vec<bool> = []
+    let results: Vec<str> = []
+    let failed = false
+    for step in steps {
+        let ready = all_passed(passed, step.after)
+        if step.commands.is_empty() {
+            passed.push(ready)
+            continue
+        }
+        left -= 1
+        let name = dev.config.label(step.task, step.variant)
+        if !ready {
+            passed.push(false)
+            results.push("dev: $name: skipped")
+            continue
+        }
+        let ended = run_step(signals, step)
+        if ended.stopped_by is .Some(signal) {
+            if ended.status != 0 { return ended.status }
+            if left > 0 { return 128 + signal.to_u8() }
+            // The last command handled the signal and succeeded, so the results count.
+        }
+        if single { return ended.status }
+        passed.push(ended.status == 0)
+        if ended.status == 0 {
+            results.push("dev: $name: passed")
+        } else {
+            failed = true
+            results.push("dev: $name: failed with status ${ended.status}")
+        }
+    }
+    for line in results { std.sys.Stdio.eprintln(line) }
+    if failed { 1 } else { 0 }
+}

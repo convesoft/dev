@@ -1,0 +1,161 @@
+/// Turns a call into the list of steps to run. Planning starts nothing.
+namespace dev.plan
+
+/// Commands that run in order and stop at the first failure. `cwd` is absolute.
+///
+/// `after` holds the places in the plan of the steps that must succeed first. They always come
+/// earlier. A group is a step without commands.
+@derive(std.Eq, std.Show)
+pub struct Step {
+    pub task: str,
+    pub variant: Option<str>,
+    pub commands: Vec<dev.config.Command>,
+    pub env: Vec<dev.config.Variable>,
+    pub cwd: str,
+    pub weight: dev.config.Weight,
+    pub after: Vec<u64>,
+}
+
+/// The configuration does not allow this call.
+pub struct Refused { pub message: str }
+
+const PLACE: str = "{args}"
+
+pub fn find(config: dev.config.Config, name: str) -> dev.config.Task fails { Refused } {
+    let known: Vec<str> = []
+    for task in config.tasks {
+        if task.name == name { return task.clone() }
+        known.push(task.name.clone())
+    }
+    let list = if known.is_empty() { "dev.toml declares no tasks" } else { "Tasks: ${std.text.join(known, ", ")}" }
+    fail Refused { message: "there is no task $name. $list" }
+}
+
+/// Puts `args` at each `{args}`, or at the end of the only command.
+// @mara implements REQ-ARGUMENT-PLACE
+fn place(commands: Vec<dev.config.Command>, args: Vec<str>, task: str) -> Vec<dev.config.Command> fails { Refused } {
+    let placed = false
+    let out: Vec<dev.config.Command> = []
+    for command in commands {
+        let words: Vec<str> = []
+        for word in command.words {
+            if word != PLACE {
+                words.push(word.clone())
+                continue
+            }
+            placed = true
+            for arg in args { words.push(arg.clone()) }
+        }
+        if words.is_empty() {
+            fail Refused { message: "$task needs arguments: without them, \"${std.text.join(command.words, " ")}\" names no program" }
+        }
+        if words[0].is_empty() {
+            fail Refused { message: "$task cannot run \"${std.text.join(command.words, " ")}\": the argument that names the program is empty" }
+        }
+        out.push(dev.config.Command { words })
+    }
+    if placed || args.is_empty() { return out }
+    if out.len() > 1 {
+        fail Refused { message: "$task has several commands and none contains $PLACE, so it takes no arguments" }
+    }
+    for arg in args { out[0].words.push(arg.clone()) }
+    out
+}
+
+/// The commands of `run` with the `declared` arguments, for people to read. `{args}` stays.
+pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.config.Command> {
+    if run.is_empty() { return [] }
+    let args = declared.clone()
+    for command in run { if command.words.contains(PLACE) {
+        args.push(PLACE.clone())
+        break
+    } }
+    place(run, args, "") ?? run.clone()
+}
+
+/// The commands of `affected` with the ID of the commit `base` in place of each `{base}`.
+fn with_base(affected: Vec<dev.config.Command>, base: str) -> Vec<dev.config.Command> {
+    let out: Vec<dev.config.Command> = []
+    for command in affected { out.push(dev.config.Command { words: [word.replace("{base}", base) for word in command.words] }) }
+    out
+}
+
+fn variant_list(task: dev.config.Task) -> str {
+    if task.variants.is_empty() { return "It has no variants" }
+    let names: Vec<str> = []
+    for variant in task.variants { names.push(variant.name.clone()) }
+    "Variants: ${std.text.join(names, ", ")}"
+}
+
+/// A call of `task` that a person can copy.
+pub fn call_of(task: str, variant: Option<str>) -> str {
+    let words: Vec<str> = ["dev", task.clone()]
+    if variant is .Some(name) {
+        words.push("--variant")
+        words.push(name.clone())
+    }
+    dev.call.to_shell(words)
+}
+
+/// Adds the step of `task` and `variant` with everything it needs, unless the plan has it already.
+/// Returns its place. With a `base`, a step runs its affected command if it has one.
+// @mara implements REQ-NEEDS
+// @mara implements REQ-NEEDS-ONCE
+// @mara implements REQ-VARIANT-LOCAL
+// @mara implements REQ-AFFECTED-COMMAND
+fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, variant: Option<str>, args: Vec<str>, base: Option<str>) -> u64 fails { Refused } {
+    for i in 0..steps.len() { if steps[i].task == task.name && steps[i].variant == variant { return i } }
+    let .Some(settings) = dev.config.settings_of(task, variant) else {
+        fail Refused { message: "${task.name} has no variant ${variant ?? ""}. ${variant_list(task)}" }
+    }
+    let needs = settings.needs ?? []
+    let commands: Vec<dev.config.Command> = []
+    if settings.run is .Some(run) {
+        let all = settings.args.clone()
+        for arg in args { all.push(arg.clone()) }
+        commands = run.clone()
+        if base is .Some(id) { if settings.affected is .Some(affected) { commands = with_base(affected, id) } }
+        commands = place(commands, all, task.name)?
+    } else if needs.is_empty() {
+        // @mara implements REQ-VARIANT-ONLY
+        fail Refused { message: "${task.name} runs only as a variant. ${variant_list(task)}. For example: ${call_of(task.name, .Some(task.variants[0].name.clone()))}" }
+    } else if !args.is_empty() {
+        // @mara implements REQ-GROUP-ARGUMENTS
+        let names: Vec<str> = []
+        for need in needs { names.push(call_of(need.task, need.variant)) }
+        fail Refused { message: "${task.name} is a group and takes no arguments. Call one of its tasks: ${std.text.join(names, ", ")}" }
+    }
+    let after: Vec<u64> = []
+    for need in needs { after.push(add(config, mut steps, find(config, need.task)?, need.variant, [], base)?) }
+    let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
+    steps.push(Step { task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), cwd, weight: settings.weight ?? .Shared, after })
+    steps.len() - 1
+}
+
+/// The steps of `call`, in the order in which they run. `base` is the full ID of the base commit if
+/// the call runs only what a change affects.
+// @mara implements REQ-RUN-TASK
+// @mara implements REQ-VARIANT-SELECT
+// @mara enforces ADR-ONE-PLANNER
+pub fn plan(config: dev.config.Config, call: dev.call.Call, base: Option<str>) -> Vec<Step> fails { Refused } {
+    let task = find(config, call.task)?
+    // @mara implements REQ-ARGUMENTS-ONE-STEP
+    if call.variants.len() > 1 && !call.args.is_empty() {
+        fail Refused { message: "arguments need one variant, and this call selects ${call.variants.len()}: ${std.text.join(call.variants, ", ")}. Call dev once for each" }
+    }
+    let steps: Vec<Step> = []
+    if call.variants.is_empty() { let _ = add(config, mut steps, task, .None, call.args, base)? }
+    for variant in call.variants { let _ = add(config, mut steps, task, .Some(variant.clone()), call.args, base)? }
+    steps
+}
+
+/// The step of `dev setup` or `dev cleanup`, which `name` tells apart. Without a main checkout the
+/// variable is empty, so that a value from the caller's environment cannot name another repository.
+// @mara implements REQ-SETUP
+// @mara implements REQ-CLEANUP
+// @mara implements REQ-SETUP-MAIN-CHECKOUT
+pub fn setup(root: str, name: str, commands: Vec<dev.config.Command>, declared: Vec<dev.config.Variable>, main_checkout: Option<str>) -> Vec<Step> {
+    let env = declared.clone()
+    env.push(dev.config.Variable { name: "DEV_MAIN_CHECKOUT", value: main_checkout.clone() ?? "" })
+    [Step { task: name.clone(), variant: .None, commands: commands.clone(), env, cwd: root.clone(), weight: .Light, after: [] }]
+}

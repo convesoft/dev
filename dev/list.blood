@@ -1,0 +1,93 @@
+/// Describes the tasks of a repository, as text and as JSON.
+namespace dev.list
+
+/// What a call of one variant runs, with the declared arguments in place. `{args}` stays where
+/// arguments of the caller go, and `{base}` in `affected`. A group has no commands, and so no weight, `env` or `cwd`.
+@derive(std.Json)
+struct Variant { name: str, run: Vec<Vec<str>>, affected: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str> }
+
+/// The same without a variant. A task that runs only as a variant has neither commands nor needs.
+@derive(std.Json)
+struct Task { name: str, run: Vec<Vec<str>>, affected: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>, variants: Vec<Variant> }
+
+@derive(std.Json)
+struct Tasks { tasks: Vec<Task> }
+
+/// The name of `weight` in `dev.toml`.
+pub fn name_of(weight: dev.config.Weight) -> str {
+    match weight {
+        .Light => "light",
+        .Shared => "shared",
+        .Exclusive => "exclusive",
+        .LongRunning => "long_running",
+    }
+}
+
+fn describe_as(name: str, settings: dev.config.Settings) -> Variant {
+    let run: Vec<Vec<str>> = []
+    for command in dev.plan.commands_of(settings.run ?? [], settings.args) { run.push(command.words.clone()) }
+    let affected: Vec<Vec<str>> = []
+    for command in dev.plan.commands_of(settings.affected ?? [], settings.args) { affected.push(command.words.clone()) }
+    let weight = name_of(settings.weight ?? .Shared)
+    let has_weight = !run.is_empty()
+    let env: Map<str, str> = Map.new()
+    if has_weight { for variable in settings.env { env.insert(variable.name.clone(), variable.value.clone()) } }
+    let cwd: Option<str> = if has_weight { settings.cwd.clone() } else { .None }
+    Variant { name: name.clone(), run, affected, needs: (settings.needs ?? []).clone(), weight: if has_weight { .Some(weight) } else { .None }, env, cwd }
+}
+
+fn describe(task: dev.config.Task) -> Task {
+    let variants: Vec<Variant> = []
+    for variant in task.variants {
+        variants.push(describe_as(variant.name, dev.config.combine(task.settings, variant.settings)))
+    }
+    let Variant { name, run, affected, needs, weight, env, cwd } = describe_as(task.name, task.settings)
+    Task { name, run, affected, needs, weight, env, cwd, variants }
+}
+
+/// `words` as a shell command. `{args}` stands for arguments, so it gets no quotes.
+fn shell_of(words: Vec<str>) -> str {
+    let shown: Vec<str> = []
+    for word in words { shown.push(if word == dev.plan.PLACE { word.clone() } else { dev.call.to_shell([word.clone()]) }) }
+    std.text.join(shown, " ")
+}
+
+fn add_step(mut lines: Vec<str>, indent: str, run: Vec<Vec<str>>, affected: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>) {
+    if !needs.is_empty() {
+        let names: Vec<str> = []
+        for need in needs { names.push(dev.config.label(need.task, need.variant)) }
+        lines.push("${indent}needs: ${std.text.join(names, ", ")}")
+    }
+    for words in run { lines.push("${indent}run: ${shell_of(words)}") }
+    for words in affected { lines.push("${indent}affected: ${shell_of(words)}") }
+    if weight is .Some(name) { lines.push("${indent}weight: $name") }
+    if cwd is .Some(dir) { lines.push("${indent}cwd: ${dev.call.to_shell([dir.clone()])}") }
+    for name in env.keys_view() { lines.push("${indent}env: ${dev.call.to_shell([name.clone()])}=${dev.call.to_shell([env.lookup(name) ?? ""])}") }
+}
+
+/// Several lines about one task.
+pub fn text_of(task: dev.config.Task) -> str {
+    let shown = describe(task)
+    let lines: Vec<str> = [shown.name.clone()]
+    add_step(mut lines, "  ", shown.run, shown.affected, shown.needs, shown.weight, shown.env, shown.cwd)
+    for variant in shown.variants {
+        lines.push("  --variant ${dev.call.to_shell([variant.name.clone()])}")
+        add_step(mut lines, "    ", variant.run, variant.affected, variant.needs, variant.weight, variant.env, variant.cwd)
+    }
+    std.text.join(lines, "\n")
+}
+
+// @mara implements REQ-LIST
+pub fn text(config: dev.config.Config) -> str {
+    let parts: Vec<str> = []
+    for task in config.tasks { parts.push(text_of(task)) }
+    if parts.is_empty() { "dev.toml declares no tasks" } else { std.text.join(parts, "\n") }
+}
+
+/// The facts of `text` as one line of JSON.
+// @mara implements REQ-LIST
+pub fn json(config: dev.config.Config) -> str {
+    let tasks: Vec<Task> = []
+    for task in config.tasks { tasks.push(describe(task)) }
+    std.json.encode(Tasks { tasks })
+}

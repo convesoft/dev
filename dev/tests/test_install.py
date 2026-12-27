@@ -1,0 +1,45 @@
+"""Checks how `dev` is installed."""
+import os
+import pathlib
+import subprocess
+
+from support import DevTest
+
+INSTALL = pathlib.Path(__file__).resolve().parents[2] / "scripts/install.sh"
+
+
+class Install(DevTest):
+    def install(self, directory="bin", **options):
+        return subprocess.run([INSTALL, directory], capture_output=True, text=True, **options)
+
+    # @mara verifies ADR-BLOOD-BINARY
+    # @mara verifies ADR-ONE-INSTALLED-VERSION
+    def test_install_replaces_the_binary_and_needs_no_blood(self):
+        self.repository(self.dir.name, "format = 1\n[task]\nhello = '/bin/echo hello'\nwait = '/bin/sleep 30'\n")
+        installed = pathlib.Path("bin/dev").absolute()
+        for _ in range(2):
+            ran = self.install()
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            alone = {"PATH": "/nowhere"}
+            self.assertRegex(subprocess.check_output([installed, "--version"], env=alone, text=True), r"^dev \d+\.\d+\.\d+\n$")
+            self.assertEqual(subprocess.check_output([installed, "hello"], env=alone, text=True), "hello\n")
+            # The second time, an old `dev` still runs.
+            running = subprocess.Popen([installed, "wait"], start_new_session=True)
+            self.addCleanup(running.wait)
+            self.addCleanup(running.terminate)
+
+        # A directory with that name is not `dev`, and stays as it is.
+        pathlib.Path("occupied/dev").mkdir(parents=True)
+        ran = self.install("occupied")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertNotIn("installed", ran.stdout)
+        self.assertEqual((os.listdir("occupied"), os.listdir("occupied/dev")), (["dev"], []))
+
+        # A failed build leaves the old one in place, and nothing else.
+        before = installed.read_bytes()
+        broken = pathlib.Path(".blood/bin/blood")
+        broken.parent.mkdir(parents=True)
+        broken.write_text("#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+        self.assertNotEqual(self.install(env={**os.environ, "HOME": os.getcwd()}).returncode, 0)
+        self.assertEqual((os.listdir("bin"), installed.read_bytes()), (["dev"], before))

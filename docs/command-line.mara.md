@@ -1,0 +1,212 @@
+# Command line
+
+| Command | What it does |
+| --- | --- |
+| `dev <task>` | Run a declared task |
+| `dev list` | Show projects, tasks and variants |
+| `dev setup` | Prepare a checkout or worktree |
+| `dev cleanup` | Undo what setup created outside the checkout |
+| `dev doctor` | Validate `dev.toml` and check the programs it lists |
+| `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
+| `dev status` | Show running and queued tasks on this machine |
+| `dev release plan`, `apply` and `publish` | Prepare and publish a release |
+
+Flags of `dev` come before `--`. Everything else belongs to the task.
+
+```sh
+dev test tests/slots.rs
+dev test -- --nocapture
+dev build --variant release
+dev test --project core
+dev checks --affected --plan --json
+```
+
+## Requirements
+
+---
+
+<a id="01MAT5N01PHAXGHB8HMZHZTC7Y"></a>
+
+### Run a declared task by name
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RUN-TASK |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev <task>` runs the task that `dev.toml` declares under that name. An undeclared name is an error, and no process starts.
+
+---
+
+<a id="01MAT5N01PDRBT7WQMN448MSHR"></a>
+
+### Refuse tasks named like dev's own commands
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-RESERVED-NAMES |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+A task named `init`, `setup`, `cleanup`, `doctor`, `list`, `status` or `release` is an error in `dev.toml`, even if this version of `dev` lacks that command.
+
+---
+
+<a id="01MAT5N01P5P4V7WB94H6RQWBN"></a>
+
+### Pass arguments to the task
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-TASK-ARGUMENTS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
+
+Before `--`, `dev` reads its own flags and passes every other argument to the task's command. It passes everything after `--` unchanged. An argument that is not valid UTF-8 is an error. An unknown flag before `--` is an error that shows the same call with `--`.
+
+---
+
+<a id="01MAT5N01P3APNKPJTMY0W42DK"></a>
+
+### Put arguments at the end or at the placeholder
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-ARGUMENT-PLACE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
+
+Arguments from the command line go at the end of the command, or at every `{args}` that is a word of its own. A task with several commands accepts arguments only if one contains `{args}`.
+
+---
+
+<a id="01MAT5N01PWABWT7A80KW80BB4"></a>
+
+### Require one selected step for arguments
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-ARGUMENTS-ONE-STEP |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
+
+Task arguments need exactly one selected step. Otherwise, `dev` starts nothing and lists the choices.
+
+---
+
+<a id="01MAT5N01PEGTWGKYX00WBZY0M"></a>
+
+### Never ask a question
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NO-PROMPTS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+No `dev` command asks for input. A missing or ambiguous choice is an error.
+
+---
+
+<a id="01MAT5N01P1J9GHNDP76B9A2TT"></a>
+
+### Give every command help with examples
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-HELP |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+Every `dev` command and every task accepts `--help`, which prints its usage and at least one example. `dev` without arguments prints the help too.
+
+---
+
+<a id="01MAT5N01PJ3XB6MAYKSKRA05N"></a>
+
+### List tasks and variants
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-LIST |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+`dev list` prints every declared task and its variants, each with its commands, those for `--affected`, needs, weight, variables and directory. It shows a variant combined with its task, and shows variables and a directory only where there are commands. `dev list --json` prints the same facts as JSON.
+
+---
+
+<a id="01MAT5N01P95XD2WYQD1QVH2GH"></a>
+
+### Print the exact commands without running them
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-PLAN |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+With `--plan`, `dev <task>` prints the steps that the same call would run, in their order, and starts none of them. Each step has its exact commands, its declared variables, its directory and its weight. A call that would be refused is refused in the same way.
+
+With `--plan --json`, it prints the same steps as JSON, with the steps that must succeed before each one. A group is a step without commands. `--json` without `--plan` is an unknown flag.
+
+---
+
+<a id="01MAT5N01PFHPQD81XMCD9245Y"></a>
+
+### Check the configuration and its programs
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-DOCTOR |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a task of this repository would not find. It exits with 1 if one is missing, and starts none of them. Without a `[doctor]` section, it only validates the file.
+
+```toml
+[doctor]
+programs = ["cargo", "cargo-nextest", "zban", "mara"]
+```
+
+---
+
+<a id="01MAT5N01PT2AE45BXNX877CAY"></a>
+
+### Write a starting configuration
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-INIT |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev init` writes a starting `dev.toml` and the worktree hooks in `t3.json`.
+
+## Decisions
+
+---
+
+<a id="01MAT5N01PGEJREV9NFS1H70EZ"></a>
+
+### Name tasks directly
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NO-RUN-COMMAND |
+| Status | Accepted |
+| Justifies | [REQ-RUN-TASK](#01MAT5N01PHAXGHB8HMZHZTC7Y) |
+
+A task is called as `dev <task>`. Rejected: a `dev run <task>` command.

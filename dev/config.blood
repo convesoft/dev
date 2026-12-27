@@ -1,0 +1,83 @@
+/// What `dev.toml` declares, after validation.
+///
+/// Values of these types are valid: every rule that needs only the file has been checked.
+namespace dev.config
+
+/// The words of one command. The first is the program.
+@derive(std.Eq, std.Show)
+pub struct Command { pub words: Vec<str> }
+
+@derive(std.Eq, std.Show)
+pub struct Variable { pub name: str, pub value: str }
+
+/// How a task shares the machine.
+@derive(std.Eq, std.Show, Copy)
+pub enum Weight { Light, Shared, Exclusive, LongRunning }
+
+/// A task that must succeed first, and its variant.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Need { pub task: str, pub variant: Option<str> }
+
+/// The keys that a task and a variant share. `None` means that the file does not set the key, which
+/// matters when a variant replaces the values of its task.
+@derive(std.Eq, std.Show)
+pub struct Settings {
+    pub run: Option<Vec<Command>>,
+    pub affected: Option<Vec<Command>>,
+    pub args: Vec<str>,
+    pub env: Vec<Variable>,
+    pub cwd: Option<str>,
+    pub needs: Option<Vec<Need>>,
+    pub weight: Option<Weight>,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Variant { pub name: str, pub settings: Settings }
+
+/// A task with its variants in the order of the file.
+@derive(std.Eq, std.Show)
+pub struct Task { pub name: str, pub settings: Settings, pub variants: Vec<Variant> }
+
+/// The `[setup]` section. At least one of `run` and `cleanup` has commands.
+@derive(std.Eq, std.Show)
+pub struct Setup { pub run: Vec<Command>, pub cleanup: Vec<Command>, pub env: Vec<Variable> }
+
+/// `root` is the absolute path of the directory that holds `dev.toml`. `setup` is `None` without a
+/// `[setup]` section. Tasks are in the order of the file. `env` of each task and of `setup` starts
+/// with the variables of the top-level `[env]`, which `env` holds alone. `programs` are those of
+/// `[doctor]`.
+@derive(std.Eq, std.Show)
+pub struct Config { pub root: str, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub env: Vec<Variable>, pub programs: Vec<str> }
+
+/// The settings of `variant` combined with those of its task.
+// @mara implements REQ-VARIANT-KEYS
+// @mara implements REQ-AFFECTED-COMMAND
+pub fn combine(task: Settings, variant: Settings) -> Settings {
+    let out = task.clone()
+    if variant.run.is_some() {
+        // The args and the affected command of the task belong to the command that is replaced.
+        out.run = variant.run.clone()
+        out.affected = .None
+        out.args = []
+    }
+    if variant.affected.is_some() { out.affected = variant.affected.clone() }
+    for arg in variant.args { out.args.push(arg.clone()) }
+    // The last value of a variable counts.
+    for variable in variant.env { out.env.push(variable.clone()) }
+    if variant.cwd.is_some() { out.cwd = variant.cwd.clone() }
+    if variant.needs.is_some() { out.needs = variant.needs.clone() }
+    if variant.weight.is_some() { out.weight = variant.weight }
+    out
+}
+
+/// The settings with which `task` runs, as `variant` if there is one. `None` without such a variant.
+pub fn settings_of(task: Task, variant: Option<str>) -> Option<Settings> {
+    let .Some(name) = variant else { return .Some(task.settings.clone()) }
+    for known in task.variants { if known.name == name { return .Some(combine(task.settings, known.settings)) } }
+    .None
+}
+
+/// How messages name `task`, or its `variant`.
+pub fn label(task: str, variant: Option<str>) -> str {
+    if variant is .Some(name) { "$task --variant $name" } else { task.clone() }
+}

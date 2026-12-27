@@ -1,0 +1,145 @@
+/// Asks Git for the main checkout of a repository.
+namespace dev.checkout
+
+/// Git cannot say which checkout is the main one.
+pub struct Unknown { pub message: str }
+
+/// Git did not answer. `message` is what it said.
+struct Refused { message: str }
+
+/// What Git sets for one repository, for example in a hook that calls `dev`. The answers must depend
+/// only on the directory. The list is that of `git rev-parse --local-env-vars`.
+const CALLER: [str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+]
+
+const CHLD: i32 = 17
+
+/// What `git` printed. `said` is standard error, where it warns also when it succeeds.
+struct Answer { out: Vec<u8>, said: Vec<u8> }
+
+/// What `git` prints when it runs with `words` in `dir`.
+fn ask(dir: str, words: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { Refused } { answer(dir, words)?.out }
+
+/// The same with the warnings.
+fn answer(dir: str, words: [str]) -> Answer needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("git"))]
+    for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
+    let command = std.sys.RawCommand.new(argv)
+    command.cwd = dir.clone()
+    command.env = .Some(std.sys.Env.snapshot().apply(std.sys.EnvPatch.new().unset_all(CALLER)))
+    let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot run git: $kind" } }
+    if ran[0].spawn is .Some(why) { fail Refused { message: "cannot start git: ${why.kind}" } }
+    if ran[0].status != (.Code { code: 0 }) {
+        let said = std.text.from_utf8_lossy(ran[0].stderr).trim()
+        fail Refused { message: if said.is_empty() { "git failed without a message" } else { said } }
+    }
+    Answer { out: ran[0].stdout.clone(), said: ran[0].stderr.clone() }
+}
+
+/// The path that `git rev-parse` prints for `flag` in `dir`.
+fn path_of(dir: str, flag: str) -> str needs { std.sys.Env, std.sys.Process } fails { Refused, std.Malformed } {
+    let line = std.text.from_utf8(ask(dir, ["rev-parse", "--path-format=absolute", flag.clone()])?)?
+    if line.ends_with("\n") { line[0..line.len() - 1].clone() } else { line }
+}
+
+/// The checkout that belongs to the Git directory which Git finds from `dir`, if there is one.
+/// It must lead back to `common`, because `core.worktree` can name any directory.
+fn checkout_of(dir: str, common: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { Refused, std.Malformed } {
+    let top = path_of(dir, "--show-toplevel") catch {
+        Refused { .. } => {
+            // Without a checkout, Git still names the repository, unless it refuses to read it.
+            let _ = path_of(dir, "--git-common-dir")?
+            return .None
+        },
+        _ => ?,
+    }
+    let back = path_of(top, "--git-common-dir") catch {
+        Refused { .. } => return .None,
+        _ => ?,
+    }
+    if back == common { .Some(top) } else { .None }
+}
+
+/// The parts of `text` that end with a NUL byte.
+fn fields(text: Vec<u8>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text[i] != 0 { continue }
+        out.push(text.slice(from, i))
+        from = i + 1
+    }
+    out
+}
+
+/// Whether both paths lead to the same directory. A path that leads nowhere is no directory.
+fn same(a: std.path.OsPath, b: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let .Ok(one) = (try std.sys.Fs.stat_follow_os(a)) else { return false }
+    let .Ok(other) = (try std.sys.Fs.stat_follow_os(b)) else { return false }
+    one.dev == other.dev && one.inode == other.inode
+}
+
+/// The main checkout of the repository that a linked worktree at `dir` shares.
+fn main_of_linked(dir: str, common: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.Malformed } {
+    let own = path_of(dir, "--show-toplevel")?
+    // The first path is that of the repository: the main checkout, or a Git directory without one.
+    let first: Option<Vec<u8>> = .None
+    let bare = false
+    let listed = false
+    let name = std.bytes.of_str("worktree ")
+    for field in fields(ask(dir, ["worktree", "list", "--porcelain", "-z"])?) {
+        if field.len() < name.len() || field.slice(0, name.len()) != name {
+            if field == std.bytes.of_str("bare") { bare = true }
+            continue
+        }
+        let path = field.slice(name.len(), field.len())
+        if first.is_none() {
+            first = .Some(path)
+            continue
+        }
+        // A listed worktree can be gone, its path can lead through a link, and it can hold any bytes.
+        if same(std.path.OsPath.from_bytes(path), std.path.OsPath.from_str(own)) { listed = true }
+    }
+    if !listed {
+        fail Refused { message: "the repository in $common does not list the worktree $own. If you moved the worktree, run git worktree repair in it" }
+    }
+    let .Some(start) = first else { return .None }
+    if bare { .None } else { checkout_of(std.text.from_utf8(start)?, common)? }
+}
+
+/// Whether `start` or a directory above it has a `.git`.
+fn has_git(start: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = start.clone()
+    loop {
+        if std.sys.Fs.exists(std.path.join(dir, ".git"))? { return true }
+        let parent = std.path.parent(dir) ?? dir
+        if parent == dir { return false }
+        dir = parent
+    }
+}
+
+/// The absolute path of the main checkout of the repository that holds `start`. `None` outside a
+/// Git repository, and if the repository has no main checkout or does not name it.
+// @mara implements REQ-SETUP-MAIN-CHECKOUT
+pub fn main_checkout(start: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let _ = std.sys.ProcSys.signal(CHLD, 0)
+    try {
+        let common = path_of(start, "--git-common-dir") catch {
+            Refused { message } => {
+                if !has_git(start)? { return .None }
+                fail Refused { message }
+            },
+            _ => ?,
+        }
+        // Only a linked worktree has a Git directory besides the shared one.
+        if path_of(start, "--absolute-git-dir")? == common { checkout_of(start, common)? } else { main_of_linked(start, common)? }
+    } catch {
+        Refused { message } => fail Unknown { message: "cannot find the main checkout: $message" },
+        std.sys.IoError { path, kind } => fail Unknown { message: "cannot find the main checkout: $path: $kind" },
+        std.Malformed { .. } => fail Unknown { message: "cannot find the main checkout: Git names a path that is not valid UTF-8" },
+    }
+}

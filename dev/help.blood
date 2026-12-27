@@ -1,0 +1,138 @@
+/// The texts of `--help`.
+namespace dev.help
+
+/// Raise it with each release.
+pub const VERSION: str = "0.2.0"
+
+// @mara implements REQ-HELP
+pub fn general() -> str {
+    """
+    Run the commands that dev.toml declares for this repository.
+
+    Usage:
+      dev TASK [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
+      dev TASK --plan [--json] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
+      dev TASK --affected [--base REVISION] [--plan [--json]] [--variant NAME[,NAME...]] [ARGUMENT...]
+      dev list [--json]
+      dev setup
+      dev cleanup
+      dev doctor
+      dev --version
+
+    Everything after -- goes to the task unchanged. Every command accepts --help.
+
+    With --plan, a call prints the commands that it would run, and starts none of them. --json prints
+    the plan as JSON.
+
+    With --affected, a call runs nothing if no file changed since the base commit. Otherwise each task
+    runs its affected command from dev.toml, or its usual one. The base commit is where HEAD left the
+    default branch of the remote, or REVISION. Uncommitted and untracked files count.
+
+    Examples:
+      dev list
+      dev test
+      dev build --variant release
+      dev build --variant release --plan
+      dev test --affected --base main
+      dev test -- --verbose
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn list() -> str {
+    """
+    Show every task of this repository, its variants and what they run.
+
+    Usage: dev list [--json]
+
+    Example: dev list --json
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn setup() -> str {
+    """
+    Prepare this checkout: run the commands in run of [setup] in dev.toml, up to the first failure.
+
+    The commands get the path of the main checkout in DEV_MAIN_CHECKOUT.
+
+    Usage: dev setup
+
+    Example: git worktree add ../fix && cd ../fix && dev setup
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn cleanup() -> str {
+    """
+    Undo what setup created outside this checkout: run the commands in cleanup of [setup] in
+    dev.toml, up to the first failure.
+
+    The commands get the path of the main checkout in DEV_MAIN_CHECKOUT.
+
+    Usage: dev cleanup
+
+    Example: dev cleanup && git worktree remove .
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn doctor() -> str {
+    """
+    Check dev.toml, and look for each program that it lists in programs of [doctor].
+
+    It looks where a task does, starts none of the programs, and names each missing one. The exit
+    status is 1 if a program is missing, and 2 if dev.toml is wrong.
+
+    Usage: dev doctor
+
+    Example: dev doctor && dev setup
+    """
+}
+
+/// Why the planner refuses a call of `task`, or `None` if the call works.
+fn refusal(config: dev.config.Config, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
+    try {
+        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), affected: .None }, .None)?
+        .None
+    } catch { dev.plan.Refused { message } => .Some(message) }
+}
+
+/// The variants differ in what they accept, so each call that works has a line of its own.
+// @mara implements REQ-HELP
+pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refused } {
+    let found = dev.plan.find(config, name)?
+    let choices: Vec<Option<str>> = [.None]
+    for variant in found.variants { choices.push(.Some(variant.name.clone())) }
+    let usage: Vec<str> = []
+    let example = ""
+    // The variants that one call can select together, because they need no arguments.
+    let together: Vec<str> = []
+    for choice in choices {
+        let variants: Vec<str> = if choice is .Some(variant) { [variant.clone()] } else { [] }
+        let alone = refusal(config, name, variants, []).is_none()
+        let with = refusal(config, name, variants, ["ARGUMENT"]).is_none()
+        if !alone && !with { continue }
+        let call = dev.plan.call_of(name, choice)
+        usage.push(if !with { call.clone() } else if alone { "$call [ARGUMENT...]" } else { "$call ARGUMENT..." })
+        if alone && choice is .Some(variant) { together.push(variant.clone()) }
+        // The first variant is the best example, because it shows the flag.
+        if usage.len() == 1 || (choice.is_some() && !example.contains(" --variant ")) { example = if alone { call } else { "$call ARGUMENT" } }
+    }
+    if together.len() > 1 { usage.push(dev.plan.call_of(name, .Some(std.text.join(together, ",")))) }
+    let about = dev.list.text_of(found)
+    if usage.is_empty() {
+        // Arguments of the caller do not reach a needed task, so usually one of those fails.
+        let why = ""
+        let variant: Option<str> = if found.variants.is_empty() { .None } else { .Some(found.variants[0].name.clone()) }
+        if dev.config.settings_of(found, variant) is .Some(settings) {
+            for need in settings.needs ?? [] {
+                let variants: Vec<str> = if need.variant is .Some(only) { [only.clone()] } else { [] }
+                if why.is_empty() { why = refusal(config, need.task, variants, []) ?? "" }
+            }
+        }
+        if why.is_empty() { why = refusal(config, name, if variant is .Some(only) { [only.clone()] } else { [] }, []) ?? "" }
+        return "$about\n\nNo call of this task works: $why"
+    }
+    "Usage:\n  ${std.text.join(usage, "\n  ")}\n\n$about\n\nExample: $example"
+}

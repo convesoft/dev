@@ -1,0 +1,7 @@
+{
+  "scripts": [
+    { "name": "test", "command": "scripts/test.sh" },
+    { "name": "check", "command": "scripts/check.sh" },
+    { "name": "check:assumptions", "command": "scripts/check-assumptions.sh" }
+  ]
+}
