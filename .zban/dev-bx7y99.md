@@ -9,7 +9,7 @@ created_at: 2026-12-26T21:57:15Z
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
 
-Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
+Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-PROJECT-SETTINGS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
 
 The operator wants this version next, after the release with `dev npm`. It starts with steps side by side (dev-az0j4k), which mara needs too and which make several projects fast. Split the rest when its turn comes.
 
@@ -66,6 +66,5 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 ## Open questions
 
 - When does the repository's own task run if only affected projects run?
-- Do `[env]`, `[setup]` and `[doctor]` of the root count for the projects too?
 
 Versions for each package are in dev-ttdw0d and need no projects.

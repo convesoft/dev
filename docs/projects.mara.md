@@ -121,6 +121,25 @@ A project declares its tasks in the `dev.toml` in its `path`. A task without `cw
 
 ---
 
+<a id="01MAWF7WEY46S2VKG3NEWYJDBN"></a>
+
+### Add the settings of a project to those of the root
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-PROJECT-SETTINGS |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+A project adds to the settings of the root and never has to repeat them:
+
+- The variables in `[env]` of the root reach the commands of every project. If a project sets the same variable, its own value counts there.
+- `dev setup` runs the commands of the root first and then those of each project. In the folder of a project, it runs those of the root and of that project. `dev cleanup` goes the other way: the projects first, the root last.
+- `dev doctor` checks the programs of the root and of all projects, and names the project that needs a missing one.
+
+---
+
 <a id="01MAT5N01P327SGZWREQNBWFMH"></a>
 
 ### Need a task of another project
