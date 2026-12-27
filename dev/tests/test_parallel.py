@@ -37,11 +37,12 @@ while not seen and time.monotonic() < end: time.sleep(.005)
 time.sleep(.3)
 print(sys.argv[1], sorted(seen.items()), flush=True)"""
 
-# Handles SIGINT and SIGTERM and succeeds. What it leaves behind takes its time to stop.
+# Handles SIGINT and SIGTERM and succeeds, as it does once the file `finish` exists. What it leaves behind takes its time to stop.
 LINGER = """import os, signal, time
 def stop(*_): open("asked", "w").write("x"); time.sleep(1); os._exit(0)
 ready, tell = os.pipe()
-if os.fork() == 0:
+child = os.fork() == 0
+if child:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, stop)
     os.write(tell, b"x")
@@ -49,7 +50,7 @@ else:
     for number in (signal.SIGINT, signal.SIGTERM): signal.signal(number, lambda *_: os._exit(0))
     os.read(ready, 1)
     open("started", "w").write(str(os.getppid()))
-while os.path.exists("dev.toml"): time.sleep(.02)"""
+while os.path.exists("dev.toml") and (child or not os.path.exists("finish")): time.sleep(.02)"""
 
 
 def group(weights, **more):
@@ -960,7 +961,27 @@ needs = ["b", "a"]
                 self.until(lambda: self.names("asked"), "the cleanup runs")
                 call.send_signal(signal.SIGHUP)
                 self.assertIn("dev: b: passed", self.said(call, status))
-        # If `dev` only prints, a blocked signal does not even keep the next step from starting.
+        # It does not hide a later Ctrl-C either.
+        self.prepare(f'format = 1\n{steps}weight = "long_running"\n')
+        pathlib.Path("linger").write_text(LINGER)
+        call = self.begin("b", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGQUIT]))
+        self.until(lambda: self.names("started"), "the server runs")
+        pathlib.Path("finish").touch()
+        self.until(lambda: self.names("asked"), "the cleanup runs")
+        call.send_signal(signal.SIGINT)
+        call.send_signal(signal.SIGQUIT)
+        self.said(call, -signal.SIGINT)
+        # What needs a running step still starts after it.
+        self.prepare('format = 1\n[task.a]\nrun = "python3 wait"\n[task.b]\nrun = "true"\nneeds = ["a"]\n')
+        # Some shells let blocked signals through again, but Python does not.
+        pathlib.Path("wait").write_text("import os, time\nopen('started', 'w').write('a')\nwhile os.path.exists('dev.toml') and not os.path.exists('end-a'): time.sleep(.02)")
+        call = self.begin("b", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]))
+        self.until_started("a")
+        call.send_signal(signal.SIGTERM)
+        time.sleep(0.2)
+        self.end("a")
+        self.assertEqual(self.said(call)[-2:], ["dev: a: passed", "dev: b: passed"])
+        # The same if `dev` only prints.
         self.prepare("""format = 1
 [task.a]
 run = "sh -c 'head -c 1000000 /dev/zero; echo a >>ended'"

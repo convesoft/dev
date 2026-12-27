@@ -16,3 +16,8 @@ Reproduction: `a` waits for a file. Start `dev a && echo CONTINUED` in a termina
 `dev.process.run` already says so in `missed`. `run_step` in `dev/execute.blood` ignores it.
 
 - [ ] Fix it with a test
+
+Two similar cases of calls with several steps, which the reviews of the pull request 67 found:
+
+- If a command handles the first Ctrl-C and fails with a status of its own, a second one during the cleanup does not end the script that called `dev`. `dev x && deploy` stops, but `dev x; deploy` goes on. `main` did the same before.
+- If two different signals arrive while `dev` stops what a server left running, it learns of them in the order of their numbers. So after SIGTERM and then Ctrl-C, `dev` can exit with 143 instead of ending the script too. The system does not keep the order.

@@ -99,8 +99,10 @@ fn work(signals: dev.process.Signals, step: dev.plan.Step, ends: dev.output.Ends
     } }
     let mine = told.at(place)
     let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut mine, .Some(place))
-    if ended.stopped_by is .Some(signal) { place.note_signal(signal) }
-    if ended.reached { place.note_reached() }
+    if ended.stopped_by is .Some(signal) { if dev.process.is_unblocked(signals, signal) {
+        place.note_signal(signal)
+        if ended.reached { place.note_reached() }
+    } }
     if ended.interrupted { dev.process.interrupt(signals) }
     dev.process.Libc.exit(ended.status.to_i32())
 }
@@ -120,9 +122,9 @@ const NOT_STARTED: str = "no process could start to print it"
 /// `jobs` wait to be printed in this order. The process `writer` prints now, if it is not 0: the output of
 /// the step `writing`, or lines of `dev`. It could not start since `refused_at`.
 ///
-/// `signal` is the last one that the call got, and `hit` are the steps that one reached while they ran.
-/// `cancelled` is the last one after which the call cannot succeed: any that the caller of `dev` does not
-/// block, except for one that a server got. What does not end until `deadline` is killed.
+/// `signal` is the last one that the call got and that its caller does not block, and `hit` are the steps that one reached while they ran.
+/// `cancelled` is the last one after which the call cannot succeed: any, except
+/// for one that a server got. What does not end until `deadline` is killed.
 struct Call {
     steps: Vec<dev.plan.Step>, names: Vec<str>, states: Vec<State>, lanes: Vec<dev.output.Lane>, together: bool, told: dev.scope.Told,
     jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>,
@@ -166,12 +168,15 @@ fn Call.pass_news(mut c: Call, i: u64, news: Vec<dev.output.News>) {
 /// Notes `got` and passes it on to the workers. Those before `newest` have a signal of the terminal already.
 ///
 /// This does not ask whether a command got it. Nobody can tell for sure around the end of one, and then a
-/// script would go on after Ctrl-C.
+/// script would go on after Ctrl-C. One that the caller of `dev` blocks only goes on to the commands, and
+/// changes nothing else.
 // @mara implements REQ-SIGNALS
 fn Call.pass_on(mut c: Call, signals: dev.process.Signals, got: dev.process.Received, newest: Option<u64>) needs { std.sys.ProcSys } {
-    if dev.process.is_unblocked(signals, got.signal) { c.cancelled = .Some(got.signal) } else if !c.is_working() { return }
-    c.signal = .Some(got.signal)
-    c.deadline = dev.process.patience(signals, c.deadline, got.signal)
+    if dev.process.is_unblocked(signals, got.signal) {
+        c.signal = .Some(got.signal)
+        c.cancelled = c.signal
+        c.deadline = dev.process.patience(signals, c.deadline, got.signal)
+    }
     for i in 0..c.states.len() {
         let .Running { worker } = c.states[i] else { continue }
         if !got.from_kernel || newest == .Some(i) { dev.process.send(worker, got.signal) }
@@ -210,13 +215,13 @@ fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys
     if problem is .Some(why) { c.say(why) }
     c.states[i] = end_of(ended.status, true)
     c.interrupted = ended.interrupted
-    if ended.stopped_by is .Some(signal) {
+    if ended.stopped_by is .Some(signal) { if dev.process.is_unblocked(signals, signal) {
         c.signal = .Some(signal)
         c.hit[i] = ended.reached
         if ended.missed is .Some(late) { if dev.process.is_unblocked(signals, late) { c.cancelled = ended.missed } }
         // This can be the last of several signals, and only lines of `dev` are left.
         c.deadline = .Some(dev.process.last_words())
-    }
+    } }
 }
 
 /// Leaves the pipes that something still holds to a process that reads on. Returns false if it cannot start.
