@@ -79,8 +79,16 @@ pub fn main() -> u8 {
                     let missing = dev.execute.missing(config.programs, config.env, added, config.root)
                     for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
                     if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
-                    if !missing.is_empty() || machine.is_err() { return 1 }
-                    show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
+                    let failed = !missing.is_empty() || machine.is_err()
+                    let shown: Vec<str> = []
+                    if !failed { shown.push(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" }) }
+                    if machine is .Ok(settings) {
+                        let advice = dev.limits.advise(settings)
+                        for warning in advice.warnings { std.sys.Stdio.eprintln("dev: $warning") }
+                        if advice.suggestion is .Some(text) { shown.push(text) }
+                    }
+                    let status = if shown.is_empty() { 0 } else { show(std.text.join(shown, "\n\n")) }
+                    if failed { 1 } else { status }
                 },
                 .ReleasePlan { want, json } => {
                     let plan = dev.release.plan(declared()?, want, false)?

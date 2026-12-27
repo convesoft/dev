@@ -30,7 +30,7 @@ On Linux with systemd, these keys limit the queued commands:
 
 A project has the name of the directory of its main checkout, or the one whose `paths` name that directory. Worktrees belong to the project of their main checkout. If the repository was made with `git init --separate-git-dir`, Git does not name that checkout to a worktree, so put the Git directory in `paths` too. The commands of a project run in `dev-<project>.slice` below `dev.slice`. For a call from a slice in `nest_under`, such as `app-example.slice`, that is `app-example-dev.slice`. `systemd-cgtop` shows what each slice uses. A changed value holds from the next queued command on.
 
-`dev status` shows what runs and waits. `dev doctor` reports a mistake in the settings file.
+`dev status` shows what runs and waits. On a machine without the settings file, `dev doctor` prints one with limits that fit the machine. With the file, it reports a mistake in it and warns about limits that are too high.
 
 A repository can list direct commands that agents should replace with `dev`:
 
@@ -245,6 +245,51 @@ A command uses the settings from the time of its call. After a change of the fil
 
 ---
 
+<a id="01MAW656ENM45G3XPF8TJJNXDN"></a>
+
+### Suggest limits for a new machine
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-LIMITS-SUGGESTED |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+
+On a machine without a settings file, `dev doctor` prints a complete one that fits the machine and that `dev` accepts as it is. It names the path of the file and says that creating it turns the queue on. It does not write the file, and its exit status does not depend on the suggestion. If neither `XDG_CONFIG_HOME` nor `HOME` says where the file belongs, it suggests nothing.
+
+---
+
+<a id="01MAW656EN3S1495ES42SBWEAN"></a>
+
+### Warn about limits that are too high
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-LIMITS-CHECKED |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+
+`dev doctor` warns if a `memory_high` or `memory_max` in the settings file is above what the machine has or a control group around `dev` allows, also if it is a percentage, if a `memory_high` is above `memory_max`, and if there are more slots than CPU threads. Each warning names the key and a value that fits. A warning does not change the exit status. A missing ceiling and `infinity` give no warning.
+
+---
+
+<a id="01MAW656EN1ADXFCFMGXE1YHBN"></a>
+
+### Measure what the machine allows
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-LIMITS-MEASURED |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+
+For its suggestion and its warnings, `dev doctor` uses the memory of the machine, the CPU threads that `dev` may use, and the lowest `memory.max` and `memory.high` of the control groups in which it runs. The limits of the [slices of `dev`](#01MAT5N01PZAKHC76FPFSQB7B3) do not count, because they come from the settings file. A limit that `dev` cannot read does not count either.
+
+---
+
 <a id="01MAT5N01PQ0FX621K6Y7FEVPY"></a>
 
 ### Show running and queued tasks
@@ -398,3 +443,26 @@ Rejected: a wrapper for a compiler cache such as sccache, which gained about 3%,
 Rejected: moving `dev` itself, as Berth does. `dev` runs several commands in one call, so a `light` one after a queued one would stay in the scope. If a command runs out of memory, systemd can end its whole scope, and `dev` with it. And the scope of the caller would end if `dev` was its last process.
 
 Limit: a process that a command leaves behind stays in its scope, and so does every `dev` call that it starts later.
+
+---
+
+<a id="01MAW656ENJYA8DK44AYRJ1EJG"></a>
+
+### Derive the suggested limits from memory and CPU threads
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-LIMIT-FORMULAS |
+| Status | Accepted |
+| Justifies | [REQ-LIMITS-SUGGESTED](#01MAW656ENM45G3XPF8TJJNXDN) |
+
+The formulas are those of Berth, which gave sensible values on three machines:
+
+| Key | Value |
+| --- | --- |
+| `memory_max` | 75% of the memory, or the `memory.max` around `dev` if that is lower |
+| `memory_high` | The lowest of 60% of the memory, 80% of `memory_max` and the `memory.high` around `dev` |
+| `slots` | One for every 4 CPU threads and 2 GiB of `memory_high`, from 1 to 4 |
+| `memory_high` of `[project.default]` | 80% of the one above, or all of it with one slot |
+
+`dev doctor` prints the file and leaves it to the operator to create it, because [the file turns the queue on](#01MAVSCXQ8695D2ZRTWWJJBPD7). Rejected: a suggested number of jobs for a compiler, because `dev` knows no build tool.

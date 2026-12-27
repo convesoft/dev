@@ -263,6 +263,38 @@ fn value_in(path: str) -> Option<u64> needs { std.sys.Fs } {
     try { .Some(std.num.parse_u64(text.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
 }
 
+/// Whether the slice `name` is one of `dev`, for the slices `nest_under` of other managers.
+fn is_own(nest_under: Vec<str>, name: str) -> bool {
+    if !name.ends_with(".slice") { return false }
+    if name == "dev.slice" || name.starts_with("dev-") { return true }
+    for host in nest_under {
+        let own = "${stem_of(host)}-dev"
+        if name == "$own.slice" || name.starts_with("$own-") { return true }
+    }
+    false
+}
+
+/// The lowest hard and soft memory ceilings of the control groups around the process `pid`, without
+/// those that `dev` sets on its own slices. What nobody can read is no ceiling.
+pub fn ceilings_around(nest_under: Vec<str>, pid: i32) -> (u64, u64) needs { std.sys.Fs } {
+    let max = NO_CEILING
+    let high = NO_CEILING
+    let dir = CGROUPS.clone()
+    // Only the user manager has the slices of `dev`. One with such a name above it is of someone else.
+    let managed = false
+    // The first name is empty and stands for the root, which has limits in a container.
+    for name in cgroup_of(pid).split("/") {
+        // Above the root of its namespace, the path of a process names no directory here.
+        if name == ".." { break }
+        if !name.is_empty() { dir = "$dir/$name" }
+        if name.starts_with("user@") && name.ends_with(".service") { managed = true }
+        if managed && is_own(nest_under, name) { continue }
+        max = std.num.min(max, value_in("$dir/memory.max") ?? NO_CEILING)
+        high = std.num.min(high, value_in("$dir/memory.high") ?? NO_CEILING)
+    }
+    (max, high)
+}
+
 /// Those of the limits of `scope` that its slices do not have yet. `cgroup` is that of the command.
 fn missing(scope: Scope, cgroup: str, page: u64) -> Vec<Limit> needs { std.sys.Fs } {
     let own = std.path.parent(cgroup) ?? ""
