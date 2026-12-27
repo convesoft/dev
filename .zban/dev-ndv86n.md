@@ -28,7 +28,6 @@ A program `dev-cargo`, beside `dev-npm` and with the same rules: it uses the cod
 ## How init works
 
 - [ ] A crate that crates.io lacks gets the version 0.0.0 with a short text and the link to the repository. The first real version then comes from the workflow, as on npm
-- [ ] `init` says that the first release should follow soon. The rules of crates.io forbid names that are only reserved for a long time
 - [ ] crates.io limits how many new crates one user can create in a short time. `init` waits or says how to continue, and a second run does only what is left
 - [ ] `cargo publish` uses the login of Cargo itself, so `dev-cargo` needs no token for it
 - [ ] Cargo has no command that connects a workflow, and none that hands out its token. For this one request, `dev-cargo` reads `CARGO_REGISTRY_TOKEN` or the file where `cargo login` keeps the token. It never asks for a token, prints it, stores it or puts it into the words of a command
