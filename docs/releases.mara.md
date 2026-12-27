@@ -508,6 +508,8 @@ A list can hold several of these. All must have the same version, and `dev relea
 
 If one named task fails, the others finish, and there is no GitHub release yet. A rerun repeats all of them, so each one skips what is already published. If the release is finished, no task runs. If neither the root nor a project has the task, `dev` stops before any change.
 
+`dev release publish --dry-run` runs each named task that calls an extension with `--dry-run`, and shows what it says. If one fails, the dry run fails. It only prints the other tasks, because `dev` does not know whether their commands can run without a change.
+
 Every task of the release gets the version in the variable `DEV_VERSION`, and `{version}` in its `run` becomes the version. The named task runs only as part of a release. A direct call of it starts nothing and names `dev release publish`. Without this line in `[release]`, no name of a task has a special meaning. A command in `publish` works as before.
 
 ---
