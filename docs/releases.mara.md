@@ -264,7 +264,7 @@ In a shallow clone, or if the remote has a tag that fits `tag` and is missing he
 - `--version` takes a semantic version without build metadata. It must be higher than each release and prerelease that the current commit contains, and its tag must be free. It cannot be `0.0.0`.
 - `--pre rc` adds `-rc.1` to the next version, or the number after the highest `rc` tag of that version. The result must also be higher than each release and prerelease that the current commit contains, or `plan` and `apply` stop with an error that names both versions.
 
-A label holds only letters, digits and hyphens, and starts with no hyphen, such as `alpha`, `beta` or `rc`. Each label counts on its own, so `rc.1` can follow `beta.3`. Semantic versioning compares labels with a letter as text. `alpha`, `beta`, `rc` and then the release therefore work in this order, but `beta` after `rc` of the same version does not. `dev npm publish` treats all labels alike and gives them the dist-tag `next`, as [REQ-NPM-PUBLISH](npm.mara.md#01MAVHNQMXXF03PGXEXX2WJVQM) describes.
+A label holds only letters, digits and hyphens, and starts with no hyphen, such as `alpha`, `beta` or `rc`. A label of digits alone starts with no zero. Each label counts on its own, so `rc.1` can follow `beta.3`. Semantic versioning compares labels with a letter as text. `alpha`, `beta`, `rc` and then the release therefore work in this order, but `beta` after `rc` of the same version does not. `dev npm publish` treats all labels alike. It gives them the dist-tag `next`, or `old` if `next` is on a higher version, as [REQ-NPM-PUBLISH](npm.mara.md#01MAVHNQMXXF03PGXEXX2WJVQM) describes.
 
 A prerelease version makes a GitHub prerelease.
 
