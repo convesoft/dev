@@ -292,9 +292,131 @@ class Pack(PackTest):
         os.unlink(self.tarballs / "input.tgz")
         self.declare('name = "whole"\nfrom = "out"\n')
         self.packed()
-        ran = self.pack()
+        before = self.bytes()
+        self.packed()
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(set(self.read("whole")[1]), {"page.md", "LICENSE-MIT", "README.md", "package.json"})
+
+    def top(self, **fields):
+        """A library whose `package.json` is beside `dev.toml`."""
+        self.write("package.json", {"name": "@me/library", "version": "0.0.0", "exports": "./dist/index.js", **fields})
+        self.write("dist/index.js", "export default 1\n")
+        self.write("src/index.ts", "export default 1\n")
+        self.declare('name = "@me/library"\nfrom = "."\n')
+
+    def pack_into(self, directory, version="1.2.3"):
+        self.tarballs = self.repository / directory
+        return self.run_script(self.publisher, "pack", version, directory, cwd=self.repository)
+
+    # @mara verifies REQ-NPM-PACK
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_library_at_the_top_is_the_same_in_every_run(self):
+        common = {"dist/index.js", "LICENSE-MIT", "README.md", "package.json"}
+        everything = common | {"src/index.ts", "dev.toml", "docs/index.md", "docs/more/deep.md"}
+        for fields, directory, expected in (
+            ({"files": ["dist"]}, "dist/npm", common),
+            ({"files": ["dist/**"]}, "dist/npm", common),
+            ({}, "dist/npm", everything),
+            ({}, "out", everything),
+        ):
+            with self.subTest(fields=fields, directory=directory):
+                self.top(**fields)
+                ran = self.pack_into(directory)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                before = self.bytes()
+                manifest, files = self.read("@me/library")
+                self.assertEqual(set(files), expected)
+                self.assertEqual(manifest["version"], "1.2.3")
+                # The tarball of another version is there, and then one of the same.
+                for version in ("1.2.2", "1.2.3", "1.2.3"):
+                    ran = self.pack_into(directory, version)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(self.bytes(), before)
+                shutil.rmtree(self.tarballs)
+
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_library_at_the_top_holds_nothing_of_an_earlier_pack(self):
+        self.top()
+        self.assertEqual(self.pack_into("old").returncode, 0)
+        ran = self.pack_into("out")
         self.assertEqual(ran.returncode, 1)
-        self.assertIn("whole would hold npm/whole-1.2.3.tgz, which is in ", ran.stderr)
+        self.assertIn("@me/library would hold old/me-library-1.2.3.tgz, a tarball of an earlier pack. Delete it", ran.stderr)
+        self.assertFalse(self.tarballs.exists())
+        shutil.rmtree(self.repository / "old")
+        # A tarball that `pack` did not make is not lost.
+        self.write("out/other-1.0.0.tgz", "mine")
+        ran = self.pack_into("out")
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("@me/library would hold out/other-1.0.0.tgz, which is in ", ran.stderr)
+        self.assertEqual(os.listdir(self.tarballs), ["other-1.0.0.tgz"])
+        shutil.rmtree(self.tarballs)
+        # A killed run leaves its temporary folder.
+        self.write(".dev-npm.blood-tmp-1/0/package.json", "{}")
+        self.write(".dev-npm.blood-tmp-1/new/me-library-1.2.3.tgz", "old")
+        ran = self.pack_into("out")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertFalse([path for path in self.read("@me/library")[1] if "blood-tmp" in path])
+        self.write("package.json", {"private": True})
+        self.declare('name = "plain"\nfiles = [".dev-npm.blood-tmp-1/0"]\n')
+        ran = self.pack_into("out")
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("which is in a temporary folder of an earlier pack. Delete that folder.", ran.stderr)
+
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_temporary_folder_of_pack_has_the_name_that_it_leaves_out(self):
+        self.top()
+        inside = self.repository / "temporary"
+        inside.mkdir()
+        # The cache of npm is then in the package too.
+        self.environment["TMPDIR"] = str(inside)
+        fake = self.folder / "seen"
+        fake.mkdir()
+        script(fake / "npm", f'#!/bin/sh\nls -d {inside}/* {inside}/.d* {self.repository}/.d* >>{fake}/names 2>/dev/null\nexec {shutil.which("npm")} "$@"\n')
+        self.environment["PATH"] = f"{fake}:{self.environment['PATH']}"
+        ran = self.pack_into("out")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        names = [pathlib.Path(line).name for line in (fake / "names").read_text().splitlines()]
+        # The cache for the list, the one for the tarballs, and the folder of the packages.
+        self.assertEqual(len({name for name in names if name.startswith(".dev-npm.blood-tmp-")}), 3, names)
+        self.assertFalse([path for path in self.read("@me/library")[1] if "blood-tmp" in path])
+
+    # @mara verifies REQ-NPM-PACK
+    def test_library_at_the_top_with_workspaces(self):
+        self.top(files=["dist"], workspaces=["packages/*"])
+        self.write("packages/other/package.json", {"name": "other", "version": "0.0.0"})
+        self.write(".npmrc", "include-workspace-root=true\n")
+        ran = self.pack_into("dist/npm")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(set(self.read("@me/library")[1]), {"dist/index.js", "LICENSE-MIT", "README.md", "package.json"})
+        before = self.bytes()
+        for settings in ("workspaces=true\n", "workspace=other\n", "workspaces=true\ninclude-workspace-root=true\n"):
+            with self.subTest(settings):
+                self.write(".npmrc", settings)
+                ran = self.pack_into("dist/npm")
+                self.assertEqual(ran.returncode, 1)
+                self.assertIn("npm does not say which files of the folder of dev.toml it packs. If a file .npmrc sets", ran.stderr)
+                self.assertEqual(self.bytes(), before)
+
+    # @mara verifies REQ-NPM-PACK
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_library_at_the_top_can_have_a_program(self):
+        self.program(f"linux-{OWN}")
+        self.top(files=["dist/index.js"])
+        settings = self.tool("shell", [f"linux-{OWN}"], 'from = "."\nfiles = ["docs"]\n').replace("@me/tool", "@me/library")
+        self.declare(settings)
+        ran = self.pack_into("dist/npm")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        manifest, files = self.read("@me/library")
+        self.assertEqual(set(files), {"dist/index.js", "docs/index.md", "docs/more/deep.md", "tool.sh", "LICENSE-MIT", "README.md", "package.json"})
+        self.assertEqual((manifest["bin"], manifest["optionalDependencies"]), ({"tool": "tool.sh"}, {f"@me/library-linux-{OWN}": "1.2.3"}))
+        self.top(exports="./dist/other.js")
+        self.declare(settings)
+        self.assertIn('@me/library lacks ./dist/other.js, which "exports" in package.json names.', self.pack_into("dist/npm").stderr)
+        # Only `from` can lead to the folder itself, also through a link.
+        (self.repository / "self").symlink_to(".")
+        for key in ('from = "self"', 'files = ["self"]'):
+            self.declare(f'name = "@me/library"\n{key}\n')
+            self.assertIn("self leads out of ", self.pack_into("dist/npm").stderr)
 
     # @mara verifies REQ-NPM-PACK-CHECKS
     def test_folder_behind_a_link_is_the_one_that_the_system_means(self):
@@ -599,7 +721,7 @@ class Direct(LaunchTest):
         ran = self.run_script(command, "--version")
         self.assertEqual((ran.returncode, ran.stdout), (127, ""))
         self.assertIn("the install script of @me/tool did not run", ran.stderr)
-        self.assertIn("\n  npm install -g --allow-scripts=@me/tool @me/tool\n  pnpm add -g --allow-build=@me/tool @me/tool\n", ran.stderr)
+        self.assertIn("\n  npm install -g --allow-scripts=@me/tool @me/tool\n  pnpm add -g --allow-build=@me/tool @me/tool\n  mise use -g 'npm:@me/tool[allow_builds=@me/tool]' && mise install -f npm:@me/tool\n", ran.stderr)
 
     # @mara verifies REQ-NPM-LAUNCHERS
     # @mara verifies REQ-NPM-TRANSPARENT

@@ -2,7 +2,6 @@
 title: "Version 0.5: run the projects of a monorepo"
 status: draft
 type: epic
-priority: deferred
 blocked_by:
   - dev-hk4ag9
 created_at: 2026-12-26T21:57:15Z
@@ -10,15 +9,15 @@ created_at: 2026-12-26T21:57:15Z
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
 
-Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
+Items: REQ-PROJECT-FOUND, REQ-PROJECT-RUN, REQ-PROJECT-VARIANT, REQ-PROJECT-ARGUMENTS, REQ-PROJECT-CWD, REQ-PROJECT-NEEDS, REQ-AFFECTED-PROJECTS, RISK-MISSING-DEPENDENCY.
 
-Split this issue when the operator starts the version.
+The operator wants this version next, after the release with `dev npm`. It starts with steps side by side (dev-az0j4k), which mara needs too and which make several projects fast. Split the rest when its turn comes.
 
 ## Direction
 
 Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settings.
 
-1. Every folder with a `dev.toml` is a project, and its path is its name. The root lists none, and `exclude` there leaves out folders such as test fixtures. `dev test` at the root runs the task in every project that has it, and in a folder only there. `--project` selects one.
+1. Every folder with a `dev.toml` is a project, and its path is its name. The root lists none, and `exclude` there leaves out folders such as test fixtures. `dev test` at the root runs the task in every project that has it, and in a folder only there. `--project` selects one, and can be given several times.
 2. A task can need a task of another project.
 3. Later: run only the affected projects, by the folder and `affected_by`, on a machine and in CI. CI can also ask for the list as data, to start a job for each project (dev-rc6hf3).
 
@@ -27,6 +26,14 @@ Agreed with the operator on 2026-12-27. `docs/projects.mara.md` shows the settin
 Not planned: reading the code to find dependencies, storing the output of builds, and installing tools such as Node or Python. These are what makes Nx complicated. Cargo, Go and Turbo have caches for builds.
 
 A `dev.toml` that is in a folder today becomes a project without a transition. The operator decided this on 2026-12-27, because only their own repositories use `dev` so far.
+
+The option for affected projects is `--changed`, so that nobody mixes it up with a variant called `affected`, which a tool of the project handles.
+
+Where a project lacks the variant that the call names, its task runs without it. Nx does the same with a configuration, by `resolveConfiguration` in its source on 2026-12-27, but it says nothing if no project has it. `dev` stops then.
+
+Nothing like `nx run-many` is needed. `dev test` already runs in every project, `--project` and `--changed` select some, and a group such as `checks` names several tasks. `dev lint test` cannot name two tasks, because `test` is an argument of `lint` there.
+
+Considered and dropped: running the full task in place of the variant if the change is outside the folder. The operator decided that the settings of the tool must name such files. Vitest has `forceRerunTriggers`, Turbo has `globalDependencies` and `$TURBO_ROOT$` in `inputs`. For the filter of pnpm by changes, its documentation shows no such setting.
 
 Considered and dropped: a list of the projects at the root. The `dev.toml` in the folder says the same.
 
@@ -55,7 +62,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 - Which monorepo is the first? mara needs no projects (dev-5e2vdh), and ADR-BUILD-ON-DEMAND requires a named repository.
 - When does the repository's own task run if only affected projects run?
-- What is the option for affected projects called? `--affected` leaves `dev` before 1.0 (dev-yw30x7).
 - Do `[env]`, `[setup]` and `[doctor]` of the root count for the projects too?
 
-Steps side by side moved to dev-az0j4k. Versions for each package are in dev-ttdw0d and need no projects.
+Versions for each package are in dev-ttdw0d and need no projects.

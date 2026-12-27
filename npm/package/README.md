@@ -95,11 +95,12 @@ Build the programs, then run `dev npm pack 1.2.3 dist/npm`. It writes one tarbal
 
 Without `launcher`, there is no command, and the program is `bin/tool` in the package of its platform. Then your own code can start it.
 
-With `"direct"`, tell your users how to allow the script. Without it, the command only shows these two lines:
+With `"direct"`, tell your users how to allow the script. Without it, the command only shows how:
 
 ```sh
 npm install -g --allow-scripts=@me/tool @me/tool
 pnpm add -g --allow-build=@me/tool @me/tool
+mise use -g 'npm:@me/tool[allow_builds=@me/tool]' && mise install -f npm:@me/tool
 ```
 
 A library, or any package with a `package.json` of its own, names its folder:
@@ -107,14 +108,16 @@ A library, or any package with a `package.json` of its own, names its folder:
 ```toml
 [[extension.npm.package]]
 name = "@me/library"
-from = "packages/library"
+from = "packages/library"                       # or "." if package.json is beside dev.toml
 ```
 
 - `from` packs what npm would pack from that folder. `pack` sets the version, and adds the packages of the platforms and the launcher, if there are any. Build the library first.
+- With `from = "."`, that is the whole repository, also `dev.toml`, unless `files` in `package.json` or a file `.npmignore` says less.
+- The folder for the tarballs can be in that of `from`, such as `dist/npm` with `"files": ["dist"]`. The tarballs of the last run there never go into the package. If you change the folder, delete the old one, or `pack` can refuse its tarballs.
 - The files `LICENSE*` beside `dev.toml` go into every package, and `README.md` into the main one. A folder in `from` can have its own.
 - `repository` in `package.json` comes from the remote `origin`, if that is on github.com.
 - `pack` checks that each program is for its platform and has the version. It starts those for this machine with `--version`, and looks for the version as text in the others. It also checks that every file is in its tarball.
-- If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else, and must not be in a folder that goes into a package.
+- If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else, and must not be in a folder that `files` or `platform_files` names.
 - On Windows, the file of the program ends in `.exe`. Leave that out in `program`.
 - `pack` needs npm, also with `client = "pnpm"`.
 

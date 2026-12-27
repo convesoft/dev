@@ -32,11 +32,14 @@ pub fn place_on_disk(path: str) -> str needs { std.sys.Fs } fails { Failure } {
     }
 }
 
-/// Where `path` of `dev.toml` leads. `folder` has no links in it.
+/// The path of `name` in the folder `path` of `dev.toml`.
+fn path_below(path: str, name: str) -> str { if path == "." { name.clone() } else { "$path/$name" } }
+
+/// Where `path` of `dev.toml` leads. Only `.` leads to `folder` itself, which has no links in it.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn path_inside(folder: str, path: str) -> str needs { std.sys.Fs } fails { Failure } {
     let found = std.sys.Fs.resolve(std.path.join(folder, path)) catch { std.sys.IoError { kind, .. } => fail io_failure(path, kind) }
-    if !found.starts_with(if folder == "/" { "/" } else { "$folder/" }) { fail failure("$path leads out of $folder.") }
+    if path != "." && !found.starts_with(if folder == "/" { "/" } else { "$folder/" }) { fail failure("$path leads out of $folder.") }
     found
 }
 
@@ -251,6 +254,40 @@ fn remote_of(folder: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys
     .Some(object_of([Member { key: "type", value: json_text("git") }, Member { key: "url", value: json_text("git+https://github.com/${repo.owner}/${repo.name}.git") }]))
 }
 
+/// How Blood starts the name of a temporary folder with the prefix `dev-npm`.
+const SCRATCH: str = ".dev-npm.blood-tmp-"
+
+/// Whether `path` is in a temporary folder of `dev-npm`. One stays behind if the system kills the program.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn is_scratch(path: str) -> bool {
+    let parts = path.split("/")
+    for part in parts.slice(0, parts.len() - 1) { if part.starts_with(SCRATCH) { return true } }
+    false
+}
+
+/// Whether `path` has the name that npm gives to a tarball of one of `packages`, in any version.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn is_own_tarball(path: str, packages: Vec<str>) -> bool {
+    let file = last_of(path)
+    if !file.ends_with(".tgz") { return false }
+    for name in packages {
+        let start = "${name.replace("@", "").replace("/", "-")}-"
+        if !file.starts_with(start) || file.len() < start.len() + 4 { continue }
+        let version = dev.version.read(file[start.len()..file.len() - 4].clone()) catch { dev.version.TooHigh {} => return true }
+        if version.is_some() { return true }
+    }
+    false
+}
+
+/// Refuses a package with something that an earlier `pack` wrote.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn check_leftovers(stage: Stage, packages: Vec<str>) fails { Failure } {
+    for path in stage.files.keys_view() {
+        if is_scratch(path) { fail failure("${stage.name} would hold $path, which is in a temporary folder of an earlier pack. Delete that folder.") }
+        if is_own_tarball(path, packages) { fail failure("${stage.name} would hold $path, a tarball of an earlier pack. Delete it, or keep it out of the package.") }
+    }
+}
+
 /// The options of each call of `npm pack`. A file with settings could change them.
 const PACK_OPTIONS: [str; 4] = ["--ignore-scripts", "--offline", "--update-notifier=false", "--loglevel=error"]
 
@@ -289,19 +326,25 @@ fn list_files(folder: str) -> Answer needs { std.sys.Env, std.sys.Fs, Machine } 
 }
 
 /// Reads the folder `path`, which `from` names for the package `name`.
+///
+/// What an earlier run left in `directory` does not count, because this run replaces it. So each run finds
+/// the same files.
 // @mara implements REQ-NPM-PACK
+// @mara implements REQ-NPM-PACK-CHECKS
 // @mara implements ADR-NPM-PACK
-fn origin_of(root: str, path: str, name: str) -> Origin needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
-    let folder = path_inside(root, path)?
-    let file = "$path/package.json"
-    let place = path_inside(root, file)?
+fn origin_of(settings: Settings, path: str, name: str, directory: str) -> Origin needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let folder = path_inside(settings.folder, path)?
+    let file = path_below(path, "package.json")
+    let place = path_inside(settings.folder, file)?
     let source = std.sys.Fs.read(place) catch { std.sys.IoError { kind, .. } => fail io_failure(file, kind) }
     let manifest: std.json.Value = std.json.decode(std.text.from_utf8_lossy(source)) catch { std.json.Bad { .. } => fail failure("$file is not valid JSON.") }
     let own = text_in(manifest, "name")
     if own != name { fail failure("$file has the name \"$own\", but dev.toml calls the package $name.") }
     let answer = list_files(folder)?
-    if answer.status != 0 { fail failure("npm cannot pack $path${reason(answer)}") }
-    let files = read_listing(answer, name) ?? fail failure("npm does not say which files of $path it packs.")
+    let called = if path == "." { "the folder of dev.toml" } else { path.clone() }
+    if answer.status != 0 { fail failure("npm cannot pack $called${reason(answer)}") }
+    let listed = read_listing(answer, name) ?? fail failure("npm does not say which files of $called it packs. If a file .npmrc sets workspace or workspaces, remove that.")
+    let files = [one.clone() for one in listed if !is_scratch(one) && !(std.path.join(folder, one).starts_with("$directory/") && is_own_tarball(one, settings.packages))]
     Origin { path: path.clone(), folder, manifest, files }
 }
 
@@ -440,11 +483,11 @@ fn add_about(mut manifest: Vec<Member>, about: About) {
 // @mara implements REQ-NPM-PACK
 fn stage_main(settings: Settings, package: Declared, about: About, origin: Option<Origin>, version: str, mut stage: Stage) needs { std.sys.Fs } fails { Failure } {
     let manifest: Vec<Member> = []
-    let file = if origin is .Some(from) { "${from.path}/package.json" } else { "" }
+    let file = if origin is .Some(from) { path_below(from.path, "package.json") } else { "" }
     let own: std.json.Value = if origin is .Some(from) { from.manifest.clone() } else { .Null }
     if origin is .Some(from) {
         if own is .Object { keys, values } { for i in 0..keys.len() { set_member(mut manifest, keys.get(i), values.get(i)) } }
-        for path in from.files { if path != "package.json" { add_tree(mut stage, Source { path: "${from.path}/$path", file: std.path.join(from.folder, path), place: path.clone() }, "")? } }
+        for path in from.files { if path != "package.json" { add_tree(mut stage, Source { path: path_below(from.path, path), file: std.path.join(from.folder, path), place: path.clone() }, "")? } }
         check_named(stage, own, file)?
         check_dependencies(package.name, own, file)?
     }
@@ -511,7 +554,8 @@ fn check_tarball(stage: Stage, file: str, folder: str) needs { std.sys.Fs, Machi
 }
 
 /// Refuses `directory` if it is in what a package holds, because the tarballs would go into the package. The
-/// other way round, what the package holds would be gone afterwards.
+/// other way round, what the package holds would be gone afterwards. `origin` already lacks the tarballs of
+/// earlier runs.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn check_apart(settings: Settings, package: Declared, origin: Option<Origin>, directory: str) needs { std.sys.Fs } fails { Failure } {
     let paths = [path.clone() for path in package.files]
@@ -522,7 +566,7 @@ fn check_apart(settings: Settings, package: Declared, origin: Option<Origin>, di
         if source.starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Pack into another folder.") }
     }
     if origin is .Some(from) {
-        for path in from.files { if std.path.join(from.folder, path).starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Pack into another folder.") } }
+        for path in from.files { if std.path.join(from.folder, path).starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Delete it, or pack into another folder.") } }
     }
 }
 
@@ -561,7 +605,7 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
     defer { let _ = dev.process.Libc.umask(usual) }
     let _ = check_directory(directory)?
     let origins: Vec<Option<Origin>> = []
-    for package in settings.declared { origins.push(if package.from is .Some(path) { .Some(origin_of(settings.folder, path, package.name)?) } else { .None }) }
+    for package in settings.declared { origins.push(if package.from is .Some(path) { .Some(origin_of(settings, path, package.name, directory)?) } else { .None }) }
     for i in 0..origins.len() { check_apart(settings, settings.declared[i], origins[i], directory)? }
     let repository = remote_of(settings.folder)
 
@@ -589,6 +633,8 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
         stage_main(settings, package, about, origins[i], version, mut stage)?
         stages.push(stage)
     }
+
+    for stage in stages { check_leftovers(stage, settings.packages)? }
 
     let new = "$scratch/new"
     std.sys.Fs.make_dir_all(new) catch { std.sys.IoError { kind, .. } => fail io_failure(new, kind) }

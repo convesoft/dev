@@ -51,7 +51,7 @@ Tried on 2026-12-27 against such a registry, from 0.4.0 to a version with `launc
 | npm 10.9 and 11.21 | Works, and npm 11 warns about the script | The same |
 | npm 12.2 | `npm update -g` succeeds and warns. `dev` then says how to allow the script | The same again, unless `allow-scripts` is in `.npmrc` |
 | pnpm 12.30 | `pnpm update -g` succeeds and names the blocked script. `dev` then says how to allow it | Works, because pnpm keeps the permission |
-| mise 2026.12 | `mise upgrade` succeeds without a word. `dev` then names the commands for npm and pnpm, but not the one for mise | Works, because `allow_builds` is in the settings of mise |
+| mise 2026.12 | `mise upgrade` succeeds without a word. `dev` then names the commands to allow it | Works, because `allow_builds` is in the settings of mise |
 
 With `ignore-scripts=true` in `.npmrc`, `--allow-scripts` alone changes nothing. It also needs `--ignore-scripts=false`.
 
@@ -174,7 +174,7 @@ With `"pnpm"`, every question and every upload of `publish` and `check` goes thr
 
 `[extension.npm]` can name the `workflow` that publishes, as a file name that ends in `.yml` or `.yaml`, and the `environment` of GitHub in which it runs. `license` is the licence of the packages in the words of SPDX. Each `[[extension.npm.package]]` has the `name` of a package, and can list `platforms`. `launcher`, `program`, `files`, `platform_files`, `from` and `description` say how `pack` makes it. A platform is `os-cpu` or `os-cpu-libc`: `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl`, which only Linux has. The platform package is called `NAME-PLATFORM`.
 
-Every path starts at the folder of `dev.toml` and stays inside it. `{platform}` in `program` and `platform_files` is the name of the platform. The last part of `program` is the name of the command, also with `.exe` at its end, so it holds no `{platform}`.
+Every path starts at the folder of `dev.toml` and names something inside it. Only `from` can also be `.`, the folder itself. `{platform}` in `program` and `platform_files` is the name of the platform. The last part of `program` is the name of the command, also with `.exe` at its end, so it holds no `{platform}`.
 
 Two packages with the same name are an error, and so is any other key or value. `launcher`, `program` and `platform_files` need `platforms`, and `launcher` needs `program`. Only `launcher = "node"` can have a platform for Windows. The message names the place. `publish` and `check` work without these keys, and refuse wrong ones too.
 
@@ -234,7 +234,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 - The package of a platform holds the `program` and the `platform_files`, and names its `os`, `cpu` and `libc`. The main package holds the `files`, and depends optionally on exactly this version of each platform package.
 - A file keeps its path from the folder of `dev.toml`. One of `platform_files` keeps only what follows the part with `{platform}`, or its name if nothing follows. A folder brings everything in it.
 - The program is `VERSION/COMMAND` in its package, where a launcher finds it. Without `launcher`, it is `bin/COMMAND`, for the code of the main package.
-- With `from`, the main package is what npm would pack from that folder. It keeps the fields of its `package.json` except the version, and gets the platform packages and the launcher in addition.
+- With `from`, the main package is what npm would pack from that folder, which can be that of `dev.toml` itself. Tarballs of the declared packages in DIRECTORY, and temporary folders of `pack`, do not count. It keeps the fields of its `package.json` except the version, and gets the platform packages and the launcher in addition.
 - Each `LICENSE` file beside `dev.toml` goes into every package, and `README.md` into the main one, unless `from` has its own.
 - `description` and `license` come from `dev.toml`, or from `package.json` of `from`. `repository` comes from there too, or else from the remote `origin` if it leads to github.com. What nobody says stays out.
 
@@ -262,7 +262,8 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 - a package depends on something that only works in its own repository, such as `workspace:*` or `../other`
 - a tarball lacks a file, has other content or has a program that is not executable
 - `publish` would refuse a tarball
-- DIRECTORY holds anything but tarballs, or is part of what a package holds
+- DIRECTORY holds anything but tarballs, is in a folder that `files` or `platform_files` names, or holds a file that a package needs
+- a package would hold a tarball of a declared package from an earlier run, or a file that such a run left in its temporary folder
 
 ---
 
@@ -491,6 +492,8 @@ For `from`, npm itself says which files belong to the package. So `files`, `.npm
 Tried on 2026-12-27: npm 10.9, 11.21 and 12.2 pass the same tests, and pnpm 12.30 installs and starts all three launchers.
 
 DIRECTORY is replaced as a whole. So it never holds the tarballs of two runs, and may hold nothing else.
+
+DIRECTORY is often inside the folder of `from`, such as `dist/npm` beside a library with `files = ["dist"]`. From the second run on, npm then lists the tarballs of the run before. `pack` leaves them out, because it replaces them anyway. To refuse them would make every second run fail. It knows them by the names that npm gives to the declared packages. Any other tarball there is refused, because it would be lost. A tarball of a declared package in another folder is refused too, because nothing replaces it, and leaving it out in silence would hide that the package holds less than npm says.
 
 ---
 
