@@ -39,6 +39,7 @@ extension = "cargo"
 - [ ] `extension = "npm"` in a task, in place of `run`
 - [ ] `version` in `[release]`, from an extension or from one line of a file. `read_version` and `set_version` stay for special cases
 - [ ] `publish = { task = "publish" }` in `[release]` names the task. `dev release publish` runs it in the root and in every project that has it, and what it needs before the tag
+- [ ] A project takes `publish` from the root, or names another task in its own `[release]`, as REQ-RELEASE-DEFAULTS says. A `tag` in a project stays an error until dev-ttdw0d
 - [ ] `dev release plan` and `--dry-run` show these tasks in their order, and which of them run before the tag
 - [ ] `dev npm publish` takes the version from `DEV_VERSION`, and finds the packed files without a folder in the call
 - [ ] A command in `publish` of `[release]` works as before, so `dev` and zban change nothing
