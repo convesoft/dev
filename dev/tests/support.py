@@ -1,4 +1,5 @@
 """What the tests share. Each test gets the built `dev` in the variable DEV."""
+import datetime
 import os
 import pathlib
 import pty
@@ -24,6 +25,12 @@ def commit(message, cwd="."):
     git("add", "-A", cwd=cwd)
     git("commit", "-qm", message, cwd=cwd)
     return git("rev-parse", "HEAD", cwd=cwd)
+
+
+def title(version, id="HEAD", cwd="."):
+    """The title of the notes of `version` if the commit `id` is released."""
+    seconds = int(git("show", "-s", "--format=%ct", id, cwd=cwd))
+    return f"## {version} ({datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc):%Y-%m-%d})"
 
 
 def alive(pid):

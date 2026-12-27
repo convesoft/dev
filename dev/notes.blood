@@ -5,14 +5,20 @@ namespace dev.notes
 @derive(std.Eq, std.Show, Copy)
 pub enum Kind { Breaking, Feature, Fix, Other }
 
+@derive(std.Eq, std.Show)
+pub struct Person { pub name: str, pub mail: str }
+
 /// `hash` is short. `message` is the whole message.
 @derive(std.Eq, std.Show)
-pub struct Commit { pub hash: str, pub message: str }
+pub struct Commit { pub hash: str, pub author: Person, pub message: str }
 
 /// The first line of a Conventional Commit. `kind` is lower case.
 struct Header { kind: str, scope: Option<str>, breaking: bool, about: str }
 
 const BREAKING: [str; 2] = ["BREAKING CHANGE:", "BREAKING-CHANGE:"]
+
+/// In lower case, because Git ignores the case.
+const CO_AUTHOR: str = "co-authored-by:"
 
 fn is_word(text: str) -> bool {
     for c in text.chars() {
@@ -99,14 +105,19 @@ pub fn strongest(commits: Vec<Commit>) -> Kind {
 }
 
 /// `text` for one line of a terminal. A control character becomes a space, and so does one that
-/// changes the direction of the text, which could show the hash of a commit backwards.
+/// changes the direction of the text, which could show the hash of a commit backwards. No space is
+/// left at the ends, because Markdown shows no bold text that starts with one.
 fn plain(text: str) -> str {
     let out = ""
+    let end: u64 = 0
     for c in text.chars() {
         let control = c < ' ' || (c >= 0x7f && c < 0xa0) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+        let space = control || std.text.is_whitespace(c)
+        if space && out.is_empty() { continue }
         out.push_scalar(if control { ' ' } else { c })
+        if !space { end = out.len() }
     }
-    out.trim()
+    out[0..end].clone()
 }
 
 fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
@@ -161,22 +172,73 @@ fn literal(text: str) -> str {
 /// The line about `commit` below the heading of its kind, which says what the type would repeat.
 fn line_of(commit: Commit, kind: Kind) -> str {
     let first = first_line(commit.message.trim())
-    let text = first.clone()
-    if !(kind is .Other) {
-        if header_of(first) is .Some(header) { text = if header.scope is .Some(scope) { "$scope: ${header.about}" } else { header.about.clone() } }
-    }
-    "- ${literal(text)} (${commit.hash})"
+    let header: Option<Header> = if kind is .Other { .None } else { header_of(first) }
+    let .Some(found) = header else { return "- ${literal(first)} (${commit.hash})" }
+    let scope = plain(found.scope ?? "")
+    // The colon belongs to the scope, because both together can be the name of an emoji.
+    let start = if scope.is_empty() { "" } else { "**${literal("$scope:")}** " }
+    "- $start${literal(found.about)} (${commit.hash})"
 }
 
-/// The notes of a release with `commits`, as Markdown. The commits of a kind stay in their order.
+/// The person in `line`, if it is like `Co-authored-by: Name <address>`. With several addresses, it is
+/// not clear what the name is.
+fn co_author(line: str) -> Option<Person> {
+    if !std.text.ascii_lower_str(line).starts_with(CO_AUTHOR) { return .None }
+    let text = line[CO_AUTHOR.len()..line.len()].trim()
+    let parts = text.split("<")
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() != 2 || !last.ends_with(">") { return .None }
+    .Some(Person { name: text[0..text.len() - last.len() - 1].clone(), mail: last[0..last.len() - 1].trim() })
+}
+
+fn is_program(person: Person) -> bool {
+    std.text.ascii_lower_str(person.name).contains("[bot]") || std.text.ascii_lower_str(person.mail).starts_with("noreply@")
+}
+
+/// Whether `name` holds an email address, which must not appear in the notes.
+fn has_address(name: str) -> bool {
+    let after_text = false
+    for c in name.chars() {
+        if c == '@' && after_text { return true }
+        after_text = c != ' '
+    }
+    false
+}
+
+/// The names of the people who made `commits`, each once and in alphabetical order.
 // @mara implements REQ-RELEASE-NOTES
-pub fn write(commits: Vec<Commit>) -> str {
-    let parts: Vec<str> = []
-    let kinds: [(Kind, str); 4] = [(.Breaking, "Breaking changes"), (.Feature, "Features"), (.Fix, "Fixes"), (.Other, "Other changes")]
+fn names_of(commits: Vec<Commit>) -> Vec<str> {
+    let people: Vec<Person> = []
+    for commit in commits {
+        people.push(commit.author.clone())
+        // As for a breaking change, a squashed message has these lines in the middle.
+        let lines = commit.message.trim().lines()
+        for i in 1..lines.len() { if co_author(lines[i]) is .Some(person) { people.push(person) } }
+    }
+    let names: Vec<str> = []
+    for person in people {
+        let name = plain(person.name)
+        if !is_program(person) && !has_address(name) && !name.is_empty() && !names.contains(name) { names.push(name) }
+    }
+    names.sort_by { a, b =>
+        let order = std.text.cmp(std.text.lower(a), std.text.lower(b))
+        if order is .Equal { std.text.cmp(a, b) } else { order }
+    }
+    names
+}
+
+/// The notes of the release `version` with `commits`, as Markdown. `date` is that of the released
+/// commit. The commits of a kind stay in their order.
+// @mara implements REQ-RELEASE-NOTES
+pub fn write(version: str, date: str, commits: Vec<Commit>) -> str {
+    let parts: Vec<str> = ["## $version ($date)"]
+    let kinds: [(Kind, str); 4] = [(.Breaking, "⚠️ Breaking Changes"), (.Feature, "🚀 Features"), (.Fix, "🩹 Fixes"), (.Other, "🏡 Other Changes")]
     for (kind, title) in kinds {
         let lines: Vec<str> = []
         for commit in commits { if kind_of(commit.message) == kind { lines.push(line_of(commit, kind)) } }
-        if !lines.is_empty() { parts.push("## $title\n\n${std.text.join(lines, "\n")}") }
+        if !lines.is_empty() { parts.push("### $title\n\n${std.text.join(lines, "\n")}") }
     }
+    let names = ["- ${literal(name)}" for name in names_of(commits)]
+    if !names.is_empty() { parts.push("### ❤️ Thank You\n\n${std.text.join(names, "\n")}") }
     std.text.join(parts, "\n\n")
 }

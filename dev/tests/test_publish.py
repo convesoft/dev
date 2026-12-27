@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 
-from support import DevTest, commit, git
+from support import DevTest, commit, git, title
 
 CONFIG = """format = 1
 
@@ -125,7 +125,7 @@ class Publish(DevTest):
         self.assertEqual((ran.stdout, ran.stderr), ("publishing\nreleased v0.1.0: https://github.com/o/r/releases/1\n", ""))
         release = self.assert_released("0.1.0")
         self.assertEqual({key: release[key] for key in ("name", "body", "prerelease", "target_commitish")}, {
-            "name": "v0.1.0", "body": f"## Features\n\n- first ({self.head[:7]})", "prerelease": False, "target_commitish": self.head,
+            "name": "v0.1.0", "body": f"{title('0.1.0', self.head)}\n\n### 🚀 Features\n\n- first ({self.head[:7]})\n\n### ❤️ Thank You\n\n- t", "prerelease": False, "target_commitish": self.head,
         })
         self.assertEqual([asset["text"] for asset in release["assets"]], ["dist/a.gz", "dist/b.gz", "SUMS"])
         self.assertEqual(self.log.read_text(), f"0.1.0:yes:{self.head}\n")
@@ -552,11 +552,11 @@ class Publish(DevTest):
         self.publish()
         release = self.assert_released("0.4.0-rc.1")
         self.assertEqual((release["prerelease"], self.github()["latest"]), (True, "v0.3.0"))
-        self.assertEqual(release["body"], f"## Features\n\n- next ({self.head[:7]})")
+        self.assertEqual(release["body"], f"{title('0.4.0-rc.1', self.head)}\n\n### 🚀 Features\n\n- next ({self.head[:7]})\n\n### ❤️ Thank You\n\n- t")
         # An older one gets finished, and starts its notes where it would have.
         git("checkout", "-q", old)
         self.publish()
-        self.assertEqual((self.public("v0.2.0")["body"], self.github()["latest"]), (f"## Features\n\n- old ({old[:7]})", "v0.3.0"))
+        self.assertEqual((self.public("v0.2.0")["body"], self.github()["latest"]), (f"{title('0.2.0', old)}\n\n### 🚀 Features\n\n- old ({old[:7]})\n\n### ❤️ Thank You\n\n- t", "v0.3.0"))
         # A higher version can come out while the files are on their way.
         git("checkout", "-q", "main")
         self.merge("0.5.0")
@@ -687,8 +687,13 @@ class Publish(DevTest):
     # @mara verifies REQ-RELEASE-NOTES
     def test_notes_that_are_too_long(self):
         self.merge("0.2.0", message="fix: " + "x" * 125_000)
-        self.assertRegex(self.refused(), "the notes have 1250[0-9]{2} characters, and GitHub accepts 125000")
+        self.assertRegex(self.refused(), "the notes have 125[0-9]{3} characters, and GitHub accepts 125000")
         self.merge(message="fix: " + "ä" * 70_000)
         git("tag", "v0.1.0", "HEAD~1")
         git("push", "-q", self.bare, "v0.1.0")
-        self.assertRegex(self.refused(), "the notes have 1400[0-9]{2} bytes")
+        self.assertRegex(self.refused(), "the notes have 140[0-9]{3} bytes")
+        # The names count too.
+        git("push", "-q", self.bare, "HEAD:refs/tags/v0.1.1")
+        git("fetch", "-q", self.bare, "refs/tags/v0.1.1:refs/tags/v0.1.1")
+        self.merge(message="fix: a\n\n" + "\n".join(f"Co-authored-by: {i:05} {'n' * 994} <n@example.invalid>" for i in range(125)))
+        self.assertRegex(self.refused(), "the notes have 125[0-9]{3} characters")
