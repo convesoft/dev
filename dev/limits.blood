@@ -1,0 +1,143 @@
+/// Suggests the limits of a machine, and finds those in its settings that are too high for it.
+namespace dev.limits
+
+/// Stands for a ceiling that nobody set.
+const NO_CEILING: u64 = std.u64.MAX
+const MIB: u64 = 1_048_576
+const GIB: u64 = 1_073_741_824
+
+/// What the machine has, in bytes. `max` and `high` are the lowest hard and soft ceilings of the
+/// control groups around `dev`. `threads` is 0 if nobody can say.
+@derive(Copy, std.Eq, std.Show)
+pub struct Facts { pub memory: u64, pub threads: u64, pub max: u64, pub high: u64 }
+
+@derive(Copy, std.Eq, std.Show)
+struct Limits { slots: u64, high: u64, max: u64, project_high: u64 }
+
+/// The soft ceiling that fits below the hard one `max`.
+fn high_below(facts: Facts, max: u64) -> u64 { std.num.min(std.num.min(facts.memory / 5 * 3, max / 5 * 4), facts.high) }
+
+fn slots_for(facts: Facts, high: u64) -> u64 { std.num.clamp(std.num.min(facts.threads / 4, high / (2 * GIB)), 1, 4) }
+
+/// With one slot, no other project needs a share.
+fn project_high(slots: u64, high: u64) -> u64 { if slots == 1 { high } else { high / 5 * 4 } }
+
+// @mara implements ADR-LIMIT-FORMULAS
+fn suggest(facts: Facts) -> Limits {
+    let max = std.num.min(facts.memory / 4 * 3, facts.max)
+    let high = high_below(facts, max)
+    let slots = slots_for(facts, high)
+    Limits { slots, high, max, project_high: project_high(slots, high) }
+}
+
+fn rounded(bytes: u64) -> u64 { if bytes < MIB { bytes } else { bytes / MIB * MIB } }
+
+/// An amount of memory in the syntax of the settings file. It is rounded down, so that it still fits.
+fn amount(bytes: u64) -> str { if bytes < MIB { "$bytes" } else { "${bytes / MIB}M" } }
+
+/// The text of a settings file for the machine.
+// @mara implements REQ-LIMITS-SUGGESTED
+pub fn file_for(facts: Facts) -> str {
+    let limits = suggest(facts)
+    """
+    # The queue of dev on this machine, with ${facts.threads} CPU threads and ${amount(facts.memory)} of memory.
+    slots = ${limits.slots}
+    memory_high = "${amount(limits.high)}"
+    memory_max = "${amount(limits.max)}"
+
+    [project.default]
+    memory_high = "${amount(limits.project_high)}"
+    """
+}
+
+/// Why the ceiling `text` of `key` is too high, or `None` if it fits. `group` is the ceiling of the
+/// control groups around `dev`, and `better` a value that fits.
+fn too_high(facts: Facts, key: str, text: str, group: u64, better: u64) -> Option<str> {
+    let bytes = dev.machine.bytes_of(text, facts.memory) ?? NO_CEILING
+    if bytes == NO_CEILING || bytes <= std.num.min(facts.memory, group) { return .None }
+    let why = if group < facts.memory { "a control group around dev allows only ${amount(group)}" } else { "this machine has only ${amount(facts.memory)} of memory" }
+    .Some("$key is \"$text\", but $why. Write $key = \"${amount(better)}\".")
+}
+
+/// The same for the soft ceiling `text`, which also has to fit below `memory_max`, the hard one `max`.
+fn soft_problem(facts: Facts, text: str, max: u64, better: u64) -> Option<str> {
+    if too_high(facts, "memory_high", text, std.num.min(facts.max, facts.high), better) is .Some(problem) { return .Some(problem) }
+    let bytes = dev.machine.bytes_of(text, facts.memory) ?? NO_CEILING
+    if bytes == NO_CEILING || bytes <= max { return .None }
+    .Some("memory_high is \"$text\", which is above memory_max = \"${amount(max)}\". Write memory_high = \"${amount(better)}\".")
+}
+
+/// The limits in `settings` that are too high for the machine, each with a value that fits.
+// @mara implements REQ-LIMITS-CHECKED
+pub fn problems(settings: dev.machine.Settings, facts: Facts) -> Vec<str> {
+    let best = suggest(facts)
+    let out: Vec<str> = []
+    let slots = settings.slots
+    if facts.threads > 0 && slots > facts.threads {
+        slots = best.slots
+        out.push("slots is ${settings.slots}, but dev may use only ${facts.threads} CPU threads. Write slots = $slots.")
+    }
+    // Each better value, as the operator reads it, also fits the others that stay.
+    let wrong_max = too_high(facts, "memory_max", settings.memory_max, facts.max, best.max)
+    let max = if wrong_max.is_some() { rounded(best.max) } else { dev.machine.bytes_of(settings.memory_max, facts.memory) ?? NO_CEILING }
+    let high = high_below(facts, std.num.min(max, facts.max))
+    if soft_problem(facts, settings.memory_high, max, high) is .Some(problem) { out.push(problem) }
+    if wrong_max is .Some(problem) { out.push(problem) }
+    let share = project_high(slots, std.num.min(dev.machine.bytes_of(settings.memory_high, facts.memory) ?? NO_CEILING, high))
+    for project in settings.projects {
+        let own = project.memory_high ?? ""
+        if soft_problem(facts, own, max, share) is .Some(problem) { out.push("in [project.${project.name}], $problem") }
+    }
+    out
+}
+
+/// No machine has as many CPU threads.
+const TOO_MANY: u64 = 1_048_576
+
+/// How many CPU threads `text`, the status of a process in `/proc`, allows it, or 0 if it does not say.
+fn threads_in(text: str) -> u64 {
+    let count: u64 = 0
+    for line in text.lines() {
+        if !line.starts_with("Cpus_allowed_list:") { continue }
+        let list = line["Cpus_allowed_list:".len()..line.len()].clone()
+        for range in list.split(",") {
+            let ends = range.trim().split("-")
+            try {
+                let first = std.num.parse_u64(ends[0])?
+                let last = std.num.parse_u64(ends[ends.len() - 1])?
+                if last < first || last > TOO_MANY { return 0 }
+                count += last - first + 1
+            } catch {
+                std.Malformed { .. } => return 0
+                std.Overflow { .. } => return 0
+            }
+        }
+    }
+    count
+}
+
+/// The facts about the machine with `memory` bytes, for a `dev` with the process ID `pid`.
+// @mara implements REQ-LIMITS-MEASURED
+pub fn measure(nest_under: Vec<str>, memory: u64, pid: i32) -> Facts needs { std.sys.Fs } {
+    let (max, high) = dev.scope.ceilings_around(nest_under, pid)
+    Facts { memory, threads: threads_in(std.sys.Fs.read_text("/proc/$pid/status") ?? ""), max, high }
+}
+
+/// What `dev doctor` says about the limits of this machine.
+pub struct Advice { pub warnings: Vec<str>, pub suggestion: Option<str> }
+
+/// The problems in `settings`, or without a settings file, what to write into one.
+pub fn advise(settings: Option<dev.machine.Settings>) -> Advice needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let advice = Advice { warnings: [], suggestion: .None }
+    // Without a directory for it, there is no file to name either.
+    let .Some(file) = dev.machine.file() else { return advice }
+    let path = file.display_safe()
+    let known = settings ?? dev.machine.defaults()
+    let facts = measure(known.nest_under, dev.process.memory(), dev.process.Libc.getpid())
+    if settings.is_none() {
+        advice.suggestion = .Some("This machine has no settings file for dev, so nothing waits in a queue and no limits hold. Creating\n$path turns the queue on. These limits fit this machine:\n\n${file_for(facts)}")
+    } else {
+        for problem in problems(known, facts) { advice.warnings.push("$path: $problem") }
+    }
+    advice
+}
