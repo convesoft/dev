@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Builds the programs of a release as DIRECTORY/dev and DIRECTORY/dev-npm, with their licences and
 # those of what they contain. They are static, so they run on every Linux with the kind of processor that this machine has: x86-64
-# or ARM64. VERSION beside them holds what each prints as its version, and its checksum, because
-# scripts/pack-npm.sh cannot run a program for another processor. This needs musl-dev and lld.
+# or ARM64. This needs musl-dev and lld.
 # Usage: scripts/build.sh DIRECTORY
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
@@ -20,7 +19,7 @@ mkdir -p "$1"
 directory="$(realpath -- "$1")"
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 
-for name in dev dev-npm VERSION THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
+for name in dev dev-npm THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
 	if [ -d "$directory/$name" ]; then
 		echo "$directory/$name is a directory. Remove it, or name another directory." >&2
 		exit 1
@@ -44,11 +43,9 @@ blood="$(dirname "$(readlink -f "$(command -v blood)")")"
 	cat /usr/share/doc/musl-dev/copyright
 } >"$new/THIRD-PARTY-NOTICES.txt"
 cp LICENSE-APACHE LICENSE-MIT "$new"
-for name in dev dev-npm; do
-	"$new/$name" --version
-	sha256sum <"$new/$name"
-done >"$new/VERSION"
+"$new/dev" --version
+"$new/dev-npm" --version
 # A rename replaces a file in one step. The programs come last, so they never lack their licences.
-for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT VERSION dev dev-npm; do
+for name in THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT dev dev-npm; do
 	mv -fT "$new/$name" "$directory/$name"
 done

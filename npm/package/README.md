@@ -3,21 +3,35 @@
 Sets up npm packages with one command, packs them from finished programs and files, publishes them in the order of their dependencies, and checks what npm hands out afterwards. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
-npx --yes @convesoft/dev-npm@VERSION init                              # creates the packages and names their publisher
-npx --yes @convesoft/dev-npm@VERSION pack 1.2.3 dist/npm               # makes the tarballs of the packages in dev.toml
-npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm --dry-run  # shows what it would publish
-npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
-npx --yes @convesoft/dev-npm@VERSION check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
-npx --yes @convesoft/dev-npm@VERSION verify 1.2.3 @me/tool             # installs it from npm and starts it
+npm install -g --allow-scripts=@convesoft/dev-npm @convesoft/dev-npm@VERSION
+pnpm add -g --allow-build=@convesoft/dev-npm @convesoft/dev-npm@VERSION       # the same with pnpm
 ```
 
-Replace `VERSION` with a fixed version, because the program runs where the right to publish is.
+Replace `VERSION` with a fixed version, because the program runs where the right to publish is. An install script puts the program in place. Without the permission in these commands, `dev-npm` only says that the script did not run, and exits with 127. npm needs the permission again for each update.
+
+```sh
+dev-npm init                              # creates the packages and names their publisher
+dev-npm pack 1.2.3 dist/npm               # makes the tarballs of the packages in dev.toml
+dev-npm publish 1.2.3 dist/npm --dry-run  # shows what it would publish
+dev-npm publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
+dev-npm check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
+dev-npm verify 1.2.3 @me/tool             # installs it from npm and starts it
+```
+
+Without an installation, `npx` and `pnpm dlx` do the same:
+
+```sh
+npx --yes --allow-scripts=@convesoft/dev-npm @convesoft/dev-npm@VERSION check @me/tool
+pnpm dlx @convesoft/dev-npm@VERSION check @me/tool
+```
+
+npm 12 keeps what `npx` installed. If you ran `npx` without `--allow-scripts` first, the same version stays blocked, also with it. Then delete the folder `_npx` in the folder that `npm config get cache` prints.
 
 With [`dev`](https://github.com/convesoft/dev), it is the `publish` command of a release:
 
 ```toml
 [release]
-publish = "npx --yes @convesoft/dev-npm@VERSION publish {version} dist/npm"
+publish = "npx --yes --allow-scripts=@convesoft/dev-npm @convesoft/dev-npm@VERSION publish {version} dist/npm"
 ```
 
 - Every tarball must have the version that you name. All are checked before the first one goes up.

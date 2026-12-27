@@ -1,0 +1,5 @@
+{
+	"name": "@convesoft/dev-npm",
+	"version": "0.0.0",
+	"description": "Sets up, packs, publishes and checks npm packages"
+}

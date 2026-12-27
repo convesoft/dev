@@ -1,9 +1,16 @@
-"""A registry for npm and pnpm on this machine. It serves the tarballs of one folder and takes none."""
+"""A registry for npm and pnpm on this machine. It serves the tarballs of one folder and takes none.
+
+Usage: python3 dev/tests/npm_tarball_registry.py FOLDER COMMAND...
+Runs COMMAND, in which npm and pnpm take every package from FOLDER, and ends with its status.
+"""
 import base64
 import hashlib
 import http.server
 import json
+import os
 import pathlib
+import subprocess
+import sys
 import tarfile
 import threading
 import urllib.parse
@@ -51,3 +58,9 @@ class Answer(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
+
+
+if __name__ == "__main__":
+    registry = Registry(sys.argv[1])
+    settings = {"npm_config_registry": registry.address, "pnpm_config_registry": registry.address}
+    sys.exit(subprocess.run(sys.argv[2:], env={**os.environ, **settings}).returncode)

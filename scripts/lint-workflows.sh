@@ -46,7 +46,7 @@ fetch "https://github.com/koalaman/shellcheck/releases/download/v$shellcheck/she
 shellcheck="$tools/shellcheck-v$shellcheck/shellcheck"
 
 # This also stops if shellcheck cannot start, which actionlint would pass over in silence.
-"$shellcheck" scripts/*.sh npm/*.sh
+"$shellcheck" scripts/*.sh
 # actionlint takes the next folder upwards with `.git` for the repository. That could be another one, or
 # none in a copy without Git. So it gets a folder of its own. No workflow holds Python, so the result
 # does not depend on a pyflakes on PATH.

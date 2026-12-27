@@ -27,7 +27,7 @@ run = "scripts/install.sh"
 # The files that a release publishes, from the programs for both processors in dist/linux-x64 and
 # dist/linux-arm64. Only the workflow release.yml has both, so it runs `dev release publish`.
 [task.pack]
-run = "scripts/pack-release.sh dist"
+run = "scripts/pack-release.sh"
 
 [release]
 tag = "v{version}"
@@ -35,3 +35,26 @@ read_version = "scripts/version.sh"
 set_version = "scripts/version.sh {version}"
 publish = "dev npm publish {version} dist/npm"
 assets = ["dist/release/dev-*-linux-x86_64.tar.gz", "dist/release/dev-*-linux-arm64.tar.gz", "dist/release/SHA256SUMS"]
+
+# The packages on npm. A `dev` up to 0.4.0 refuses this table.
+[extension.npm]
+license = "MIT OR Apache-2.0"
+workflow = "release.yml"
+environment = "release"
+
+[[extension.npm.package]]
+name = "@convesoft/dev"
+description = "One command to set up, build, test, check and release any repository"
+platforms = ["linux-x64", "linux-arm64"]
+program = "dist/{platform}/dev"
+launcher = "direct"
+files = ["docs"]  # with docs/VERSION, which scripts/pack-release.sh writes
+platform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]
+
+[[extension.npm.package]]
+name = "@convesoft/dev-npm"
+from = "npm/package"  # it has another README than @convesoft/dev
+platforms = ["linux-x64", "linux-arm64"]
+program = "dist/{platform}/dev-npm"
+launcher = "direct"
+platform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]

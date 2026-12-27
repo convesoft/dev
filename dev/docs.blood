@@ -23,8 +23,8 @@ fn place(programs: Vec<str>) -> str needs { std.sys.Fs } {
     "https://github.com/convesoft/dev/tree/v${dev.help.VERSION}/docs"
 }
 
-/// Where the documentation of this version is. The launcher of the npm package starts the program by
-/// a path beside its own package, and a link in that path can lead elsewhere. So the path in `argv[0]`
+/// Where the documentation of this version is. A launcher can start the program by a path beside the
+/// package with the documentation, and a link in that path can lead elsewhere. So the path in `argv[0]`
 /// counts too.
 // @mara implements REQ-NPM-DOCS
 pub fn find() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

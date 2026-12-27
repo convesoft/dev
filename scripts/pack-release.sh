@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# Packs everything that a release publishes. DIRECTORY/linux-x64 and DIRECTORY/linux-arm64 each hold
-# what scripts/build.sh writes. DIRECTORY/npm gets the npm packages, and DIRECTORY/release the archives for
-# GitHub with their checksums. Both programs must have the version of this checkout.
-# Usage: scripts/pack-release.sh DIRECTORY
+# Packs everything that a release publishes. dist/linux-x64 and dist/linux-arm64 each hold what
+# scripts/build.sh writes. dist/npm gets the npm packages that dev.toml declares, and dist/release the
+# archives for GitHub with their checksums. The programs must have the version of this checkout.
+# This needs `dev` and `dev-npm` on PATH.
+# Usage: scripts/pack-release.sh
 set -euo pipefail
-directory="$(realpath -- "$1")"
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 version="$(scripts/version.sh)"
-# This also checks the processor, the version and the checksum of each program.
-scripts/pack-npm.sh "$directory" "$version"
 
-new="$(mktemp -d "$directory/.release.XXXXXXXX")"
-trap 'rm -rf "$new"' EXIT
+# `dev --help` names the installed docs only if this file holds what the program prints. It does not stay,
+# because a `dev` near this checkout would take these docs for its own.
+trap 'rm -f docs/VERSION' EXIT
+echo "dev $version" >docs/VERSION
+# This also checks the processor and the version of each program.
+dev npm pack "$version" dist/npm
+
+new="$(mktemp -d dist/.release.XXXXXXXX)"
+trap 'rm -rf docs/VERSION "$new"' EXIT
 mkdir "$new/release"
 for cpu in x86_64 arm64; do
-	built="$directory/linux-${cpu/x86_64/x64}"
+	built="dist/linux-${cpu/x86_64/x64}"
 	mkdir "$new/$cpu"
 	# An artifact of a workflow does not keep modes, so each file gets its mode here.
 	install -m 755 "$built/dev" "$new/$cpu"
@@ -23,5 +28,5 @@ for cpu in x86_64 arm64; do
 		dev THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT
 done
 (cd "$new/release" && sha256sum -- *.tar.gz >SHA256SUMS)
-rm -rf "$directory/release"
-mv -T "$new/release" "$directory/release"
+rm -rf dist/release
+mv -T "$new/release" dist/release
