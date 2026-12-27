@@ -100,7 +100,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
     let machine = try dev.machine.load()
     if machine is .Ok(.None) { return at_once() }
     if dev.queue.holder() is .Some(above) {
-        if exclusive && !above.exclusive { std.sys.Stdio.eprintln("dev: this runs inside the shared slot of process ${above.pid}, so an exclusive task is not alone") }
+        if exclusive && !above.exclusive { dev.queue.note(place, "this runs inside the shared slot of process ${above.pid}, so an exclusive task is not alone") }
         return at_once()
     }
     let env: Vec<dev.config.Variable> = []
@@ -128,10 +128,10 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
     }
     // @mara implements REQ-QUEUE-FAILURE
     if exclusive {
-        std.sys.Stdio.eprintln("dev: $why. An exclusive task does not run unless it is alone, so try again later")
+        dev.queue.note(place, "$why. An exclusive task does not run unless it is alone, so try again later")
         fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, interrupted: false } }
     }
-    std.sys.Stdio.eprintln("dev: $why. This runs without a slot")
+    dev.queue.note(place, "$why. This runs without a slot")
     Share { ticket: .None, env, is_queued: true, scope }
 }
 

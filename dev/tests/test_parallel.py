@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import pathlib
+import pty
 import re
 import resource
 import select
@@ -442,6 +443,7 @@ needs = ["a"]
                 self.assertEqual(os.read(slave, 9999) if select.select([slave], [], [], 5)[0] else b"", b"payload\n")
                 self.assertIn(b"warning\n", os.read(shown, 9999))
 
+    # @mara verifies ADR-ONE-PRINTER
     # @mara verifies ADR-STEP-PROCESS
     def test_quiet_steps_cost_nothing(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
@@ -449,9 +451,9 @@ needs = ["a"]
         self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
         call = self.begin("b")
         self.until_started("a", "b")
-        # `dev` itself, the printer and the worker of `b`, and the process that reads what `a` left running.
+        # `dev` itself, which also reads what `a` left running, and the worker of `b`.
         helpers = [pid for pid in map(int, filter(str.isdecimal, os.listdir("/proc"))) if self.is_helper(pid)]
-        self.assertEqual(len(helpers), 4)
+        self.assertEqual(len(helpers), 2)
         # Every process that wrote a line is gone, also from the list of the system.
         children = [child for pid in helpers for child in map(int, pathlib.Path(f"/proc/{pid}/task/{pid}/children").read_text().split())]
         self.assertEqual([child for child in children if not alive(child)], [])
@@ -538,6 +540,7 @@ needs = ["a"]
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STOP-GROUP
+    # @mara verifies ADR-STEP-PROCESS
     def test_signal_leaves_nothing_of_the_running_steps(self):
         self.prepare("""format = 1
 [task.daemon]
@@ -615,14 +618,10 @@ needs = ["a", "b", "stubborn"]
         call.kill()
         self.begin("other")
         self.until_started("a", "b", "other")
-        # The commands go on, and can still write.
-        self.end("a", "b")
-        self.until(lambda: sorted(self.names("ended")) == ["a", "b"], "both end")
-        self.assertIn("output of a", call.communicate(timeout=10)[0])
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STOP-GROUP
-    # @mara verifies ADR-STEP-PROCESS
+    # @mara verifies ADR-ONE-PRINTER
     def test_process_left_behind_can_write_on(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh leave"\nweight = "light"\n[task.b]\nrun = "true"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
         # It writes more than a pipe holds after `dev` has ended.
@@ -657,6 +656,7 @@ needs = ["a", "b", "stubborn"]
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STOP-GROUP
+    # @mara verifies ADR-STEP-PROCESS
     def test_blocked_output_ends_after_a_signal_and_spares_a_daemon(self):
         self.prepare("""format = 1
 [task.daemon]
@@ -805,6 +805,88 @@ weight = "long_running"
         self.assertEqual(call.returncode, 143)
 
     # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_ctrl_c_cancels_a_call_that_only_prints(self):
+        self.prepare("""format = 1
+[task.a]
+run = "sh -c 'seq 100000; echo a >>ended'"
+[task.b]
+run = "sh -c 'echo b >>ended'"
+needs = []
+[task.all]
+needs = ["b", "a"]
+""")
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.environ.update(self.environment)
+            os.execvp("bash", ["bash", "-c", '"$DEV" all && echo CONTINUED; echo AFTER'])
+        self.addCleanup(os.close, terminal)
+        self.until(lambda: sorted(self.names("ended")) == ["a", "b"], "both end")
+        # Nobody has read anything, so the output of `a` waits.
+        time.sleep(0.5)
+        os.write(terminal, b"\x03")
+        time.sleep(0.1)
+        shown = b""
+        try:
+            while part := os.read(terminal, 65536):
+                shown += part
+        except OSError:
+            pass
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT)
+        self.assertNotIn(b"CONTINUED", shown)
+        self.assertNotIn(b"AFTER", shown)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_signal_while_dev_only_prints_fails_the_call(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number):
+                self.prepare('format = 1\n[task.a]\nrun = "sh -c \'head -c 1000000 /dev/zero; echo a >>ended\'"\n[task.b]\nrun = "true"\n[task.all]\nneeds = ["b", "a"]\n')
+                pathlib.Path("ended").unlink(missing_ok=True)
+                call = self.begin("all")
+                self.until(lambda: self.names("ended") == ["a"], "a ends")
+                self.until_full(call.stdout)
+                call.send_signal(number)
+                time.sleep(0.2)
+                self.assertIn("dev: a: passed", self.said(call, 128 + number))
+
+    # @mara verifies REQ-STOP-GROUP
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_no_process_left_to_print(self):
+        self.prepare(group({"a": "light", "b": "light"}))
+        call = self.begin("all")
+        self.until_started("a", "b")
+        # `dev` alone can start no process any more, as on a machine that is full of them.
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, 0))
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(20), 143)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies ADR-ONE-PRINTER
+    def test_dev_says_when_nothing_can_read_on(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh leave"\n[task.b]\nrun = "sh hold b"\nneeds = ["a"]\n')
+        pathlib.Path("leave").write_text("sh -c 'until [ -e stop ]; do sleep .02; done' & echo a >>started")
+        self.addCleanup(lambda: pathlib.Path(self.root, "stop").touch())
+        call = self.begin("b")
+        self.until_started("a", "b")
+        hard = resource.prlimit(call.pid, resource.RLIMIT_NPROC)[1]
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, hard))
+        self.end("b")
+        self.until(lambda: self.names("ended") == ["b"], "b ends")
+        time.sleep(0.5)
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (hard, hard))
+        said = self.said(call)
+        self.assertIn("dev: nothing can read what the steps left running, so it can fail when it writes", said)
+        self.assertEqual(said[-1], "dev: b: passed")
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_lost_lines_of_dev_fail_no_step(self):
+        self.prepare('format = 1\n[task.a]\nrun = "sh -c \'echo payload\'"\n[task.b]\nrun = "sh -c \'echo more\'"\nneeds = ["a"]\n')
+        with open("/dev/full", "w") as full:
+            ran = subprocess.run([self.dev, "b"], stdout=subprocess.PIPE, stderr=full, env=self.environment, timeout=30)
+        self.assertEqual((ran.returncode, ran.stdout), (0, b"payload\nmore\n"))
+
+    # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-GROUP-FAILURE
     def test_step_that_failed_just_before_the_signal_does_not_count(self):
         self.prepare('format = 1\n[task.a]\nrun = "sh hold a 4"\nweight = "light"\n[task.b]\nrun = "sh hold b"\nweight = "light"\n[task.all]\nneeds = ["a", "b"]\n')
@@ -856,7 +938,7 @@ weight = "long_running"
         self.assertLess(time.monotonic() - since, 2.5)
 
     # @mara verifies REQ-PARALLEL-STEPS
-    # @mara verifies ADR-STEP-PROCESS
+    # @mara verifies ADR-ONE-PRINTER
     def test_detached_process_can_write_after_ctrl_c(self):
         self.prepare("""format = 1
 [task.a]

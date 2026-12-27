@@ -117,11 +117,13 @@ Steps that do not need each other run at the same time. The [weight](queue.mara.
 
 A step does not use up its [wait limit](queue.mara.md#01MAT5N01P5QZPE8S6NS1HDHTV) while another step of the same call runs in the queue.
 
-If a call has one step, the step writes directly to the terminal. If it has several, `dev` prints a line when a step starts, and one while it waits for a slot. When the step ends, `dev` prints its whole output as one block, also after a failure or a signal. The bytes go to the standard output or error of `dev`, as the step wrote them. If both lead to the same place, they keep their order. `dev` keeps the output in a file without a name until then, in `TMPDIR`, or else in `/var/tmp` or `/tmp`. If it cannot keep or print all of it, it says so, and the step counts as failed. A step starts when the output of those that it needs is printed, because lost output fails them. Blocks are printed one at a time, so a slow reader delays such a step, and a `long_running` one, but no step that needs nothing. After SIGTERM ended every step, or any signal a `long_running` one, the reader has 10 more seconds. The list of results gets at least one second, because it can lead somewhere else than the output.
+If a call has one step, the step writes directly to the terminal. If it has several, `dev` prints a line when a step starts, and one while it waits for a slot. When the step ends, `dev` prints its whole output as one block, also after a failure or a signal. The bytes go to the standard output or error of `dev`, as the step wrote them. If both lead to the same place, they keep their order. `dev` keeps the output in a file without a name until then, in `TMPDIR`, or else in `/var/tmp` or `/tmp`. If it cannot keep or print all of it, it says so, and the step counts as failed. A line of `dev` that cannot be printed fails no step.
+
+`dev` prints one thing at a time, in the order in which it happened. A step starts when the output of those that it needs is printed, because lost output fails them. So a slow reader delays such a step, and a `long_running` one, but no step that needs nothing. After SIGTERM ended every step, or any signal a `long_running` one, the reader has 10 more seconds. The list of results gets at least one second, because it can lead somewhere else than the output.
 
 The standard input of these steps is empty, because they cannot share a terminal. A `long_running` step is the exception: it reads the input of `dev` and writes directly to its output, because nobody could see the messages of a server otherwise.
 
-A signal reaches every running step, and no other step starts after it. `dev` lists the results when all of them have ended. If a step that ran at that time failed, `dev` exits with its status.
+A signal reaches every running step, and no other step starts after it. `dev` lists the results when all of them have ended. If a step that ran at that time failed, `dev` exits with its status. The call lasts until everything is printed, so a signal that comes after the last step still [cancels it](processes.mara.md#01MAT5N01P33MPA9ZKNKH2B76N).
 
 ## Decisions
 
@@ -167,4 +169,22 @@ Other calls of `dev` share the machine with this one, and only the slots count t
 
 If a call has several steps, `dev` runs each one in a copy of itself. The copy waits for the slot, starts the commands, passes signals on and stops what they left running, as `dev` does for a single step. It ends with `dev`. So the system knows which process belongs to which step, also after its parent has ended. Rejected: one process for all steps. It cannot tell a background process that a finished step may keep from one that a signal must stop.
 
-A second process for each step reads its output from a pipe and prints the block. The step itself writes nothing for the user, so one that holds a slot never waits for a reader, which can itself wait for that slot. If the step leaves a process behind that still holds the pipe, a third one reads on in a session of its own. Without it, what was left behind would end at its next message. It starts before the block is printed, because the signal can end the printer. While the step runs, the lines of `dev` come from yet another process, because the step would stand still if its printer had to wait for the reader. Rejected: a file as the output of a step. A script that writes to `/dev/stderr` would then delete what the step wrote before.
+---
+
+<a id="01MAWSRQKQGFNXYD9ANA511EXR"></a>
+
+### Let dev print the output of all steps
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-ONE-PRINTER |
+| Status | Accepted |
+| Justifies | [REQ-PARALLEL-STEPS](#01MAT5N01PZQ1D5SDEXRZ1QV15) |
+
+`dev` itself reads what all steps write and decides in which order it is printed. A step writes nothing for the user, so one that holds a slot never waits for a reader, which can itself wait for that slot. For each block, `dev` starts one short process that writes it, and the next one only after that. `dev` would stand still if it had to wait for the reader itself.
+
+If a step leaves a process behind that still holds its output, another process reads on in a session of its own when `dev` ends. Without it, what was left behind would fail at its next message.
+
+After SIGKILL to `dev`, the output that is not printed yet is lost, and what the steps left running can fail at its next write. This is accepted, because the caller loses the result of the call anyway.
+
+Rejected: a printing process for each step, which prints the block also after SIGKILL to `dev`. Several processes then had to agree on the order, on who holds the output and on who gets a signal, and each review found a case where they did not. Rejected: a file as the output of a step. A script that writes to `/dev/stderr` would then delete what the step wrote before.

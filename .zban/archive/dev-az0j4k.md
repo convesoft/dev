@@ -120,3 +120,24 @@ The thirteenth review found that Ctrl-C can count as success. If all commands ha
 Reproduction: `a` runs `sh -c 'seq 100000; touch a-done'`, `b` runs `touch b-done`, both `light`, and `all` needs them. Start `bash -c 'dev all && echo CONTINUED'` in a pseudoterminal, read nothing for 0.6 seconds, write the byte 3 to it, and read the rest after 0.1 seconds.
 
 It is not patched, because most defects of the reviews were in the part that prints through helper processes. The operator decides about a simpler design first.
+
+## The simpler design: written, not tested yet
+
+The operator approved the simpler design, including its downside: after SIGKILL to `dev`, output that is not printed yet is lost, and what still runs can fail at its next write. ADR-ONE-PRINTER records it.
+
+- `dev` reads the output of all steps, keeps it in files without a name, and sets the order. For each block it starts one short process that writes it, one at a time. The old printers, the `herald`, `Board` and the lock are gone.
+- A signal that comes when only printing is left cancels the call.
+- `blood check`, `blood lint` and `mara project validate` pass. No test ran against this design yet.
+
+Tests that changed because they only made sense for the old design:
+
+- The unit test of a printer and a worker that end in either order. `end_of` replaces it, because `dev` always sees the end of the step first.
+- The end of `test_killed_dev_frees_the_slots_of_every_step`, which expected output after SIGKILL to `dev`.
+- `test_quiet_steps_cost_nothing` expects two processes, not four.
+
+Before the merge:
+
+- [ ] Build, run all tests, and repeat those of `Parallel` and `Needs`
+- [ ] Show that `test_ctrl_c_cancels_a_call_that_only_prints` fails with a build of e06fa86
+- [ ] Close dev-7t3bs5, dev-ph1vdg and dev-pvh2zh if `test_lost_lines_of_dev_fail_no_step`, `test_dev_says_when_nothing_can_read_on` and `test_no_process_left_to_print` pass
+- [ ] Fresh independent review of the pushed commit

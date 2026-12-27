@@ -48,9 +48,8 @@ pub extern service Libc {
     /// The length of `fds` is an argument of its own in C, as for `read`.
     fn poll(mut fds: [std.os.PollFd], ms: i32) -> i32 fails { std.os.Errno } = "poll";
     fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
-    fn flock(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock";
     fn pread(fd: i32, mut into: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";
-    fn pwrite(fd: i32, from: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite";
+    fn signalfd(fd: i32, @ptr set: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd";
 }
 
 const HUP: i32 = 1
@@ -75,7 +74,7 @@ const SC_PAGESIZE: i32 = 30
 const SC_PHYS_PAGES: i32 = 85
 
 /// Time between SIGTERM and SIGKILL.
-const GRACE_NS: u64 = 10_000_000_000
+pub const GRACE_NS: u64 = 10_000_000_000
 /// What a nested `dev` gets on top of `GRACE_NS`: the same time for what its command left running,
 /// and a little more to end.
 const NESTED_NS: u64 = 11_000_000_000
@@ -208,6 +207,18 @@ pub fn pause(signals: Signals, ns: u64) -> Option<i32> needs { Libc } {
 /// `None` after `ns`.
 pub fn next_event(signals: Signals, ns: u64) -> Option<Received> needs { Libc } { next_signal(signals.stops | bit(CHLD), ns) }
 
+/// A file that is ready for reading while `next_event` has something to return at once. Do not read it.
+pub fn events(signals: Signals) -> i32 needs { Libc } fails { std.os.Errno } {
+    let words: [u64; 16] = [0u64; 16]
+    words[0] = signals.stops | bit(CHLD)
+    Libc.signalfd(-1, words[0..16], std.os.O_CLOEXEC)?
+}
+
+/// Whether the caller of `dev` lets `signal` through.
+pub fn is_unblocked(signals: Signals, signal: i32) -> bool { (unblocked(signals) & bit(signal)) != 0 }
+
+pub fn is_interrupt(signal: i32) -> bool { signal == INT }
+
 /// A signal for `dev` that already arrived.
 pub fn arrived(signals: Signals) -> Option<Received> needs { Libc } { next_signal(signals.stops, 0) }
 
@@ -313,16 +324,6 @@ pub fn ended_child() -> Option<Child> needs { std.sys.ProcSys } {
     .Some(Child { pid: info.pid, exit: info.exit })
 }
 
-/// Whether the child `pid` ended. It is reaped then, so do not ask again.
-pub fn has_ended(pid: i32) -> bool needs { std.sys.ProcSys } {
-    let ended = collect(pid).is_some()
-    if ended { reap(pid) }
-    ended
-}
-
-/// Waits for the end of the child `pid` and reaps it.
-pub fn wait_for(pid: i32) needs { std.sys.ProcSys } { reap(pid) }
-
 /// The parent of the process `pid`, or 0 if it is gone.
 pub fn parent_of(pid: i32) -> i32 needs { std.sys.Fs } { if read_proc(pid) is .Some(found) { found.parent } else { 0 } }
 
@@ -333,7 +334,7 @@ pub fn adopt_orphans() needs { Libc } { let _ = Libc.prctl(PR_SET_CHILD_SUBREAPE
 /// `dev`, which gets `NESTED_NS`, and it gets the same on top. A signal that the caller of `dev` blocks
 /// sets no limit, because the step can go on waiting for a slot.
 pub fn patience(signals: Signals, deadline: Option<u64>, signal: i32) -> Option<u64> {
-    if signal == TERM && deadline.is_none() && (unblocked(signals) & bit(TERM)) != 0 { .Some(std.perf.now_ns() + GRACE_NS + 2 * NESTED_NS) } else { deadline }
+    if signal == TERM && deadline.is_none() && is_unblocked(signals, TERM) { .Some(std.perf.now_ns() + GRACE_NS + 2 * NESTED_NS) } else { deadline }
 }
 
 /// How long the user can take to read the last output after SIGTERM ended every step.

@@ -55,7 +55,7 @@ A call that runs one step exits with the status of its command, or with 128 plus
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach every running command. After such a signal, `dev` starts no further step. If several steps run, each has a process of its own, which `dev status` shows. A signal to that process stops only this step, which then counts as failed, even if its command handles the signal and succeeds. SIGKILL to it leaves the command running, and `dev` goes on without the rest of its output. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
+SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach every running command. After such a signal, `dev` starts no further step. If the signal reaches no command, because `dev` only waits or prints the last output, the call still counts as cancelled: `dev` exits with 128 plus the number of the signal, and Ctrl-C also stops the script that called `dev`. If several steps run, each has a process of its own, which `dev status` shows. A signal to that process stops only this step, which then counts as failed, even if its command handles the signal and succeeds. SIGKILL to it leaves the command running, and `dev` goes on without the rest of its output. When the command suspends itself and the shell that started `dev` manages jobs, `dev` suspends too.
 
 ---
 
@@ -125,5 +125,5 @@ Limits:
 
 - A process that moved to another group or session keeps running.
 - A daemon of an earlier command that replaces itself while a later command runs counts as part of that later command. So does a process that it starts through another one that has ended. Linux no longer says who started it.
-- SIGKILL to `dev` alone leaves the command running.
+- SIGKILL to `dev` alone leaves the command running. With several steps, it loses the [output that is not printed yet](task-order.mara.md#ADR-ONE-PRINTER).
 - A caller that sends SIGTERM to the whole group reaches the command more than once: directly, and through each `dev` above it.

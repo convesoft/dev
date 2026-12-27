@@ -58,7 +58,7 @@ pub struct Unavailable { pub why: str }
 pub struct Holder { pub pid: u64, pub exclusive: bool }
 
 /// Tells the user `message`, also while the output of the step `place` is kept back.
-fn note(place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, dev.process.Libc } {
+pub fn note(place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, dev.process.Libc } {
     if place is .Some(step) { step.say(message) } else { std.sys.Stdio.eprintln("dev: $message") }
 }
 

@@ -1,20 +1,9 @@
 namespace dev.parallel
 
-/// How a step ends whose worker 7 and printer 8 end with these statuses, in this order.
-fn end_of(worker: u8, printer: u8, printer_first: bool) -> State {
-    let states: Vec<State> = [.Running { worker: 7, printer: 8, status: 0 }]
-    let ends = [dev.process.Child { pid: 7, exit: .Code { code: worker } }, dev.process.Child { pid: 8, exit: .Code { code: printer } }]
-    if printer_first { ends = [ends[1], ends[0]] }
-    for one in ends { settle(mut states, one) }
-    states[0]
-}
-
 // @mara verifies REQ-PARALLEL-STEPS
-test "a step fails with its own status, or if its output is lost, in either order" {
-    for printer_first in [false, true] {
-        assert end_of(0, 0, printer_first) is .Passed
-        assert end_of(0, 1, printer_first) is .Failed { status: 1 }
-        assert end_of(4, 0, printer_first) is .Failed { status: 4 }
-        assert end_of(4, 1, printer_first) is .Failed { status: 4 }
-    }
+test "a step fails with its own status, or if its output is lost" {
+    assert end_of(0, true) is .Passed
+    assert end_of(0, false) is .Failed { status: 1 }
+    assert end_of(4, true) is .Failed { status: 4 }
+    assert end_of(4, false) is .Failed { status: 4 }
 }
