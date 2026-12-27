@@ -1,0 +1,47 @@
+namespace npm
+
+// @mara verifies REQ-NPM-PACK
+test "a file for one platform keeps what follows its folder" {
+    for (pattern, place) in [
+        (r"dist/{platform}/NOTICES.txt", "NOTICES.txt"),
+        (r"dist/{platform}/bin/second", "bin/second"),
+        (r"out/addon-{platform}.node", "addon-linux-x64.node"),
+        (r"dist/{platform}", "linux-x64"),
+        ("legal/NOTICE", "legal/NOTICE"),
+    ] { assert place_of(pattern, "linux-x64") == place }
+}
+
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "a version counts as text, but not as the start of a prerelease" {
+    let holds = [("dev 1.2.3", true), ("1.2.3-rc.1 and 1.2.3", true), ("1.2.3-- 1", true), ("1.2.3-", true), ("1.2.3-rc.1", false), ("1.2.", false), ("", false)]
+    for (text, expected) in holds { assert holds_version(std.bytes.of_str(text), "1.2.3") == expected }
+    assert holds_version(std.bytes.of_str("tool 1.2.3-rc.1"), "1.2.3-rc.1")
+}
+
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "a program says its version as a word" {
+    for said in ["1.2.3", "tool 1.2.3", "tool v1.2.3 (abc 2026)", "tool/1.2.3 linux-x64", "tool, version 1.2.3,\nmore"] { assert says_version(said, "1.2.3") }
+    for said in ["", "tool 1.2.30", "tool 11.2.3", "tool 1.2.3-rc.1", "tool 1.2.3+build"] { assert !says_version(said, "1.2.3") }
+}
+
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "the folder for the tarballs is found as the system finds it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/dist")?
+        for (path, place) in [("/repo/dist", "/repo/dist"), ("/repo/new/npm", "/repo/new/npm"), ("/repo/dist/../npm/.", "/repo/npm"), ("/new/../npm/", "/npm"), ("/", "/")] { assert place_on_disk(path)? == place }
+    }
+}
+
+// @mara verifies REQ-NPM-PACK-CHECKS
+test "a pattern begins in a folder" {
+    for (pattern, start) in [("dist/**/*.js", "dist/"), ("./dist/a*.js", "dist/"), ("/lib/{a,b}", "lib/"), ("*.js", ""), ("dist/@(a|b).*", "dist/"), ("données/x/*.js", "données/x/")] { assert start_of(pattern) == start }
+}
+
+fn listing(text: str) -> Option<Vec<str>> { read_listing(Answer { status: 0, out: std.bytes.of_str(text), err: "" }, "@me/tool") }
+
+test "each npm names the files in its own form" {
+    let package = "{\"name\": \"@me/tool\", \"files\": [{\"path\": \"a\"}, {\"path\": \"b/c\"}]}"
+    assert listing("[$package]") == .Some(["a", "b/c"])
+    assert listing("{\"@me/tool\": $package}") == .Some(["a", "b/c"])
+    for text in ["", "[]", "[$package, $package]", "{\"a\": {}}", "[{\"name\": \"@me/tool\", \"files\": [{}]}]", "[{\"name\": \"other\", \"files\": [{\"path\": \"a\"}]}]"] { assert listing(text) == .None }
+}

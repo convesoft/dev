@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 import time
 
-from support import DevTest, alive
+from support import DevTest, alive, git
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACK = ROOT / "scripts/pack-npm.sh"
@@ -23,7 +23,7 @@ PACK_RELEASE = ROOT / "scripts/pack-release.sh"
 # What `clang` calls the processors.
 TARGETS = {"x64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 OWN, OTHER = ("arm64", "x64") if platform.machine() == "aarch64" else ("x64", "arm64")
-FOLDERS = {"x64": "x86_64", "arm64": "arm64"}
+FOLDERS = {"x64": "linux-x64", "arm64": "linux-arm64"}
 COMMANDS = ("dev", "dev-npm")
 # The packages of one command, in the order in which they are published.
 NAMES = ["@convesoft/dev-linux-x64", "@convesoft/dev-linux-arm64", "@convesoft/dev"]
@@ -311,6 +311,58 @@ class Packages(NpmTest):
         after = {file.name: (file.read_bytes(), file.stat().st_ino) for file in tarballs.iterdir()}
         self.assertEqual({name: content for name, (content, _) in after.items()}, {name: content for name, (content, _) in before.items()})
         self.assertNotEqual(after, before, "the tarballs are still the old ones")
+
+    # @mara verifies REQ-NPM-PACK
+    def test_declared_packages_match_those_of_the_script(self):
+        """A repository that declares the packages of this one gets the same content without a script."""
+        script_made = self.pack_both()
+        repository = self.folder / "declared"
+        (repository / "dist").mkdir(parents=True)
+        for name in ("README.md", "LICENSE-APACHE", "LICENSE-MIT"):
+            shutil.copy(ROOT / name, repository)
+        shutil.copytree(ROOT / "docs", repository / "docs")
+        (repository / "docs/VERSION").write_text("dev 1.2.3\n")
+        for folder in FOLDERS.values():
+            shutil.copytree(self.folder / folder, repository / "dist" / folder)
+        # The two packages have different pages on npm, so the second one has a folder of its own.
+        (repository / "npm/package").mkdir(parents=True)
+        shutil.copy(ROOT / "npm/dev-npm.md", repository / "npm/package/README.md")
+        about = {"name": "@convesoft/dev-npm", "version": "0.0.0", "description": "Publishes finished npm tarballs in the order of their dependencies"}
+        (repository / "npm/package/package.json").write_text(json.dumps(about))
+        common = 'launcher = "shell"\nplatforms = ["linux-x64", "linux-arm64"]\nplatform_files = ["dist/{platform}/THIRD-PARTY-NOTICES.txt"]\n'
+        (repository / "dev.toml").write_text(f"""format = 1
+[extension.npm]
+license = "MIT OR Apache-2.0"
+
+[[extension.npm.package]]
+name = "@convesoft/dev"
+description = "One command to set up, build, test, check and release any repository"
+program = "dist/{{platform}}/dev"
+files = ["docs"]
+{common}
+[[extension.npm.package]]
+name = "@convesoft/dev-npm"
+from = "npm/package"
+program = "dist/{{platform}}/dev-npm"
+{common}""")
+        git("init", "-q", cwd=repository)
+        git("remote", "add", "origin", "git@github.com:convesoft/dev.git", cwd=repository)
+        ran = self.run_script(os.environ["DEV_NPM"], "pack", "1.2.3", "dist/npm", cwd=repository)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+        def content(file):
+            with tarfile.open(file) as tar:
+                files = {member.name: (member.mode, tar.extractfile(member).read()) for member in tar}
+            manifest = json.loads(files.pop("package/package.json")[1])
+            # The launchers differ only in their text. Other tests start both.
+            launchers = {name: files.pop(name)[0] for name in list(files) if name.count("/") == 1 and name.endswith(".sh")}
+            return manifest, launchers, files
+
+        names = sorted(file.name for file in script_made.iterdir())
+        self.assertEqual(sorted(os.listdir(repository / "dist/npm")), names)
+        for name in names:
+            with self.subTest(name):
+                self.assertEqual(content(repository / "dist/npm" / name), content(script_made / name))
 
     # @mara verifies REQ-NPM-PACKAGES
     def test_packages_can_go_to_any_folder(self):

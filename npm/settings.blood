@@ -2,10 +2,22 @@
 namespace npm
 
 /// What `dev.toml` says about npm. `folder` is that of the file, or where the program started without one.
-/// `packages` holds the names of all packages, each main package after those of its platforms. `mains`
-/// holds only the main ones.
+/// `packages` holds the names of all packages, each main package after those of its platforms, and
+/// `declared` what `pack` needs to know about them.
 @derive(std.Eq, std.Show)
-pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub packages: Vec<str>, pub mains: Vec<str> }
+pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub license: Option<str>, pub packages: Vec<str>, pub declared: Vec<Declared> }
+
+/// How the command of a package starts its program.
+@derive(std.Eq, std.Show, Copy)
+pub enum Launcher { Shell, Node, Direct }
+
+/// One table `[[extension.npm.package]]`. Each path is relative to the folder of `dev.toml` and has
+/// neither `.` nor `..` nor a slash at its end. `program` and `platform_files` can hold `{platform}`.
+@derive(std.Eq, std.Show)
+pub struct Declared { pub name: str, pub description: Option<str>, pub platforms: Vec<str>, pub launcher: Option<Launcher>, pub program: Option<str>, pub files: Vec<str>, pub platform_files: Vec<str>, pub from: Option<str> }
+
+/// Stands for the name of the platform in a path.
+pub const PLATFORM: str = r"{platform}"
 
 fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { message: "$at $problem" } }
 
@@ -17,17 +29,18 @@ fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at
 pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
     let found = dev.config.extension_settings(start, "npm")?
     let at = found.label
-    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, packages: [], mains: [] }
+    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, license: .None, packages: [], declared: [] }
     for entry in found.entries {
         match entry.key {
             "client" => settings.client = client_of("$at.client", entry.value)?,
             "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
             "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
+            "license" => settings.license = .Some(line_of("$at.license", entry.value, "MIT OR Apache-2.0")?),
             "package" => {
-                settings.packages = packages_of("$at.package", entry.value)?
-                settings.mains = mains_of("$at.package", entry.value)?
+                settings.declared = packages_of("$at.package", entry.value)?
+                settings.packages = names_of("$at.package", settings.declared)?
             }
-            _ => fail unknown_key(at, entry.key, "client, workflow, environment, package"),
+            _ => fail unknown_key(at, entry.key, "client, workflow, environment, license, package"),
         }
     }
     settings
@@ -67,49 +80,118 @@ fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid 
     fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
 }
 
-/// The names of all packages in the list `value`.
-fn packages_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+/// A text in one line.
+// @mara implements REQ-NPM-SETTINGS
+fn line_of(at: str, value: toml.Value, example: str) -> str fails { dev.config.Invalid } {
+    if value is .Str { v: text } && !text.trim().is_empty() && !has_hidden(text) { return text.clone() }
+    fail invalid(at, "must be a text in one line, such as \"$example\".")
+}
+
+fn packages_of(at: str, value: toml.Value) -> Vec<Declared> fails { dev.config.Invalid } {
     let .Array(items) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
-    let all: Vec<str> = []
-    for item in items {
-        for name in names_of(at, item)? {
-            if all.contains(name) { fail invalid(at, "leads to the package $name twice.") }
-            all.push(name.clone())
-        }
-    }
+    let all: Vec<Declared> = []
+    for item in items { all.push(package_of(at, item)?) }
     all
 }
 
-/// The names of the main packages in the list `value`.
-fn mains_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
-    let all: Vec<str> = []
-    if value is .Array(items) {
-        for item in items {
-            let names = names_of(at, item)?
-            all.push(names[names.len() - 1].clone())
+/// The names of the packages that `all` leads to.
+fn names_of(at: str, all: Vec<Declared>) -> Vec<str> fails { dev.config.Invalid } {
+    let names: Vec<str> = []
+    for package in all {
+        let own = ["${package.name}-$platform" for platform in package.platforms]
+        own.push(package.name.clone())
+        for name in own {
+            if names.contains(name) { fail invalid(at, "leads to the package $name twice.") }
+            names.push(name.clone())
         }
     }
-    all
+    names
 }
 
-/// The names of the packages that one table leads to.
-fn names_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+fn package_of(at: str, value: toml.Value) -> Declared fails { dev.config.Invalid } {
     let .Table(entries) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
-    let name = ""
-    let platforms: Vec<str> = []
+    let package = Declared { name: "", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .None }
     for entry in entries {
         match entry.key {
             "name" => {
-                if entry.value is .Str { v } && is_name(v) { name = v.clone() } else { fail invalid("$at.name", "must be the name of a package, such as \"@me/tool\".") }
+                if entry.value is .Str { v } && is_name(v) { package.name = v.clone() } else { fail invalid("$at.name", "must be the name of a package, such as \"@me/tool\".") }
             }
-            "platforms" => platforms = platforms_of("$at.platforms", entry.value)?,
-            _ => fail unknown_key(at, entry.key, "name, platforms"),
+            "description" => package.description = .Some(line_of("$at.description", entry.value, "Does one thing well")?),
+            "platforms" => package.platforms = platforms_of("$at.platforms", entry.value)?,
+            "launcher" => package.launcher = .Some(launcher_of("$at.launcher", entry.value)?),
+            "program" => package.program = .Some(program_of("$at.program", entry.value)?),
+            "files" => package.files = paths_of("$at.files", entry.value, false)?,
+            "platform_files" => package.platform_files = paths_of("$at.platform_files", entry.value, true)?,
+            "from" => package.from = .Some(path_of("$at.from", entry.value, false)?),
+            _ => fail unknown_key(at, entry.key, "name, description, platforms, launcher, program, files, platform_files, from"),
         }
     }
-    if name.is_empty() { fail invalid(at, "has an entry without a name. Add name = \"@me/tool\".") }
-    let names = ["$name-$platform" for platform in platforms]
-    names.push(name)
-    names
+    if package.name.is_empty() { fail invalid(at, "has an entry without a name. Add name = \"@me/tool\".") }
+    check_keys("$at (${package.name})", package)?
+    package
+}
+
+/// Refuses keys that say nothing without another one, or contradict each other.
+// @mara implements REQ-NPM-SETTINGS
+fn check_keys(at: str, package: Declared) fails { dev.config.Invalid } {
+    if package.platforms.is_empty() {
+        let key = if package.launcher.is_some() { "launcher" } else if package.program.is_some() { "program" } else if !package.platform_files.is_empty() { "platform_files" } else { "" }
+        if !key.is_empty() { fail invalid(at, "has $key, but no platforms. Add platforms = [\"linux-x64\"], with each platform that has a program.") }
+    }
+    if package.launcher is .Some(launcher) {
+        if package.program.is_none() { fail invalid(at, "has a launcher, but no program. Add program = \"dist/$PLATFORM/tool\".") }
+        if launcher != Launcher.Node {
+            for platform in package.platforms { if platform.starts_with("win32") { fail invalid(at, "has the platform $platform, which only launcher = \"node\" supports.") } }
+        }
+    }
+    if package.description.is_some() && package.from.is_some() { fail invalid(at, "has a description, but that of a package with from belongs in its package.json.") }
+}
+
+fn launcher_of(at: str, value: toml.Value) -> Launcher fails { dev.config.Invalid } {
+    match value {
+        .Str { v: "shell" } => .Shell,
+        .Str { v: "node" } => .Node,
+        .Str { v: "direct" } => .Direct,
+        _ => fail invalid(at, "must be \"shell\", \"node\" or \"direct\". Without a command, remove the key."),
+    }
+}
+
+/// The last part of `path`.
+fn last_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The path of a program without `.exe`, which only the file for Windows has. Its last part goes into
+/// the scripts of the launchers, so it has only harmless characters.
+// @mara implements REQ-NPM-SETTINGS
+fn program_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    let path = path_of(at, value, true)?
+    if path.ends_with(".exe") { path = path[0..path.len() - 4].clone() }
+    let command = last_of(path)
+    let fits = !command.is_empty() && !command.starts_with("-") && !command.starts_with(".")
+    for c in command.chars() { fits = fits && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') }
+    if !fits { fail invalid(at, "must end in the name of the command, with only letters, digits and - _ . in it, such as \"dist/$PLATFORM/tool\".") }
+    path
+}
+
+fn paths_of(at: str, value: toml.Value, by_platform: bool) -> Vec<str> fails { dev.config.Invalid } {
+    let .Array(items) = value else { fail invalid(at, "must be a list of paths.") }
+    let all: Vec<str> = []
+    for item in items { all.push(path_of(at, item, by_platform)?) }
+    all
+}
+
+/// A path that stays inside the folder of `dev.toml`. Only one `by_platform` can hold `{platform}`.
+// @mara implements REQ-NPM-SETTINGS
+fn path_of(at: str, value: toml.Value, by_platform: bool) -> str fails { dev.config.Invalid } {
+    let .Str(text) = value else { fail invalid(at, "must be a path, such as \"docs\".") }
+    let parts = [part.clone() for part in text.split("/") if !part.is_empty() && part != "."]
+    if parts.is_empty() || text.starts_with("/") || parts.contains("..") || has_hidden(text) { fail invalid(at, "has \"$text\", but must name something inside the folder of dev.toml, relative to it.") }
+    let path = std.text.join(parts, "/")
+    let rest = if by_platform { path.replace(PLATFORM, "") } else { path.clone() }
+    if rest.contains(r"{") || rest.contains(r"}") { fail invalid(at, if by_platform { "has \"$text\", but knows only $PLATFORM in braces." } else { "has \"$text\", but no braces can stand here." }) }
+    path
 }
 
 fn platforms_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {

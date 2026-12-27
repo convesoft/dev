@@ -1,9 +1,10 @@
-/// The command line of `dev-npm`, which sets up npm packages and publishes finished tarballs.
+/// The command line of `dev-npm`, which sets up, packs and publishes npm packages.
 namespace npm
 
 const HELP: str = """
     Usage:
       dev-npm init [--dry-run]
+      dev-npm pack VERSION DIRECTORY
       dev-npm publish VERSION DIRECTORY [--dry-run]
       dev-npm check NAME...
       dev-npm verify VERSION [NAME...]
@@ -11,6 +12,8 @@ const HELP: str = """
     init     Creates the packages in dev.toml that npm lacks, and lets the workflow of the repository
              publish all of them. npm asks you to log in and to confirm. It is safe to repeat.
              With --dry-run, it only shows what it would do.
+    pack     Makes the tarballs of the packages in dev.toml from finished programs and files. They
+             replace those in DIRECTORY only if all of them are right. It publishes nothing.
     publish  Publishes every *.tgz in DIRECTORY to registry.npmjs.org. Each must have VERSION. A package
              goes up after npm shows those of the others that it depends on. It is safe to repeat: it
              skips a package that npm already has, and stops if npm has it with other content.
@@ -29,15 +32,25 @@ const HELP: str = """
       client = "pnpm"          # what publish, check and verify use. The default is npm
       workflow = "release.yml" # the file in .github/workflows that publishes
       environment = "release"  # its environment on GitHub, if it has one
+      license = "MIT"          # for package.json
 
       [[extension.npm.package]]
       name = "@me/tool"
+      description = "Does one thing well"
       platforms = ["linux-x64", "linux-arm64"] # also @me/tool-linux-x64 and @me/tool-linux-arm64
+      program = "dist/{platform}/tool"        # the finished program for each platform
+      launcher = "shell"                       # or "node", "direct". Without it: no command
+      files = ["docs"]                         # in the main package
+      platform_files = ["dist/{platform}/NOTICES.txt"]
+      from = "packages/tool"                   # has its own package.json, instead of description
+
+    The launcher "shell" needs only /bin/sh, and "node" also works on Windows. "direct" needs an install
+    script, which the user has to allow.
     """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, Version, Init { dry_run: bool }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
+pub enum Request { Help, Version, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -74,9 +87,13 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             if !given.is_empty() { fail usage("init takes no names. They are in dev.toml.") }
             .Init { dry_run }
         }
-        "publish" => {
-            if given.len() != 2 { fail usage("publish needs VERSION and DIRECTORY.") }
+        "pack" | "publish" => {
+            if given.len() != 2 { fail usage("${rest[0]} needs VERSION and DIRECTORY.") }
             if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+            if rest[0] == "pack" {
+                if dry_run { fail usage("pack has no --dry-run. It publishes nothing.") }
+                return .Pack { version: given[0].clone(), directory: given[1].clone() }
+            }
             .Publish { version: given[0].clone(), directory: given[1].clone(), dry_run }
         }
         "check" => {
@@ -113,7 +130,8 @@ fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process,
         .Help => print(HELP.trim())?,
         .Version => print("dev-npm ${dev.help.VERSION}")?,
         .Init { dry_run } => init(settings_of(cwd)?, dry_run)?,
-        .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, std.path.normalize(std.path.join(cwd, directory)), dry_run)?,
+        .Pack { version, directory } => pack(settings_of(cwd)?, version, place_on_disk(std.path.join(cwd, directory))?)?,
+        .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,
         .Check { names } => check(settings_of(cwd)?.client, names)?,
         .Verify { version, names } => verify(settings_of(cwd)?, version, names)?,
     }

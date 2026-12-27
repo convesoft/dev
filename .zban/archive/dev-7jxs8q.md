@@ -1,11 +1,12 @@
 ---
 title: Pack programs and libraries with dev npm pack
-status: draft
+status: done
 type: feature
 parent: dev-a5z5we
 blocked_by:
   - dev-wtgxh5
 created_at: 2026-12-27T16:29:32Z
+closed_at: 2026-12-27T17:48:45Z
 ---
 
 Goal: `dev` and zban drop their packing scripts, about 150 and 190 lines, and other repositories never write one.
@@ -17,14 +18,14 @@ Each setting decides one thing, as the operator asked on 2026-12-27. This replac
 | `platforms` | Which platform packages there are. Without it there are none, and the package is a plain library such as nx-rust |
 | `launcher` | Whether `dev npm` makes the command, and how. Without it there is none, and the package brings its own code to start the program, or a `bin` of its own |
 
-- [ ] `platforms` works without `launcher`. ripple has platform packages and no command, because its library starts the program. `launcher` without `platforms` is an error
-- [ ] `launcher = "shell"`: a small script that the program replaces. As fast as 4 ms and without install scripts. It also works on macOS, which zban supports
-- [ ] `launcher = "node"`: Node starts the program and stays its parent. Also for Windows
-- [ ] `launcher = "direct"`: an install script puts the program in place
-- [ ] One repository can have several packages. This one has two, `@convesoft/dev` and `@convesoft/dev-npm`, and both have platform packages after the rewrite
-- [ ] A platform can name its C library: `linux-x64-gnu` sets `libc` to `glibc`, as in mara and ripple. `linux-x64` sets none, for static programs as in `dev` and zban
-- [ ] The settings say where the finished program for each platform is. A platform package can hold more than the program: the notices, and in mara also a second program and a Node addon
-- [ ] The main package can start from a folder with a `package.json` of its own, which keeps `exports`, `dependencies` and the like. `dev npm` adds the version, the platform packages and the licences
+- [x] `platforms` works without `launcher`. ripple has platform packages and no command, because its library starts the program. `launcher` without `platforms` is an error
+- [x] `launcher = "shell"`: a small script that the program replaces. As fast as 4 ms and without install scripts. It also works on macOS, which zban supports
+- [x] `launcher = "node"`: Node starts the program and stays its parent. Also for Windows
+- [x] `launcher = "direct"`: an install script puts the program in place
+- [x] One repository can have several packages. This one has two, `@convesoft/dev` and `@convesoft/dev-npm`, and both have platform packages after the rewrite
+- [x] A platform can name its C library: `linux-x64-gnu` sets `libc` to `glibc`, as in mara and ripple. `linux-x64` sets none, for static programs as in `dev` and zban
+- [x] The settings say where the finished program for each platform is. A platform package can hold more than the program: the notices, and in mara also a second program and a Node addon
+- [x] The main package can start from a folder with a `package.json` of its own, which keeps `exports`, `dependencies` and the like. `dev npm` adds the version, the platform packages and the licences
 
 Proposed settings. They replace the draft in dev-32092k, which had room for only one package and no place for the programs. The TOML reader of `dev` accepts lists of tables like these:
 
@@ -119,4 +120,37 @@ Rejected: the target triples of Rust. They mean nothing to npm, the packages wou
 
 A build with Cargo copies its program from `target/TARGET/release/` to the folder of the platform.
 
-- [ ] The build folders of this repository change from `dist/x86_64` and `dist/arm64` to `dist/linux-x64` and `dist/linux-arm64`. The files on GitHub keep their names, such as `dev-VERSION-linux-x86_64.tar.gz`
+- [x] The build folders of this repository change from `dist/x86_64` and `dist/arm64` to `dist/linux-x64` and `dist/linux-arm64`. The files on GitHub keep their names, such as `dev-VERSION-linux-x86_64.tar.gz`
+
+## Summary of Changes
+
+`dev npm pack VERSION DIRECTORY` makes the tarballs of all declared packages, and `publish` takes them as they are. Items: REQ-NPM-PACK, REQ-NPM-PACK-CHECKS, REQ-NPM-LAUNCHERS, ADR-NPM-LAUNCHER-CHOICE, ADR-NPM-PACK, ADR-NPM-PACK-VERSION, RISK-NPM-FOREIGN-VERSION, and more keys in REQ-NPM-SETTINGS. The build folders are now `dist/linux-x64` and `dist/linux-arm64`.
+
+Two keys are new, because a package without its own `package.json` has no other source for them: `license` in `[extension.npm]`, and `description` in the table of a package. `repository` comes from the remote `origin`.
+
+Choices:
+
+- With a launcher, the program is `VERSION/COMMAND` in its package, so that no launcher starts another version. Without one, it is `bin/COMMAND`.
+- A file of `platform_files` keeps what follows the folder with `{platform}`.
+- `shell` and `direct` refuse a platform for Windows.
+- The install script of `direct` is a shell script, so it needs no Node. It fails if the program is missing.
+- DIRECTORY is replaced as a whole and may hold only tarballs.
+- The version of a program that this machine cannot start has to be in it as text.
+
+Proof, on 2026-12-27:
+
+- `dev check`, `dev check --variant assumptions` and `dev test` pass: 350 tests of the built programs, and 484 tests in the source, none without a pass.
+- `dev/tests/test_npm_pack.py` installs and starts all three launchers with the real npm, and with pnpm where the machine has it. It passes with npm 10.9.11, 11.21.3 and 12.2.3. pnpm is 12.30.1. CI has no pnpm, so those two tests are skipped there.
+- `test_declared_packages_match_those_of_the_script` declares the two packages of this repository. The six packages have the same content as those of `scripts/pack-npm.sh`. Only the text of the launchers and the spaces and order in `package.json` differ.
+- By hand: `pack` accepts the four published programs of zban 2.0.0-rc.3, also those for macOS, and refuses them as 2.0.0. The version is in the seven published programs of `dev`, zban and mara that were looked at.
+
+Not tried: the launchers on a real macOS and on Windows. The tests let `uname` name macOS, and only pack a program for Windows.
+
+Rejected:
+
+- `pnpm pack` with `client = "pnpm"`: it writes `package.json` anew, so the bytes differ.
+- A file with version and checksum beside each program, as `scripts/build.sh` writes: every repository would have to write one.
+- A key for the README of a package: a folder in `from` can have its own.
+- The files of `from` by rules of our own: npm lists them itself.
+
+dev-z5r4re follows: this repository switches to `pack` with `direct` after the next release.

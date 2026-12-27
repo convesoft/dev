@@ -1,0 +1,204 @@
+/// The files that start the program of a package.
+namespace npm
+
+/// A file that `pack` writes itself.
+struct Made { path: str, text: str, is_program: bool }
+
+/// What the scripts of a package need to know. `command` has no `.exe`.
+struct Launch { name: str, version: str, command: str, platforms: Vec<str> }
+
+/// Finds the program. It runs in a subshell, because a variable set outside it could change one that the
+/// caller exported. Package managers put a dependency below the package or beside it, so this looks where
+/// Node does. The version in the path lets it pass by a package of another version.
+const FIND: str = r#"
+program() {
+	platform="$(uname -s) $(uname -m)"
+	case "$platform" in
+@CASES@
+	*)
+		echo "@COMMAND@: runs only on @PLATFORMS@, and this is $platform." >&2
+		return
+		;;
+	esac
+	folder=$(readlink -f -- "$0")
+	while [ -n "$folder" ]; do
+		folder=${folder%/*}
+		for name in $names; do
+			file=$folder/node_modules/$name/@VERSION@/@COMMAND@
+			if [ -f "$file" ]; then
+				printf '%s\n' "$file"
+				return
+			fi
+		done
+	done
+	echo "@COMMAND@: the package ${names%% *}@@VERSION@ is missing. Install it with \`npm install -g --include=optional @NAME@\`." >&2
+}
+"#
+
+/// The `--` lets the path of the script start with `-`.
+const SHELL: str = r#"#!/bin/sh --
+# Starts @COMMAND@ of the npm package @NAME@. It becomes the program in the package for this platform, so
+# that nothing stands between the caller and the program. Made by dev-npm.
+@FIND@
+set -- "$(program)" "$@"
+[ -n "$1" ] || exit 127
+exec "$@"
+"#
+
+const INSTALL: str = r#"#!/bin/sh
+# Puts the program for this platform in the place of the command @COMMAND@. Made by dev-npm.
+@FIND@
+file=$(program)
+[ -n "$file" ] || exit 1
+# Package managers share the files of a package, so this replaces the command and never writes into it.
+command=$(readlink -f -- "$0")
+command=${command%/*}/bin/@COMMAND@
+if cp -- "$file" "$command.new" && chmod 755 "$command.new" && mv -f -- "$command.new" "$command"; then exit; fi
+rm -f -- "$command.new"
+exit 1
+"#
+
+const BLOCKED: str = r#"#!/bin/sh
+cat >&2 <<'END'
+@COMMAND@: the install script of @NAME@ did not run, and it puts the program here. Allow it:
+  npm install -g --allow-scripts=@NAME@ @NAME@
+  pnpm add -g --allow-build=@NAME@ @NAME@
+END
+exit 127
+"#
+
+const NODE: str = r#"#!/usr/bin/env node
+// Starts @COMMAND@ of the npm package @NAME@ from the package for this platform. Made by dev-npm.
+"use strict";
+const { spawn } = require("child_process");
+const { existsSync } = require("fs");
+const { signals } = require("os").constants;
+const { isatty } = require("tty");
+
+const windows = process.platform === "win32";
+const packages = {
+@PACKAGES@
+};
+
+function program() {
+  const names = packages[`${process.platform}-${process.arch}`];
+  if (!names) {
+    console.error(`@COMMAND@: runs only on @PLATFORMS@, and this is ${process.platform}-${process.arch}.`);
+    return;
+  }
+  for (const name of names) {
+    try {
+      // The version in the path lets this pass by a package of another version.
+      return require.resolve(`${name}/@VERSION@/@COMMAND@${windows ? ".exe" : ""}`);
+    } catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error;
+    }
+  }
+  console.error(`@COMMAND@: the package ${names[0]}@@VERSION@ is missing. Install it with \`npm install -g --include=optional @NAME@\`.`);
+}
+
+const file = program();
+if (!file) process.exit(127);
+
+let child;
+// A terminal sends these to the program itself, and so does the console of Windows.
+const shared = windows || [0, 1, 2].some((stream) => isatty(stream)) ? ["SIGINT", "SIGQUIT", "SIGBREAK"] : [];
+const passed = ["SIGHUP", "SIGINT", "SIGQUIT", "SIGBREAK", "SIGTERM", "SIGUSR1", "SIGUSR2"].filter((name) => name in signals);
+for (const name of passed) process.on(name, () => shared.includes(name) || child.kill(name));
+child = spawn(file, process.argv.slice(2), { stdio: "inherit" });
+child.on("error", (error) => {
+  console.error(`@COMMAND@: cannot start ${file}: ${error.message}`);
+  process.exit(126);
+});
+child.on("exit", (status, signal) => {
+  if (signal === null) process.exit(status);
+  for (const name of passed) process.removeAllListeners(name);
+  // Node ignores some signals, such as SIGPIPE. Then the status says what happened, as in a shell.
+  process.exitCode = 128 + signals[signal];
+  if (!windows) process.kill(process.pid, signal);
+});
+"#
+
+fn fill(text: str, start: Launch) -> str {
+    text.replace("@NAME@", start.name).replace("@VERSION@", start.version).replace("@COMMAND@", start.command).replace("@PLATFORMS@", std.text.join(start.platforms, ", "))
+}
+
+/// The packages of `start` for the system and processor `machine`. The static program comes first.
+fn names_for(start: Launch, machine: str) -> Vec<str> {
+    ["${start.name}-$machine$libc" for libc in ["", "-gnu", "-musl"] if start.platforms.contains("$machine$libc")]
+}
+
+/// The systems and processors that have a program.
+fn machines_of(start: Launch) -> Vec<str> {
+    [machine.clone() for machine in ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"] if !names_for(start, machine).is_empty()]
+}
+
+/// The packages that can hold a program for `machine`, in the order in which a launcher looks.
+fn candidates_for(start: Launch, machine: str) -> Vec<str> {
+    let names = names_for(start, machine)
+    // Apple silicon runs both, and the package manager can run on the other one than the shell.
+    let other = match machine {
+        "darwin-x64" => "darwin-arm64",
+        "darwin-arm64" => "darwin-x64",
+        _ => return names,
+    }
+    for name in names_for(start, other) { names.push(name.clone()) }
+    names
+}
+
+/// The file that a program for glibc needs, if `start` has one for each C library on `machine`.
+fn loader_for(start: Launch, machine: str) -> Option<str> {
+    if !(start.platforms.contains("$machine-gnu") && start.platforms.contains("$machine-musl")) { return .None }
+    .Some(if machine == "linux-x64" { "/lib64/ld-linux-x86-64.so.2" } else { "/lib/ld-linux-aarch64.so.1" })
+}
+
+/// The names of `machine` for the C library musl first.
+fn musl_first(start: Launch, machine: str) -> Vec<str> {
+    ["${start.name}-$machine$libc" for libc in ["", "-musl", "-gnu"] if start.platforms.contains("$machine$libc")]
+}
+
+/// The branches of `case` in `FIND`.
+fn shell_cases(start: Launch) -> str {
+    let lines: Vec<str> = []
+    for machine in machines_of(start) {
+        let uname = match machine {
+            "linux-x64" => "Linux x86_64",
+            "linux-arm64" => "Linux aarch64",
+            "darwin-x64" => "Darwin x86_64",
+            _ => "Darwin arm64",
+        }
+        lines.push("\t\"$uname\")\n\t\tnames=\"${std.text.join(candidates_for(start, machine), " ")}\"")
+        if loader_for(start, machine) is .Some(loader) { lines.push("\t\t[ -e $loader ] || names=\"${std.text.join(musl_first(start, machine), " ")}\"") }
+        lines.push("\t\t;;")
+    }
+    std.text.join(lines, "\n")
+}
+
+fn js_list(names: Vec<str>) -> str { "[${std.text.join(["\"$name\"" for name in names], ", ")}]" }
+
+/// The members of `packages` in `NODE`.
+fn node_packages(start: Launch) -> str {
+    let lines: Vec<str> = []
+    for machine in machines_of(start) {
+        let names = js_list(candidates_for(start, machine))
+        if loader_for(start, machine) is .Some(loader) { names = "existsSync(\"$loader\") ? $names : ${js_list(musl_first(start, machine))}" }
+        lines.push("  \"$machine\": $names,")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The same for a script with `FIND`.
+fn fill_shell(text: str, start: Launch) -> str { fill(text.replace("@FIND@", FIND.replace("@CASES@", shell_cases(start)).trim()), start) }
+
+/// The files for `launcher`. The first one is the command.
+// @mara implements REQ-NPM-LAUNCHERS
+// @mara implements REQ-NPM-TRANSPARENT
+// @mara implements REQ-NPM-MISSING
+// @mara implements ADR-NPM-LAUNCHER-CHOICE
+fn launcher_files(launcher: Launcher, start: Launch) -> Vec<Made> {
+    match launcher {
+        .Shell => [Made { path: "${start.command}.sh", text: fill_shell(SHELL, start), is_program: true }],
+        .Node => [Made { path: "${start.command}.cjs", text: fill(NODE.replace("@PACKAGES@", node_packages(start)), start), is_program: true }],
+        .Direct => [Made { path: "bin/${start.command}", text: fill(BLOCKED, start), is_program: true }, Made { path: "install.sh", text: fill_shell(INSTALL, start), is_program: false }],
+    }
+}

@@ -242,7 +242,7 @@ fn verify_one(client: Client, name: str, version: str, end: u64) -> str needs { 
 /// lack an optional package without a word. So what fails is tried once more, after all others.
 // @mara implements REQ-NPM-VERIFY
 pub fn verify(settings: Settings, version: str, names: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
-    let wanted = if names.is_empty() { settings.mains.clone() } else { names.clone() }
+    let wanted = if names.is_empty() { [package.name.clone() for package in settings.declared] } else { names.clone() }
     if wanted.is_empty() { fail failure("dev.toml names no package. Name them after the version, or add [[extension.npm.package]] with name = \"@me/tool\".") }
     check_client(settings.client)?
     let end = std.sys.Clock.now() + LONGEST_WAIT
