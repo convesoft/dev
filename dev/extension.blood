@@ -1,0 +1,50 @@
+/// Runs a program `dev-NAME` as the subcommand `NAME`, as Git and Cargo do.
+namespace dev.extension
+
+/// The name in `raw`, the first word after `dev`, if an extension can have it.
+fn name_of(raw: std.bytes.Bytes) -> Option<str> {
+    let name = raw.to_str() catch { std.Malformed { .. } => return .None }
+    // With a slash, the name could lead to a file outside the PATH.
+    if name.contains("/") || dev.config.is_own_command(name) { return .None }
+    dev.config.check_name("extension", "the call", name) catch { dev.config.Invalid { .. } => return .None }
+    .Some(name)
+}
+
+/// Whether the repository around the directory `cwd` declares the task `name`. There can be no
+/// repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
+fn is_task(name: str, cwd: str) -> bool needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let _ = dev.config.find_root(cwd) catch {
+        dev.config.Invalid { .. } => return false
+        std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    for task in dev.config.load(cwd)?.tasks { if task.name == name { return true } }
+    false
+}
+
+/// Becomes the extension that `raw`, the words after `dev`, names. Returns if there is none, or if
+/// `dev` or the repository has a command of that name.
+///
+/// Call it before `dev` changes its signals, environment or directory, because the extension keeps them.
+// @mara implements REQ-EXTENSION
+// @mara implements ADR-EXTENSION
+pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { dev.config.Invalid, dev.execute.Stopped, std.sys.IoError } {
+    if raw.is_empty() { return }
+    let .Some(name) = name_of(raw[0]) else { return }
+    let program = "dev-$name"
+    let cwd = std.sys.cwd()?
+    // Most calls name a task and end here, so they read `dev.toml` only once.
+    let .Some(file) = dev.execute.locate(program, cwd, dev.execute.search_path(.None)) else { return }
+    if is_task(name, cwd)? { return }
+    let words = raw.clone()
+    words[0] = dev.execute.bytes(program)
+    provide { std.mem.Arena } {
+        try {
+            let _ = dev.process.Libc.execv(std.ffi.CStr.from_bytes(file.into_bytes())?, dev.process.pointers(words)?)?
+        } catch {
+            std.os.Errno { code } => std.sys.Stdio.eprintln(if code == std.os.ENOENT { "dev: cannot start $program, because the interpreter in its first line does not exist" } else { "dev: cannot start $program (error $code)" })
+            // Only a NUL byte does this, and no argument of a process can hold one.
+            std.Malformed { .. } => std.sys.Stdio.eprintln("dev: cannot start $program, because a word has a NUL byte")
+        }
+    }
+    fail dev.execute.Stopped { status: 126 }
+}

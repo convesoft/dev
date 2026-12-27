@@ -49,6 +49,8 @@ dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
 ```
 
+A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
+
 `dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
 
 ## Install

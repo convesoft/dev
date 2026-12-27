@@ -34,7 +34,7 @@ An adapter reads a JSON request on standard input and writes a JSON answer on st
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-EXTENSION |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -72,7 +72,7 @@ An adapter supplies what a plain command cannot, and `dev` contains no knowledge
 | Type | Decision |
 | --- | --- |
 | ID | ADR-EXTENSION |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-EXTENSION](#01MAVT4AXP2V3KQ5YGHK22JHXT) |
 
 Programs such as `dev-npm` can be called as `dev npm`, as with Git and Cargo. `dev` knows only the pattern of the name, and nothing about npm.
