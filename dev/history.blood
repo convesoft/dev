@@ -131,7 +131,7 @@ pub fn read(root: str, pattern: dev.version.Pattern, own: Option<str>) -> Histor
     // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
     let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     let problem = try {
-        let remote = dev.affected.known_remote(root)?
+        let remote = dev.changes.known_remote(root)?
         let shallow = std.text.from_utf8_lossy(answer(root, ["rev-parse", "--is-shallow-repository"])?.out).trim()
         if shallow != "false" {
             let fetch: Vec<str> = ["git", "fetch", "--no-prune", "--unshallow", "--tags"]

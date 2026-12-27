@@ -23,7 +23,6 @@ pub struct Need { pub task: str, pub variant: Option<str> }
 @derive(std.Eq, std.Show)
 pub struct Settings {
     pub run: Option<Vec<Command>>,
-    pub affected: Option<Vec<Command>>,
     pub args: Vec<str>,
     pub env: Vec<Variable>,
     pub cwd: Option<str>,
@@ -55,16 +54,13 @@ pub struct Config { pub root: str, pub tasks: Vec<Task>, pub setup: Option<Setup
 
 /// The settings of `variant` combined with those of its task.
 // @mara implements REQ-VARIANT-KEYS
-// @mara implements REQ-AFFECTED-COMMAND
 pub fn combine(task: Settings, variant: Settings) -> Settings {
     let out = task.clone()
     if variant.run.is_some() {
-        // The args and the affected command of the task belong to the command that is replaced.
+        // The args of the task belong to the command that is replaced.
         out.run = variant.run.clone()
-        out.affected = .None
         out.args = []
     }
-    if variant.affected.is_some() { out.affected = variant.affected.clone() }
     for arg in variant.args { out.args.push(arg.clone()) }
     // The last value of a variable counts.
     for variable in variant.env { out.env.push(variable.clone()) }

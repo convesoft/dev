@@ -1,0 +1,43 @@
+namespace dev.changes
+
+fn run_git(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+    let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"]
+    for word in words { all.push(word.clone()) }
+    std.text.from_utf8(dev.checkout.ask(dir, all)?)?.trim()
+}
+
+// @mara verifies REQ-AFFECTED-CHANGES
+// @mara verifies REQ-AFFECTED-BASE
+test "base and has_changes compare a working tree with its base commit" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("changes")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
+        let remote = std.path.join(root, "remote")
+        let clone = std.path.join(root, "clone")
+        std.sys.Fs.make_dir_all(remote)?
+        std.sys.write_text(std.path.join(remote, "file"), "one\n")?
+        std.sys.write_text(std.path.join(remote, ".gitignore"), "ignored\n")?
+        let _ = run_git(remote, ["init", "-q"])?
+        let _ = run_git(remote, ["add", "-A"])?
+        let _ = run_git(remote, ["commit", "-qm", "first"])?
+        let first = run_git(remote, ["rev-parse", "HEAD"])?
+        let _ = run_git(root, ["clone", "-q", remote, clone.clone()])?
+
+        assert known_remote(clone)? == .Some("origin")
+        assert base(clone, .None)? == first
+        assert base(clone, .Some("HEAD"))? == first
+        assert !has_changes(clone, .Some(first.clone()))?
+        assert !has_changes(clone, .None)?
+
+        std.sys.write_text(std.path.join(clone, "ignored"), "")?
+        assert !has_changes(clone, .Some(first.clone()))?
+
+        std.sys.write_text(std.path.join(clone, "file"), "two\n")?
+        assert has_changes(clone, .Some(first.clone()))?
+        assert has_changes(clone, .None)?
+
+        let bad = try base(clone, .Some("gone"))
+        assert bad.is_err()
+    }
+}

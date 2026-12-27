@@ -1,11 +1,11 @@
 /// Asks Git what changed since a base commit.
-namespace dev.affected
+namespace dev.changes
 
 /// Git cannot say what changed. `message` says why.
 pub struct Unknown { pub message: str }
 
 /// The line that `git` prints when it runs with `words` in `dir`.
-fn line_of(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+priv fn line_of(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     std.text.from_utf8(dev.checkout.ask(dir, words)?)?.trim()
 }
 
@@ -19,22 +19,23 @@ pub fn known_remote(dir: str) -> Option<str> needs { std.sys.Env, std.sys.Proces
 }
 
 /// The remote whose default branch counts.
-fn remote_of(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+priv fn remote_of(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     let .Some(name) = known_remote(dir)? else { fail dev.checkout.Refused { message: "the repository has no remote" } }
     name
 }
 
 /// The commit that `revision` names.
-fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+priv fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     // The ending would change the meaning of a revision such as `:/text`, so it follows the ID.
     let id = line_of(dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", revision.clone()])?
     line_of(dir, ["rev-parse", "--verify", "--quiet", "$id^{commit}"])?
 }
 
-/// The full ID of the merge base of `HEAD` and `from`, for the repository that holds `root`.
+/// The full ID of the merge base of `HEAD` and `revision` (or the default branch of the remote),
+/// for the repository that holds `root`.
 // @mara implements REQ-AFFECTED-CHANGES
 // @mara implements REQ-AFFECTED-BASE
-pub fn base(root: str, from: dev.call.Base) -> str needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+priv fn base(root: str, revision: Option<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
     // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
     let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     let remote = "<remote>"
@@ -44,16 +45,15 @@ pub fn base(root: str, from: dev.call.Base) -> str needs { std.sys.Env, std.sys.
             fail dev.checkout.Refused { message: "this is a shallow clone, and its history can lack the merge base. Run git fetch --unshallow first" }
         }
         let _ = commit_of(root, "HEAD") catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "HEAD has no commit yet" }, _ => ? }
-        let name = match from {
-            .Revision { name } => name.clone(),
-            .DefaultBranch => {
-                remote = remote_of(root)?
-                "refs/remotes/$remote/HEAD"
-            }
+        let name = if revision is .Some(given) {
+            given.clone()
+        } else {
+            remote = remote_of(root)?
+            "refs/remotes/$remote/HEAD"
         }
         // Git also looks for a tag with the name of a missing branch, so the default branch is read as it is.
         let commit = try {
-            commit_of(root, if from == (.DefaultBranch) { line_of(root, ["show-ref", "--verify", "--hash", name.clone()])? } else { name.clone() })?
+            commit_of(root, if revision.is_none() { line_of(root, ["show-ref", "--verify", "--hash", name.clone()])? } else { name.clone() })?
         } catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "$name names no commit" }, _ => ? }
         return line_of(root, ["merge-base", "HEAD", commit]) catch { dev.checkout.Refused { .. } => fail dev.checkout.Refused { message: "HEAD and $name have no merge base" }, _ => ? }
     } catch {
@@ -79,7 +79,7 @@ fn asked(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std
 }
 
 /// The submodules of the working tree `top` that have a checkout.
-fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     let out: Vec<str> = []
     // An entry is "MODE ID STAGE<TAB>PATH", and only a submodule has this mode.
     let mode = std.bytes.of_str("160000 ")

@@ -41,10 +41,9 @@ assets = ["dist/*.tar.gz"]
 dev list                       # the tasks of this repository
 dev test my_test               # arguments go to the command
 dev build --variant release
+dev test --variant affected    # any named variant of a task
 dev checks                     # everything it needs, with a list of results
 dev checks --plan              # what that would run
-dev test --affected            # only if something changed since the remote's default branch
-dev test --affected --base main  # the same for another branch, or without a remote
 dev exec cargo test slots      # any command, in the queue of this machine
 dev status                     # what runs and waits on this machine
 dev setup                      # prepares a new checkout

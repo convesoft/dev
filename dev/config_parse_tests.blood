@@ -29,7 +29,6 @@ test "every key of a valid file is read" {
 
         [task.test]
         run = "cargo test"
-        affected = "nx affected --base={base}"
         args = ["--locked", "a b"]
         env = { A = "1", B = "" }
         cwd = "core"
@@ -58,7 +57,6 @@ test "every key of a valid file is read" {
     """)?
     let release = Settings {
         run: .Some([command(["cargo", "build"]), command(["cargo", "test", "{args}"])]),
-        affected: .None,
         args: ["--release"],
         env: [Variable { name: "A", value: "2" }],
         cwd: .Some("."),
@@ -67,7 +65,6 @@ test "every key of a valid file is read" {
     }
     let settings = Settings {
         run: .Some([command(["cargo", "test"])]),
-        affected: .Some([command(["nx", "affected", "--base={base}"])]),
         args: ["--locked", "a b"],
         env: [Variable { name: "A", value: "1" }, Variable { name: "B", value: "" }],
         cwd: .Some("core"),
@@ -301,25 +298,12 @@ test "args need a command that gets them" {
     assert read("[task.a]\nrun = \"b\"\n$args[task.a.variant.v]\n$two")?.tasks.len() == 1
 }
 
-// @mara verifies REQ-AFFECTED-COMMAND
-test "affected needs a run, and a command that gets the args" {
-    let missing = "has affected but no run"
-    refuses("[task.a]\naffected = \"b\"", "task.a", missing)
-    refuses("[task.a]\nneeds = [\"b\"]\naffected = \"b\"", "task.a", missing)
-    refuses("[task.a]\naffected = \"b\"\n[task.a.variant.v]\nrun = \"c\"", "task.a", missing)
-    refuses("[task.a.variant.v]\naffected = \"b\"", "task.a.variant.v", missing)
-    refuses("[task.a]\nrun = \"b\"\naffected = []", "task.a.affected", "is an empty list")
-
-    let run = "[task.a]\nrun = \"b\"\n"
-    let two = "affected = [\"c\", \"d\"]\n"
-    let args = "args = [\"e\"]\n"
-    let several = "has args and several commands"
-    refuses("$run$two$args", "task.a.affected", several)
-    refuses("$run$two[task.a.variant.v]\n$args", "task.a.variant.v.affected", several)
-    refuses("$run$args[task.a.variant.v]\n$two", "task.a.variant.v.affected", several)
-
-    assert read("$run$two[task.a.variant.v]\nrun = \"f\"\n$args")?.tasks.len() == 1
-    assert read("$run$args[task.a.variant.v]\naffected = [\"c\", \"d {args}\"]")?.tasks.len() == 1
+// @mara verifies REQ-CONFIG-VALID
+test "affected is refused with the variant to write instead" {
+    refuses("[task.test]\nrun = \"a\"\naffected = \"b\"", "task.test", "[task.test.variant.affected]")
+    refuses("[task.test]\nrun = \"a\"\naffected = \"b\"", "task.test", "dev test --variant affected")
+    refuses("[task.test]\nrun = \"a\"\n[task.test.variant.fast]\naffected = \"b\"", "task.test.variant.fast", "[task.test.variant.fast-affected]")
+    refuses("[task.test]\nrun = \"a\"\n[task.test.variant.fast]\naffected = \"b\"", "task.test.variant.fast", "dev test --variant fast-affected")
 }
 
 // @mara verifies REQ-RELEASE-SECTION
