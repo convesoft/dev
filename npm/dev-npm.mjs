@@ -142,11 +142,9 @@ function readTarball(file) {
 	const { name, version } = manifest;
 	if (!isName(name)) throw new Failure(`${file} has no valid package name.`);
 	if (manifest.private) throw new Failure(`${name} is private, so npm would refuse it.`);
-	// npm prefers this field to the option --tag.
-	if (manifest.tag !== undefined) throw new Failure(`${name} has the field "tag" in its package.json, which would replace the dist-tag. Remove it.`);
 	// Some versions of npm, such as 10.2, prefer these to the options of the command.
 	for (const [key, value] of Object.entries(manifest.publishConfig ?? {})) {
-		const same = key === "access" ? value === "public" : key.endsWith("registry") ? `${value}`.replace(/\/*$/, "/") === REGISTRY : key !== "tag";
+		const same = key === "access" ? value === "public" : key.endsWith("registry") ? `${value}`.replace(/\/*$/, "/") === REGISTRY : true;
 		if (!same) throw new Failure(`${name} has "${key}": ${JSON.stringify(value)} in the publishConfig of its package.json, which could replace what dev-npm sets. Remove it.`);
 	}
 	const dependencies = Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies });
@@ -155,6 +153,8 @@ function readTarball(file) {
 		name,
 		version,
 		integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+		// npm prefers the field `tag` to the option --tag, and some versions also prefer publishConfig.
+		tags: [manifest.tag, manifest.publishConfig?.tag].filter((tag) => tag !== undefined),
 		// An alias, such as "npm:other@1.2.3", names the package in its value.
 		needs: dependencies.map(([key, wanted]) => /^npm:(@?[^@]+)/i.exec(wanted)?.[1] ?? key),
 	};
@@ -229,6 +229,10 @@ async function publish(version, directory, dryRun) {
 		tarball.shown = found;
 		// A tag never moves to a lower version.
 		tarball.tag = !found && current && isLower(version, current) ? "old" : channel;
+		const other = tarball.tags.find((tag) => tag !== tarball.tag);
+		if (!found && other !== undefined) {
+			throw new Failure(`${tarball.name} names the dist-tag ${JSON.stringify(other)} in its package.json, which could replace "${tarball.tag}". Remove it.`);
+		}
 	}
 
 	// npm can take a while to show a new version.

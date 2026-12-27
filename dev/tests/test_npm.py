@@ -521,9 +521,7 @@ class Publish(NpmTest):
         self.refuses("d.tgz has no valid package name.")
         self.write_tarball("d", "other", private=True)
         self.refuses("other is private")
-        self.write_tarball("d", "other", tag="beta")
-        self.refuses('other has the field "tag"')
-        for key, value in (("tag", "beta"), ("access", "restricted"), ("registry", "https://else.invalid/"), ("@me:registry", "https://else.invalid/")):
+        for key, value in (("access", "restricted"), ("registry", "https://else.invalid/"), ("@me:registry", "https://else.invalid/")):
             self.write_tarball("d", "other", publishConfig={key: value})
             self.refuses(f'other has "{key}": "{value}" in the publishConfig')
         self.write_tarball("d", "node_modules")
@@ -541,6 +539,23 @@ class Publish(NpmTest):
         self.tarballs.rmdir()
         self.refuses("Cannot read")
         self.assertEqual(self.calls(), [])
+
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_package_cannot_name_another_tag(self):
+        for fields in ({"tag": "latest"}, {"publishConfig": {"tag": "latest"}}):
+            with self.subTest(fields=fields):
+                self.clear()
+                self.reset()
+                self.write_tarball("a", "tool", **fields)
+                ran = self.publish()
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                # A lower version gets another tag than the one it names.
+                self.reset()
+                self.put("tool", "2.0.0")
+                self.refuses('tool names the dist-tag "latest" in its package.json, which could replace "old"')
+        self.reset()
+        self.write_tarball("a", "tool", tag="beta")
+        self.refuses('tool names the dist-tag "beta" in its package.json, which could replace "latest"')
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_publish_takes_what_npm_takes(self):

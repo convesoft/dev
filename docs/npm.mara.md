@@ -87,7 +87,7 @@ Without the package for its platform in exactly its own version, or on a platfor
 
 `dev-npm publish` publishes every tarball in a directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
 
-It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another dist-tag, access or registry, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
+It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another access, registry or dist-tag than the program uses, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
 
 A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
 
