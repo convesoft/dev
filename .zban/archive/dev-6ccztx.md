@@ -31,3 +31,15 @@ With a settings file, `dev` queues shared and exclusive tasks itself. Without on
 Proof: `scripts/test.sh` (240 passed, 0 skipped, 311 tests in the source), `scripts/check.sh` and `scripts/check-assumptions.sh` pass. The tests for blocked signals fail without the two changes for them.
 
 Tried or ruled out: sharing the ticket files with Berth 0.1.0 worked in both directions in a test, but the operator decided on 2026-12-27 that the queue has no dependency on Berth.
+
+## Review of a8a3e60
+
+1. Fixed: the number of a ticket came again when the queue was empty, so a process left behind by one command took the slot of the next for its own. The number is now the time since boot in nanoseconds, or one more than the highest in the queue. Ruled out: the last number in the file `lock`, because a missing or damaged number needs a second rule.
+2. Kept, and stated in REQ-QUEUE-ORDER: shared tasks that may start at once do so up to one poll apart. A strict order would let one suspended waiter block all.
+3. The product was right and the test was wrong. dash clears its signal mask when it starts a program. Built from source (0.5.12), it ends by a blocked SIGHUP in a direct call too, and gave the 129 of CI in the old test. The test now uses a command that keeps its mask, and checks that the signal reaches it.
+4. Fixed: `dev doctor` uses the PATH that the machine gives to queued commands, unless `dev.toml` sets one.
+5. Fixed: `is_slice` in `dev/machine.blood` refuses what systemd does not accept as the name of a slice.
+6. Declined: SIGINT during the last look with `wait_exclusive_secs = 0`, while another process holds the lock for long, can wait up to 3 seconds.
+7. Fixed: the umask of the caller no longer counts for the directory and the file `lock`. The directory had the same problem.
+
+Proof: the tests for 1, 4 and 7 fail with the program of a8a3e60 merged with `main`. The queue tests also pass with dash as `sh`.

@@ -52,10 +52,11 @@ fn locate(program: str, cwd: str, path: std.bytes.Bytes) -> Option<std.path.OsPa
     .None
 }
 
-/// Those of `programs` that a task with the shared variables `env` would not find from `root`.
+/// Those of `programs` that a queued task with the shared variables `env` would not find from `root`,
+/// on a machine that adds the variables `machine`.
 // @mara implements REQ-DOCTOR
-pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
-    let path = search_path(declared_path(env))
+pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, machine: Vec<dev.config.Variable>, root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let path = search_path(path_of(env, machine))
     let out: Vec<str> = []
     for program in programs { if locate(program, root, path).is_none() { out.push(program.clone()) } }
     out
@@ -114,7 +115,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
         .Ok(.None) => {}
         .Ok(.Some(settings)) => {
             env = settings.env.clone()
-            if !can_start(step, argv, path_of(step, env)) { return Share { ticket: .None, env, is_queued: true } }
+            if !can_start(step, argv, path_of(step.env, env)) { return Share { ticket: .None, env, is_queued: true } }
             try {
                 return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task: dev.config.label(step.task, step.variant), command: dev.call.to_shell(argv) })?), env, is_queued: true }
             } catch {
@@ -133,9 +134,9 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> S
     Share { ticket: .None, env, is_queued: true }
 }
 
-/// The PATH that the task or the machine sets. That of the task wins.
-fn path_of(step: dev.plan.Step, machine: Vec<dev.config.Variable>) -> Option<str> {
-    let own = declared_path(step.env)
+/// The PATH that the variables `task` of a task or those of the machine set. That of the task wins.
+fn path_of(task: Vec<dev.config.Variable>, machine: Vec<dev.config.Variable>) -> Option<str> {
+    let own = declared_path(task)
     if own.is_some() { own } else { declared_path(machine) }
 }
 
@@ -202,7 +203,7 @@ fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes
     for command in step.commands {
         left -= 1
         let given = share(signals, step, command.words) catch { NotStarted { ended } => return ended }
-        let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step, given.env), cwd: step.cwd.clone() }
+        let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning)
         given.release()
         let .Ok(outcome) = ran else {

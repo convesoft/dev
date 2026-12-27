@@ -68,9 +68,10 @@ pub fn main() -> u8 {
                 .Doctor => {
                     let config = declared()?
                     // @mara implements REQ-DOCTOR
-                    let missing = dev.execute.missing(config.programs, config.env, config.root)
-                    for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
                     let machine = try dev.machine.load()
+                    let added: Vec<dev.config.Variable> = if machine is .Ok(.Some(settings)) { settings.env.clone() } else { [] }
+                    let missing = dev.execute.missing(config.programs, config.env, added, config.root)
+                    for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
                     if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
                     if !missing.is_empty() || machine.is_err() { return 1 }
                     show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
