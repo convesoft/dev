@@ -12,9 +12,9 @@ args = ["--release"]
 
 `dev build` runs the plain task. `dev build --variant release` adds `--release`.
 
-These calls replace the command names that repositories register in `t3.json` today:
+These calls replace the command names that repositories registered in `t3.json`:
 
-| Name in `t3.json` | With `dev` |
+| Old name | With `dev` |
 | --- | --- |
 | `test:files` | `dev test <paths>` |
 | `test:affected` | `dev test --affected` |

@@ -8,7 +8,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 ## Commands
 
-`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI does that on each pull request and on `main`. Keep the copy in `t3.json` until the agent skills read `dev list --json`.
+`dev.toml` declares these, and `dev list` shows them. Without `dev`, call the scripts. CI does that on each pull request and on `main`.
 
 | Command | Script | Time | Checks |
 | --- | --- | --- | --- |
