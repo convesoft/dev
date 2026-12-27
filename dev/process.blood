@@ -17,6 +17,7 @@ pub extern service Libc {
     fn prctl(op: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     fn getpgrp() -> i32 = "getpgrp";
     fn getpid() -> i32 = "getpid";
+    fn umask(mode: u32) -> u32 = "umask";
     fn raise(sig: i32) -> i32 = "raise";
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";

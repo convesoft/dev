@@ -11,6 +11,9 @@
 /// - Tickets are numbered in the order of arrival. They are created and change their state only under
 ///   an exclusive `flock` on the file `lock`, which lasts for a few system calls. Whoever holds it
 ///   deletes the tickets of dead processes. A new ticket gets its name when it is complete and locked.
+/// - The number of a ticket is the time since the machine started, in nanoseconds, or one more than the
+///   highest number in the queue if that is later. So no name comes again while the machine runs, and a
+///   process that a finished command left behind cannot take the slot of a later one for its own.
 /// - A waiting `dev` looks at the queue every 100 ms, because nothing tells it that a lock is gone.
 namespace dev.queue
 
@@ -226,12 +229,25 @@ fn place_of(entries: Vec<Entry>, sequence: u64) -> Option<str> {
     .None
 }
 
+/// The number of a new ticket, if `last` is the highest one in the queue. The caller holds the lock.
+/// The clock needs no file that could be lost or damaged.
+// @mara implements REQ-NESTED-SLOT
+fn number_after(last: u64) -> u64 { std.num.max(std.perf.now_ns(), last + 1) }
+
+/// Opens the file `path` in `dir`, and creates what is missing. The umask of the caller could take away
+/// rights that every later call needs, so it does not count here.
+fn open_lock(dir: str, path: str) -> std.os.Fd needs { std.sys.Fs, dev.process.Libc } fails { Unavailable } {
+    let usual = dev.process.Libc.umask(0o077)
+    defer { let _ = dev.process.Libc.umask(usual) }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot create $dir: $kind" } }
+    std.sys.Fs.open(path, .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot open $path: $kind" } }
+}
+
 /// Takes the lock of the queue in `dir`, and creates the directory if needed. Closing the file gives
 /// the lock back.
 fn lock(dir: str) -> std.os.Fd needs { std.sys.Fs, dev.process.Libc } fails { Unavailable } {
     let path = std.path.join(dir, "lock")
-    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot create $dir: $kind" } }
-    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot open $path: $kind" } }
+    let file = open_lock(dir, path)?
     errdefer { std.sys.Fs.close_quiet(move file) }
     let deadline = std.perf.now_ns() + LOCK_NS
     loop {
@@ -289,7 +305,7 @@ fn enqueue(dir: str, slots: u64, exclusive: bool, work: Work) -> Placed needs { 
     let mutex = lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
-    let sequence = found.last + 1
+    let sequence = number_after(found.last)
     found.entries.push(Entry { sequence, pid: 0, state: .Waiting, exclusive, work: work.clone(), since: std.time.Timestamp { ns: 0 } })
     let starts = may_start(found.entries, sequence, slots)
     // The one that nobody can read may be running.

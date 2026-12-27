@@ -84,12 +84,26 @@ fn size_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
     text
 }
 
+/// Whether systemd accepts `name` for a slice. A dash separates the slices above it, so none stands
+/// at an end or next to another. Only the root slice is `-.slice`.
+fn is_slice(name: str) -> bool {
+    if name == "-.slice" { return true }
+    if !name.ends_with(".slice") || name.len() > 255 { return false }
+    let stem = name[0..name.len() - ".slice".len()]
+    if stem.is_empty() || stem.starts_with("-") || stem.ends_with("-") || stem.contains("--") { return false }
+    let others = std.bytes.of_str(":-_.\\")
+    for i in 0..stem.len() {
+        let c = stem.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !letter && !others.contains(c) { return false }
+    }
+    true
+}
+
 fn slices_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
     let slices = dev.config.texts_of(at, value)?
     for slice in slices {
-        if !slice.ends_with(".slice") || slice == ".slice" || slice.contains("/") {
-            fail dev.config.invalid(at, "has the entry \"$slice\". Name a slice of systemd, such as \"app-example.slice\".")
-        }
+        if !is_slice(slice) { fail dev.config.invalid(at, "has the entry \"$slice\". Name a slice of systemd, such as \"app-example.slice\".") }
     }
     slices
 }

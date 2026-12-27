@@ -29,11 +29,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
       - name: Check that npm has the packages
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if problem="$(scripts/check-npm.sh 2>&1)"; then exit; fi
+          if problem="$(node npm/dev-npm.mjs check @convesoft/dev-linux-x64 @convesoft/dev-linux-arm64 \
+            @convesoft/dev @convesoft/dev-npm 2>&1)"; then exit; fi
           if [ "$DRY_RUN" = true ]; then
             echo "::warning::This could not be published. $problem"
           else
@@ -108,8 +113,10 @@ jobs:
         run: |
           version="$(scripts/version.sh)"
           npm install --global --offline --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
-            "dist/npm/convesoft-dev-$version.tgz" "dist/npm/convesoft-dev-$PLATFORM-$version.tgz"
+            "dist/npm/convesoft-dev-$version.tgz" "dist/npm/convesoft-dev-$PLATFORM-$version.tgz" \
+            "dist/npm/convesoft-dev-npm-$version.tgz"
           [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
+          [ "$("$RUNNER_TEMP/npm/bin/dev-npm" --version)" = "dev-npm $version" ]
       - run: DEV="$RUNNER_TEMP/npm/bin/dev" scripts/test.sh test_processes
 
   # The steps of the job publish, without the right to publish.
@@ -135,7 +142,7 @@ jobs:
           (cd dist/release && sha256sum -c SHA256SUMS)
           mkdir dist/program
           tar -xzf dist/release/dev-*-linux-x86_64.tar.gz -C dist/program
-      - run: scripts/publish-npm.sh "$(scripts/version.sh)" dist/npm --dry-run
+      - run: node npm/dev-npm.mjs publish "$(scripts/version.sh)" dist/npm --dry-run
       - if: ${{ github.ref == 'refs/heads/main' }}
         run: dist/program/dev release publish --dry-run
         env:
@@ -148,7 +155,7 @@ jobs:
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     needs: [install, rehearse]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30 # npm can take minutes to show each package.
+    timeout-minutes: 75 # dev-npm waits up to 30 minutes for the platform packages, and then for the others.
     environment: release
     permissions:
       contents: write # The tag and the GitHub release
