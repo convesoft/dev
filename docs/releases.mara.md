@@ -28,6 +28,25 @@ A release takes three steps:
 2. Run `dev release apply` and open a release pull request, where the versions are reviewed.
 3. After the merge, build the files in `assets`, if there are any, and run `dev release publish`. If it stops, run it again on the same commit.
 
+### Explain a breaking change
+
+The release notes show what a breaking change asks of the user. Write it in the description of the pull request, after `BREAKING CHANGE:` at the start of a line. A squash merge must put the description into the commit message, which is a setting of the repository on GitHub.
+
+````markdown
+BREAKING CHANGE: `--affected` is gone. Replace it before you upgrade:
+
+- Locally, call `dev test --changed`.
+- In CI, name the branch too:
+
+  ```sh
+  dev test --changed --base origin/main
+  ```
+
+## Verification
+````
+
+The heading ends the text, so the notes leave out the rest of the description. [REQ-RELEASE-NOTES](#01MAVH8D6E8JZH90X8YJYCHXYR) says what else ends it.
+
 ### In GitHub Actions
 
 `dev release publish` works in a job on the default branch. It runs on each push, because a finished release is no error:
@@ -213,6 +232,8 @@ If the manifest version is `0.0.0`, `plan`, `apply` and `publish` say that this 
 The notes are Markdown. The title has the version and the date of the released commit, which is its committer date in UTC. So a rerun on another day writes the same notes. In a plan, it is the date of the current commit.
 
 The notes list every commit since the last release with its short hash, each once: first the breaking changes, then the features, the fixes and all others. The first three leave out the type and show the scope in bold. Everything else in a first line shows as it was written, except that `#12` stays a link, and an `@name` notifies nobody. The notes of a prerelease start at the last tag, which can be a prerelease too.
+
+Below a breaking change, the notes show the text after `BREAKING CHANGE:` or `BREAKING-CHANGE:`, indented. The text ends at a heading, at a line of three or more `-`, at a `Co-authored-by:` line, at a line such as `Signed-off-by: Name <address>` or `Cc: Name <address>` with an email address, at the next text of this kind, which follows it, or with the message. Lists, code blocks and code within a line keep their form, and these ends do not count inside a code block. Everything else shows as it was written, as in a first line. So no text can hide or change what follows it in the notes. A code block that nothing closes is no code block. In code, an `@name` stays as it is, because GitHub notifies nobody there.
 
 The last section thanks the authors of these commits and the people in the `Co-authored-by:` lines of their messages. It has each name once, in alphabetical order. As for a breaking change, such a line counts anywhere after the first one, but not if it is indented. Names with `[bot]` and addresses that start with `noreply@`, such as those of coding agents, are left out. So is a name that holds an email address, and a line with several addresses. For authors, the names in `.mailmap` count. A section without entries is missing.
 
