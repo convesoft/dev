@@ -33,8 +33,14 @@ pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sy
     let program = "dev-$name"
     let cwd = std.sys.cwd()?
     // Most calls name a task and end here, so they read `dev.toml` only once.
-    let .Some(file) = dev.execute.locate(program, cwd, dev.execute.search_path(.None)) else { return }
+    let found = dev.execute.locate(program, cwd, dev.execute.search_path(.None))
+    // The only extension that `dev` knows by name is its own. Another name can be a typing error.
+    if found.is_none() && name != "npm" { return }
     if is_task(name, cwd)? { return }
+    let .Some(file) = found else {
+        std.sys.Stdio.eprintln("dev: dev npm needs the program dev-npm, which is not on your PATH. To install it: npm install --global @convesoft/dev-npm")
+        fail dev.execute.Stopped { status: 2 }
+    }
     let words = raw.clone()
     words[0] = dev.execute.bytes(program)
     provide { std.mem.Arena } {

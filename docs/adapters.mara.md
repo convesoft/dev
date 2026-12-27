@@ -41,11 +41,11 @@ An adapter reads a JSON request on standard input and writes a JSON answer on st
 `dev NAME WORD...` runs the program `dev-NAME` from the caller's `PATH` if `NAME` is no command of `dev`, no reserved name and no declared task. `NAME` follows the rules for a task name and also contains no `/`.
 
 - The program gets every word after `NAME` byte for byte, also `--help`, `--`, the flags of `dev` and words that are not valid UTF-8.
-- It replaces `dev` in the same process. So the streams, the terminal, the signals and the exit status are its own.
+- It replaces `dev` in the same process. So the streams, the terminal, the signals and the exit status are its own. A standard stream that the caller closed is open on `/dev/null`, as for a task.
 - It runs in the caller's directory with the caller's environment. It gets nothing from `[env]` and does not wait in the queue.
 - It also runs where there is no `dev.toml`. If there is one that is not valid, `dev` reports that and starts nothing, because a task could have this name.
 
-Without such a program, the call fails like that of any undeclared task. If the program cannot start, `dev` says why and exits with 126.
+Without such a program, the call fails like that of any undeclared task. Only `dev npm` says how to install its program, and installs nothing itself. If the program cannot start, `dev` says why and exits with 126.
 
 ## Decisions
 
@@ -75,7 +75,7 @@ An adapter supplies what a plain command cannot, and `dev` contains no knowledge
 | Status | Accepted |
 | Justifies | [REQ-EXTENSION](#01MAVT4AXP2V3KQ5YGHK22JHXT) |
 
-Programs such as `dev-npm` can be called as `dev npm`, as with Git and Cargo. `dev` knows only the pattern of the name, and nothing about npm.
+Programs such as `dev-npm` can be called as `dev npm`, as with Git and Cargo. `dev` knows only the pattern of the name, and nothing about npm. The one name it knows is `dev-npm`, which this repository ships, to say how to install it.
 
 [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) is about repositories, and it still holds for them: `dev.toml` shows everything that a repository can do. An extension belongs to the machine or its package manager. What `dev NAME` does can therefore differ between two machines if no task has that name. Three rules keep this apart from the repository:
 

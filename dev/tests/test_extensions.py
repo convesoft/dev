@@ -148,6 +148,15 @@ class Extensions(DevTest):
         self.assertIn("no dev.toml", ran.stderr)
 
     # @mara verifies REQ-EXTENSION
+    def test_missing_npm_extension_says_how_to_install_it(self):
+        for folder in (".", self.outside):
+            ran = self.extension("npm", "publish", cwd=folder)
+            self.assertEqual((ran.returncode, ran.stdout), (2, ""))
+            self.assertIn("npm install --global @convesoft/dev-npm", ran.stderr)
+        self.repository(os.path.join(self.root, "named"), 'format = 1\n[task]\nnpm = "echo the task"\n')
+        self.assertIn("the task", self.extension("npm", "--plan").stdout)
+
+    # @mara verifies REQ-EXTENSION
     def test_no_path_can_be_built_from_the_name(self):
         os.makedirs(os.path.join(self.programs, "dev-a"), exist_ok=True)
         self.program("dev-a/b", "#!/bin/sh\necho extension\n")
