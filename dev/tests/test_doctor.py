@@ -2,7 +2,6 @@
 import os
 import pathlib
 import subprocess
-import tomllib
 
 from support import DevTest
 
@@ -101,9 +100,8 @@ class Limits(DevTest):
         self.assertEqual(valid, "dev.toml is valid")
         self.assertIn(str(self.file), about)
         self.assertIn("turns the queue on", about)
-        settings = tomllib.loads(file)
-        self.assertEqual(list(settings), ["slots", "memory_high", "memory_max", "project"])
-        self.assertIn("memory_high", settings["project"]["default"])
+        lines = [line for line in file.splitlines() if line and not line.startswith("#")]
+        self.assertEqual([line.split(" = ")[0] for line in lines], ["slots", "memory_high", "memory_max", "[project.default]", "memory_high"])
         # It is only printed.
         self.assertFalse(os.path.exists(self.home["HOME"]))
         # The printed file is valid and has no limit that is too high.

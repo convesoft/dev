@@ -238,7 +238,7 @@ On a machine without a settings file, `dev doctor` prints a complete one that fi
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-`dev doctor` warns if a `memory_high` or `memory_max` in the settings file is above what the machine has or a control group around `dev` allows, also if it is a percentage, and if there are more slots than CPU threads. Each warning names the key and a value that fits. A warning does not change the exit status. A missing ceiling and `infinity` give no warning.
+`dev doctor` warns if a `memory_high` or `memory_max` in the settings file is above what the machine has or a control group around `dev` allows, also if it is a percentage, if `memory_high` is above `memory_max`, and if there are more slots than CPU threads. Each warning names the key and a value that fits. A warning does not change the exit status. A missing ceiling and `infinity` give no warning.
 
 ---
 

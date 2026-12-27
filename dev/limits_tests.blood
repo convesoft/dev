@@ -31,7 +31,7 @@ test "the control groups around dev lower the limits" {
 test "dev accepts each suggested file and finds no problem in it" {
     for memory in [1u64, 2, 7, 15, 64, 2000] {
         for threads in [1u64, 3, 8, 256] {
-            for ceiling in [GIB, 9 * GIB + 1, NO_CEILING] {
+            for ceiling in [GIB / 2048, GIB, 9 * GIB + 1, NO_CEILING] {
                 for facts in [Facts { memory: memory * GIB + 12_345, threads, max: ceiling, high: NO_CEILING }, Facts { memory: memory * GIB, threads, max: NO_CEILING, high: ceiling }] {
                     let settings = dev.machine.parse(file_for(facts))?
                     std.test.assert_eq("$facts", std.text.join(problems(settings, facts), "; "), "")
@@ -57,6 +57,10 @@ test "a limit above the machine gets a better value" {
     assert found("[project.site]\nmemory_high = \"65G\"", LARGE)? == "in [project.site], memory_high is \"65G\", but $machine. Write memory_high = \"31457M\"."
     // A better value stays below a lower one that is right.
     assert found("memory_high = \"900G\"\nmemory_max = \"10G\"", LARGE)?.ends_with("Write memory_high = \"8192M\".")
+    // Both ceilings fit the machine, but not each other.
+    assert found("memory_high = \"60G\"\nmemory_max = \"900G\"", LARGE)? == "memory_high is \"60G\", which is above memory_max = \"49152M\". Write memory_high = \"39321M\".\nmemory_max is \"900G\", but $machine. Write memory_max = \"49152M\"."
+    assert found("memory_high = \"39321M\"\nmemory_max = \"49152M\"", LARGE)? == ""
+    assert found("memory_high = \"20G\"\nmemory_max = \"10G\"", LARGE)? == "memory_high is \"20G\", which is above memory_max = \"10240M\". Write memory_high = \"8192M\"."
 }
 
 // @mara verifies REQ-LIMITS-CHECKED
@@ -76,7 +80,7 @@ test "a limit that fits gives no warning" {
 
 // @mara verifies REQ-LIMITS-MEASURED
 test "the threads are those that the process may use" {
-    let cases: [(str, u64); 6] = [("0-31", 32), ("3", 1), ("0-3,8,10-11", 7), ("", 0), ("x", 0), ("4-1", 0)]
+    let cases: [(str, u64); 7] = [("0-18446744073709551615", 0), ("0-31", 32), ("3", 1), ("0-3,8,10-11", 7), ("", 0), ("x", 0), ("4-1", 0)]
     for (list, count) in cases { std.test.assert_eq(list, "${threads_in("Name:\tdev\nCpus_allowed:\tff\nCpus_allowed_list:\t$list\nThreads:\t1\n")}", "$count") }
     assert threads_in("") == 0
 }
@@ -117,6 +121,9 @@ test "the lowest ceiling around dev counts, but none of its own" {
         assert around("$MANAGER/dev.slice/dev-site.slice/dev-1-2.scope")? == "none none"
         // Nobody nests under `other.slice`, so this slice belongs to someone else.
         assert around("$MANAGER/other-dev.slice/one.scope")? == "4 none"
+        // Above the user manager, a slice with such a name does not belong to `dev`.
+        put("/sys/fs/cgroup/dev-ci.slice/memory.max", "${GIB}\n")?
+        assert around("/dev-ci.slice$MANAGER/dev.slice/one.scope")? == "1 none"
         // A container sees its own group as the root.
         put("/sys/fs/cgroup/memory.max", "${2 * GIB}\n")?
         assert around("/")? == "2 none"

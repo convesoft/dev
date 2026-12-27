@@ -31,7 +31,7 @@ fn suggest(facts: Facts) -> Limits {
 }
 
 /// An amount of memory in the syntax of the settings file. It is rounded down, so that it still fits.
-fn amount(bytes: u64) -> str { "${bytes / MIB}M" }
+fn amount(bytes: u64) -> str { if bytes < MIB { "$bytes" } else { "${bytes / MIB}M" } }
 
 /// The text of a settings file for the machine.
 // @mara implements REQ-LIMITS-SUGGESTED
@@ -68,17 +68,24 @@ pub fn problems(settings: dev.machine.Settings, facts: Facts) -> Vec<str> {
         out.push("slots is ${settings.slots}, but dev may use only ${facts.threads} CPU threads. Write slots = $slots.")
     }
     // A better value also fits the other values that stay.
-    let max = std.num.min(dev.machine.bytes_of(settings.memory_max, facts.memory) ?? NO_CEILING, best.max)
+    let wrong_max = too_high(facts, "memory_max", settings.memory_max, facts.max, best.max)
+    let max = if wrong_max.is_some() { best.max } else { dev.machine.bytes_of(settings.memory_max, facts.memory) ?? NO_CEILING }
     let high = high_below(facts, max)
     let group = std.num.min(facts.max, facts.high)
-    if too_high(facts, "memory_high", settings.memory_high, group, high) is .Some(problem) { out.push(problem) }
-    if too_high(facts, "memory_max", settings.memory_max, facts.max, best.max) is .Some(problem) { out.push(problem) }
-    high = std.num.min(dev.machine.bytes_of(settings.memory_high, facts.memory) ?? NO_CEILING, high)
+    let own = dev.machine.bytes_of(settings.memory_high, facts.memory) ?? NO_CEILING
+    if too_high(facts, "memory_high", settings.memory_high, group, high) is .Some(problem) { out.push(problem) } else if own != NO_CEILING && own > max {
+        out.push("memory_high is \"${settings.memory_high}\", which is above memory_max = \"${amount(max)}\". Write memory_high = \"${amount(high)}\".")
+    }
+    if wrong_max is .Some(problem) { out.push(problem) }
+    high = std.num.min(own, high)
     for project in settings.projects {
         if too_high(facts, "memory_high", project.memory_high ?? "", group, project_high(slots, high)) is .Some(problem) { out.push("in [project.${project.name}], $problem") }
     }
     out
 }
+
+/// No machine has as many CPU threads.
+const TOO_MANY: u64 = 1_048_576
 
 /// How many CPU threads `text`, the status of a process in `/proc`, allows it, or 0 if it does not say.
 fn threads_in(text: str) -> u64 {
@@ -91,7 +98,7 @@ fn threads_in(text: str) -> u64 {
             try {
                 let first = std.num.parse_u64(ends[0])?
                 let last = std.num.parse_u64(ends[ends.len() - 1])?
-                if last < first { return 0 }
+                if last < first || last > TOO_MANY { return 0 }
                 count += last - first + 1
             } catch {
                 std.Malformed { .. } => return 0
