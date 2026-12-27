@@ -25,7 +25,7 @@ environment = "release"
 ```toml
 # packages/mara-npm/dev.toml: what this project publishes
 [task.programs]
-needs = [{ project = ".", task = "build" }]
+needs = [{ project = "/", task = "build" }]
 run = "scripts/copy-programs.sh"
 
 [[extension.npm.package]]
@@ -43,7 +43,7 @@ The paths of a package stay inside the folder of its `dev.toml`. If a program is
 - [ ] A project without a `LICENSE` file of its own gets those of the root, and says so if there is none at all
 - [ ] `publish` does not change, because it uploads the tarballs in a folder
 - [ ] `dev-npm` finds projects with the code of `dev`, so `exclude` counts here too
-- [ ] The root is the project `"."` in `needs`, so that a task of a project can need one of the root
+- [ ] The root is the project `"/"` in `needs` and for `--project`, so that a task of a project can need one of the root. Not `"."`, which reads as the current folder and means that in `from`. Not `"root"`, which can be the name of a folder
 - [ ] Other extensions: say in the documentation that `dev` hands them no settings of the projects, and that each reads what it needs
 
 `dev npm pack` runs no tasks. A repository that copies programs declares a task which needs the copying and then calls `dev npm pack`.
