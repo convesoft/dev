@@ -130,38 +130,44 @@ fn likeness(commands: Vec<dev.config.Command>, entry: Vec<str>, words: Vec<str>)
     best
 }
 
-/// The calls that are most like a command, and how many words they share with it.
-struct Best { score: u64 = 1, calls: Vec<str> = [] }
+/// The calls that are most like a command with `length` words, and how many words they share with it.
+/// `takes_args` says that each of them passes arguments on.
+struct Best { length: u64, score: u64 = 1, calls: Vec<str> = [], takes_args: bool = true }
 
-fn Best.offer(mut b: Best, score: u64, call: str) {
-    if score < b.score { return }
-    if score > b.score { b.calls.clear() }
+fn Best.offer(mut b: Best, score: u64, call: str, takes_args: bool) {
+    if score < b.score || (score < b.length && !takes_args) { return }
+    if score > b.score {
+        b.calls.clear()
+        b.takes_args = true
+    }
     b.score = score
     b.calls.push(call.clone())
+    b.takes_args = b.takes_args && takes_args
 }
 
 /// The calls of `dev` whose commands are most like `words`.
-fn calls_for(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> Vec<str> {
-    let best = Best {}
+fn calls_for(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> Best {
+    let best = Best { length: words.len() }
     for task in config.tasks {
         let own = likeness(dev.plan.commands_of(task.settings.run ?? [], task.settings.args), entry, words)
-        best.offer(own, dev.plan.shortest(task, .None))
+        best.offer(own, dev.plan.shortest(task, .None), dev.help.refusal(config, task.name, [], ["ARGUMENT"]).is_none())
         for variant in task.variants {
             let settings = dev.config.combine(task.settings, variant.settings)
             let score = likeness(dev.plan.commands_of(settings.run ?? [], settings.args), entry, words)
             // The task itself is the better answer, unless the variant comes closer.
-            if score > own { best.offer(score, dev.plan.shortest(task, .Some(variant.name.clone()))) }
+            if score > own { best.offer(score, dev.plan.shortest(task, .Some(variant.name.clone())), dev.help.refusal(config, task.name, [variant.name.clone()], ["ARGUMENT"]).is_none()) }
         }
     }
     if config.setup is .Some(setup) {
-        best.offer(likeness(setup.run, entry, words), "dev setup")
+        best.offer(likeness(setup.run, entry, words), "dev setup", false)
     }
-    best.calls
+    best
 }
 
 /// What the agent reads instead of the output of its command.
 fn reason(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> str {
-    let calls = calls_for(config, entry, words)
+    let best = calls_for(config, entry, words)
+    let calls = best.calls
     let listed = dev.call.to_shell(entry)
     let start = "This repository runs `$listed` through dev."
     // Without a task, the command itself still belongs in the queue of the machine.
@@ -169,7 +175,8 @@ fn reason(config: dev.config.Config, entry: Vec<str>, words: Vec<str>) -> str {
     if calls.is_empty() { return "$start No task runs it, so $queued `dev list` shows every task." }
     if calls.len() > CALLS { return "$start Run `dev list` and call the task that fits: `dev TASK -- ARGUMENT...`. If none fits, $queued" }
     let shown = std.text.join(["`${call}`" for call in calls], " or ")
-    "$start Run $shown instead. Arguments for the command go after `--`. If no task fits (see `dev list`), $queued"
+    let pass = if best.takes_args { " Arguments for the command go after `--`." } else { "" }
+    "$start Run $shown instead.$pass If no task fits (see `dev list`), $queued"
 }
 
 /// Why `event` is refused. `None` lets it run.

@@ -67,6 +67,8 @@ class Hook(Guard):
             ("tool fetch", "Run `dev setup` instead"),
             ("bash scripts/slow.sh", "Run `dev slow` instead"),
             ("other one", "put `dev exec` in front of the command: `dev exec other ...`"),
+            ("tool fetch --all", "Run `dev setup` instead. If no task fits"),
+            ("tool fetch --locked", "No task runs it, so put `dev exec` in front"),
             ("tool lint", "No task runs it, so put `dev exec` in front"),
             ("tool build", "If no task fits (see `dev list`), put `dev exec` in front"),
         ):

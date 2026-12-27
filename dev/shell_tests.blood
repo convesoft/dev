@@ -24,7 +24,11 @@ test "each command of a list is found" {
         ("if a; then b; else c; fi", "a | b | c"),
         ("for x in 1 2; do a $$x; done", "for_x_in_1_2 | a_$$x"),
         ("x=$$(a b) c \"$$(d)\"", "a_b | d | c_$$(d)"),
-        ("a <(b c)", "a | b_c"),
+        ("a <(b c) d", "b_c | a_<(b c)_d"),
+        ("a < <(b) c", "b | a_c"),
+        ("x=(a $$(b c)) d", "b_c | d"),
+        ("case $$x in a) b;; (c|d) e;; esac; f", "case_$$x_in_a | b | c | d | e | f"),
+        ("[[ -n $$(a) ]] && b", "a | [[ | b"),
         ("", ""),
     ])
 }
@@ -38,6 +42,12 @@ test "text that is no command is left alone" {
         ("git commit -m \"$$(cat <<'E'\nDon't a; b\nE\n)\" && c", "cat | git_commit_-m_$$(cat <<'E'\nDon't a; b\nE\n) | c"),
         ("a <<<b 2>&1 >c &>d 2>/dev/null e", "a_e"),
         ("x=(a b) c", "c"),
+        ("[[ $$x =~ ^(a|b)$$ && y > z ]] || c", "[[ | c"),
+        ("if [[ (a) ]]; then c; fi", "[[ | c"),
+        ("f() { a; b | c; }; d", "d"),
+        ("f() (a); d", "d"),
+        ("function f { a; }; d", "d"),
+        ("function f() { if a; then b; fi; }\nd", "d"),
         ("echo $$((1 << 2)) $${x:-a; b} $$'it\\'s' `a; b`", "echo_$$((1 << 2))_$${x:-a; b}_$$'it\\'s'_`a; b`"),
     ])
 }
@@ -104,6 +114,11 @@ test "cd in a pipeline or in the background ends with it" {
         ("cd x & a", "cd_x | a"),
         ("cd x && a & b", "cd_x | /r/x: a | b"),
         ("cd x && (a) & b", "cd_x | /r/x: a | b"),
+        ("a | while b; do cd x; done; c", "a | b | cd_x | c"),
+        ("while a; do cd x; done | b; c", "a | cd_x | b | c"),
+        ("{ cd x; a; } & b", "cd_x | /r/x: a | b"),
+        ("if a; then cd x; fi; b", "a | cd_x | /r/x: b"),
+        ("$$(case a in a) cd x;; esac) b", "case_a_in_a | cd_x | $$(case a in a) cd x;; esac)_b"),
         ("(cd x; a) | b; c", "cd_x | /r/x: a | b | c"),
         ("cd x || a; b", "cd_x | /r/x: a | /r/x: b"),
     ])

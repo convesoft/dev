@@ -77,6 +77,8 @@ test "settings of an unknown form are refused" {
         ("{", "is not valid JSON"),
         ("{} // note", "is not valid JSON"),
         ("[]", "is not a JSON object"),
+        ("{\"hooks\": {\"a\": 1}, \"hooks\": {}}", "has the key hooks twice"),
+        ("{\"hooks\": {\"PreToolUse\": [], \"PreToolUse\": []}}", "has the key PreToolUse twice"),
         ("{\"hooks\": 1}", "has a hooks that is not an object"),
         ("{\"hooks\": {\"PreToolUse\": {}}}", "has a PreToolUse that is not a list"),
     ]

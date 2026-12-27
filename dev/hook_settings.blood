@@ -119,10 +119,20 @@ fn replaced(text: Vec<u8>, start: u64, end: u64, by: str) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Checks that `text` is one JSON object.
-fn check(text: Vec<u8>) fails { Unfit } {
+/// Checks that `text` is one JSON object that `dev` can change for `agent`.
+fn check(text: Vec<u8>, agent: Agent) fails { Unfit } {
     let doc = std.json.Doc.parse_bytes(text) catch { std.json.Bad { .. } => fail Unfit { problem: "is not valid JSON" } }
     if !doc.root().is_object() { fail Unfit { problem: "is not a JSON object" } }
+    let root = std.json.skip_ws(text, 0)
+    check_once(text, root, section_of(agent))?
+    if below(text, root, section_of(agent)) is .Some((section, _)) { check_once(text, section, "PreToolUse")? }
+}
+
+/// Checks that `key` stands at most once in the object at `at`, because `dev` changes only one of them.
+fn check_once(text: Vec<u8>, at: u64, key: str) fails { Unfit } {
+    let count: u64 = 0
+    for child in children(text, at) { if child.key == key { count += 1 } }
+    if count > 1 { fail Unfit { problem: "has the key $key twice" } }
 }
 
 /// The spaces or tabs at the start of the line that holds `at`.
@@ -196,7 +206,7 @@ fn without(text: Vec<u8>, step: Step) -> Vec<u8> {
 fn with_hook(old: Option<Vec<u8>>, agent: Agent, command: str) -> Vec<u8> fails { Unfit } {
     let text = old ?? []
     if std.json.skip_ws(text, 0) == text.len() { text = std.bytes.of_str("{}\n") }
-    check(text)?
+    check(text, agent)?
     let quoted = std.json.encode(command)
     if find(text, agent) is .Some(place) { return replaced(text, place.value, place.end, quoted) }
     let matcher = if agent is .Antigravity { "run_command" } else { "Bash" }
@@ -218,7 +228,7 @@ struct Removed { text: Vec<u8>, found: bool = false, moved: bool = false }
 fn without_hook(old: Vec<u8>, agent: Agent) -> Removed fails { Unfit } {
     let out = Removed { text: old.clone() }
     if std.json.skip_ws(old, 0) == old.len() { return out }
-    check(old)?
+    check(old, agent)?
     while find(out.text, agent) is .Some(place) {
         out.found = true
         // The outermost child that holds nothing but the hook. A group without handlers does nothing.
