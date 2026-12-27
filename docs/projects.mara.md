@@ -40,6 +40,8 @@ dev test --changed --variant affected
 
 A tool can miss a change outside the folder of its project. So the settings of that tool must name such files too, for example `forceRerunTriggers` of Vitest. If it has no such setting, leave out the variant.
 
+Keep only quick checks of the whole repository at the root, such as the format, because every change runs them. Give each language a folder of its own.
+
 Run everything in CI on the main branch. It finds what an affected run skipped because of a file that `affected_by` lacks. Each repository sets this up in its own CI workflow. `dev` does not enforce it.
 
 ## Requirements
@@ -57,7 +59,7 @@ Run everything in CI on the main branch. It finds what an affected run skipped b
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-Every folder below the root with a `dev.toml` is a project, and its path from the root is its name. Files that Git ignores and submodules do not count, nor do folders that fit a pattern in `exclude` of the root. If one project is inside another, a file belongs to the inner one.
+Every folder below the root with a `dev.toml` is a project, and its path from the root is its name. Files that Git ignores and submodules do not count, nor do folders that fit a pattern in `exclude` of the root.
 
 ---
 
@@ -234,10 +236,12 @@ In a repository without projects, any change affects every task. Without a chang
 
 `--changed` keeps a project if one of these is true, and says for each project which one:
 
-- A file in its `path` changed.
+- A file anywhere in its folder changed, also in a project inside it.
 - A changed file fits one of its patterns in `affected_by`, which start at the root of the repository.
-- One of its tasks needs a task of an affected project.
+- One of its tasks needs a task of an affected project. The root does not count here, because every change affects it.
 - A file changed that is in no project and fits no `affected_by`. It affects all projects.
+
+The folder of the root is the whole repository, so any change keeps the tasks of the root. Without a change, `dev` runs nothing, says so and succeeds.
 
 ## Risks
 

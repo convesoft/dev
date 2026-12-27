@@ -20,7 +20,7 @@ Checked against `main` of mara on 2026-12-27:
 | --- | --- |
 | Order: Soufflé, the WebAssembly module, the browser files and the Node addon before the tests | `needs` |
 | Checks side by side | dev-az0j4k. Each takes a slot, or none if it is `light` |
-| Tests, lint, format and types | Direct commands, in three `dev.toml` files |
+| Tests, lint, format and types | Direct commands, in four `dev.toml` files |
 | Cache | Not replaced. CI runs its tests without it and does not keep it between runs. A local repeat without a change gets slower |
 | Tests that a change affects | cargo-affected, called directly |
 | Choice of the CI jobs, with `nx affected` | A script in mara |
@@ -32,7 +32,8 @@ The operator agreed to this layout on 2026-12-27. The commands come from the Nx 
 
 | File | Language | Tasks |
 | --- | --- | --- |
-| Root | Rust, and checks for the whole repository | `checks`, `test`, `lint`, `format` and more |
+| Root | Checks for the whole repository | `checks`, `format`, `lint-js`, `assumptions` |
+| `crates` | Rust, with the tests in Node and in a browser | `checks`, `test`, `lint` and what the tests need |
 | `packages/mara-npm` | JavaScript | `checks`, `types`, `test` |
 | `souffle` | C++ | `native`, `wasm` |
 
@@ -41,7 +42,7 @@ The operator agreed to this layout on 2026-12-27. The commands come from the Nx 
 format = 1
 
 [task.checks]
-needs = ["format", "lint", "lint-js", "assumptions", "test"]
+needs = ["format", "lint-js", "assumptions"]
 
 [task.format]
 run = ["cargo fmt --check", "oxfmt --check ."]
@@ -54,6 +55,18 @@ weight = "light"
 [task.assumptions]
 run = ["mara project validate", "zban check"]
 weight = "light"
+```
+
+```toml
+# crates/dev.toml
+format = 1
+affected_by = [
+  "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".config/**",
+  "packages/mara-npm/lib/**", "packages/mara-npm/browser/**", "packages/mara-browser/**",
+]
+
+[task.checks]
+needs = ["lint", "test"]
 
 [task.lint]
 run = "cargo clippy --workspace --all-targets"
@@ -73,12 +86,16 @@ run = "cargo build -p mara-wasm --target wasm32-unknown-unknown"
 
 [task.browser]
 needs = ["wasm", { project = "souffle", task = "wasm" }]
-run = "node packages/mara-browser/copy-module.mjs"
+run = "node ../packages/mara-browser/copy-module.mjs"
 ```
 
 ```toml
 # packages/mara-npm/dev.toml
 format = 1
+affected_by = [
+  "package.json", "pnpm-lock.yaml", "tsconfig.base.json", ".config/nextest.toml",
+  "scripts/**", ".github/**", "souffle/**", "crates/mara/tests/**",
+]
 
 [task.checks]
 needs = ["types", "test"]
@@ -103,7 +120,9 @@ run = "./cached.sh wasm"
 ```
 
 - `setup`, `doctor`, `build` and the variants `performance` and `evidence` are left out here, and mara keeps them.
-- The crates stay in one piece, because they share one `Cargo.toml` and one build folder. `lint-js` and `format` cover the whole repository, so they stay at the root.
+- The crates stay in one piece, because they share one `Cargo.toml` and one build folder. Cargo works from `crates` and finds the workspace above it. `lint-js` and `format` cover the whole repository, so they stay at the root.
+- The Node addon and the browser part are no projects of their own. The addon is the crate `mara-node`. `packages/mara-browser` has no tests and is not published alone, because its files go into `@convesoft/mara`. The tests of both are in `crates/mara/tests/hosts`, where Rust tests start Vitest. They use the Rust build, `packages/mara-npm` and `packages/mara-browser`.
+- [ ] Check both lists in `affected_by` against what the tests really read. They are a first guess
 - The tasks of `souffle` are not called `build`, or `dev build` at the root would run them too.
 - [ ] The three scripts, two patches and the test of Soufflé move from `scripts/` to `souffle/`. About 25 files name them, such as workflows, tests and `packages/mara-browser/project.json`. Its cache depends on the text of the scripts, so expect one new build
 - [ ] Compare the time of `dev checks` before and after. Cargo lets one build at a time write to its folder, so `lint`, `addon` and the build of the tests partly wait for each other and hold their slots meanwhile
