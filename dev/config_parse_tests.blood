@@ -215,6 +215,20 @@ test "doctor lists the names of programs" {
     refuses("[doctor]\nprograms = [\"a\", \"\"]", "doctor.programs", "has an empty name")
 }
 
+// @mara verifies REQ-EXTENSION-SETTINGS
+test "only an extension knows its own settings" {
+    let plain = read("[task]\na = \"b\"")?
+    assert read("[task]\na = \"b\"\n[extension.npm]\nclient = 1\nx = { y = [2] }\n[extension.other]")? == plain
+    assert read("[task]\na = \"b\"\n[extension]")? == plain
+    refuses("extension = \"a\"", "extension", "must be a table")
+    refuses("[extension]\nnpm = \"a\"", "extension.npm", "must be a table")
+    refuses("[[extension.npm]]", "extension.npm", "must be a table")
+    refuses("[extension.\"a b\"]", "[extension]", "\"a b\"")
+    refuses("[extension.\"a/b\"]", "extension.a/b", "cannot be the name of an extension")
+    refuses("[extension.release]", "extension.release", "cannot be the name of an extension")
+    refuses("[extensions.npm]", "the top level", "\"extensions\"")
+}
+
 // @mara verifies REQ-SHARED-ENV
 test "shared variables and those of setup follow the rules of env" {
     refuses("env = \"A=1\"", "env", "must be a table")

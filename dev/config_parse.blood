@@ -291,6 +291,18 @@ fn programs_of(value: toml.Value) -> Vec<str> fails { Invalid } {
     programs
 }
 
+/// Checks the names in `[extension]`. Only the program `dev-NAME` knows the keys below its name.
+// @mara implements REQ-EXTENSION-SETTINGS
+fn check_extensions(value: toml.Value) fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("extension", "must be a table. Write [extension.name].") }
+    for entry in entries {
+        check_name("extension", "[extension]", entry.key)?
+        let at = "extension.${entry.key}"
+        if entry.key.contains("/") || is_own_command(entry.key) { fail invalid(at, "cannot be the name of an extension. It is a command of dev or has a \"/\".") }
+        if !(entry.value is .Table(_)) { fail invalid(at, "must be a table, such as [$at].") }
+    }
+}
+
 // @mara implements REQ-CONFIG-FORMAT
 fn check_format(document: toml.Value) fails { Invalid } {
     let .Some(value) = document.get("format") else { fail invalid("format", "is missing. Add format = 1 at the top.") }
@@ -323,7 +335,8 @@ fn parse(root: str, text: str) -> Config fails { Invalid } {
             "setup" => config.setup = .Some(setup_of(entry.value)?),
             "release" => config.release = .Some(release_of(entry.value)?),
             "doctor" => config.programs = programs_of(entry.value)?,
-            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release"),
+            "extension" => check_extensions(entry.value)?,
+            _ => fail unknown_key("the top level", entry.key, "format, env, task, setup, doctor, release, extension"),
         }
     }
     config.env = shared.clone()
