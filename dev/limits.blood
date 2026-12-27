@@ -30,6 +30,8 @@ fn suggest(facts: Facts) -> Limits {
     Limits { slots, high, max, project_high: project_high(slots, high) }
 }
 
+fn rounded(bytes: u64) -> u64 { if bytes < MIB { bytes } else { bytes / MIB * MIB } }
+
 /// An amount of memory in the syntax of the settings file. It is rounded down, so that it still fits.
 fn amount(bytes: u64) -> str { if bytes < MIB { "$bytes" } else { "${bytes / MIB}M" } }
 
@@ -57,6 +59,14 @@ fn too_high(facts: Facts, key: str, text: str, group: u64, better: u64) -> Optio
     .Some("$key is \"$text\", but $why. Write $key = \"${amount(better)}\".")
 }
 
+/// The same for the soft ceiling `text`, which also has to fit below `memory_max`, the hard one `max`.
+fn soft_problem(facts: Facts, text: str, max: u64, better: u64) -> Option<str> {
+    if too_high(facts, "memory_high", text, std.num.min(facts.max, facts.high), better) is .Some(problem) { return .Some(problem) }
+    let bytes = dev.machine.bytes_of(text, facts.memory) ?? NO_CEILING
+    if bytes == NO_CEILING || bytes <= max { return .None }
+    .Some("memory_high is \"$text\", which is above memory_max = \"${amount(max)}\". Write memory_high = \"${amount(better)}\".")
+}
+
 /// The limits in `settings` that are too high for the machine, each with a value that fits.
 // @mara implements REQ-LIMITS-CHECKED
 pub fn problems(settings: dev.machine.Settings, facts: Facts) -> Vec<str> {
@@ -67,19 +77,16 @@ pub fn problems(settings: dev.machine.Settings, facts: Facts) -> Vec<str> {
         slots = best.slots
         out.push("slots is ${settings.slots}, but dev may use only ${facts.threads} CPU threads. Write slots = $slots.")
     }
-    // A better value also fits the other values that stay.
+    // Each better value, as the operator reads it, also fits the others that stay.
     let wrong_max = too_high(facts, "memory_max", settings.memory_max, facts.max, best.max)
-    let max = if wrong_max.is_some() { best.max } else { dev.machine.bytes_of(settings.memory_max, facts.memory) ?? NO_CEILING }
-    let high = high_below(facts, max)
-    let group = std.num.min(facts.max, facts.high)
-    let own = dev.machine.bytes_of(settings.memory_high, facts.memory) ?? NO_CEILING
-    if too_high(facts, "memory_high", settings.memory_high, group, high) is .Some(problem) { out.push(problem) } else if own != NO_CEILING && own > max {
-        out.push("memory_high is \"${settings.memory_high}\", which is above memory_max = \"${amount(max)}\". Write memory_high = \"${amount(high)}\".")
-    }
+    let max = if wrong_max.is_some() { rounded(best.max) } else { dev.machine.bytes_of(settings.memory_max, facts.memory) ?? NO_CEILING }
+    let high = high_below(facts, std.num.min(max, facts.max))
+    if soft_problem(facts, settings.memory_high, max, high) is .Some(problem) { out.push(problem) }
     if wrong_max is .Some(problem) { out.push(problem) }
-    high = std.num.min(own, high)
+    let share = project_high(slots, std.num.min(dev.machine.bytes_of(settings.memory_high, facts.memory) ?? NO_CEILING, high))
     for project in settings.projects {
-        if too_high(facts, "memory_high", project.memory_high ?? "", group, project_high(slots, high)) is .Some(problem) { out.push("in [project.${project.name}], $problem") }
+        let own = project.memory_high ?? ""
+        if soft_problem(facts, own, max, share) is .Some(problem) { out.push("in [project.${project.name}], $problem") }
     }
     out
 }

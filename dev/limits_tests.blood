@@ -63,6 +63,36 @@ test "a limit above the machine gets a better value" {
     assert found("memory_high = \"20G\"\nmemory_max = \"10G\"", LARGE)? == "memory_high is \"20G\", which is above memory_max = \"10240M\". Write memory_high = \"8192M\"."
 }
 
+/// The value of `key` after `problems`, each of which ends with what to write.
+fn followed(problems: Vec<str>, project: bool, key: str, own: str) -> str {
+    for problem in problems {
+        if problem.starts_with("in [") != project { continue }
+        let parts = problem.split(" Write $key = \"")
+        if parts.len() == 2 { return parts[1].replace("\".", "") }
+    }
+    own.clone()
+}
+
+// @mara verifies REQ-LIMITS-CHECKED
+test "whoever follows the warnings gets no other ones" {
+    let texts = ["", "infinity", "400M", "512.5M", "1G", "2G", "13G", "60G", "900G", "100%", "55%"]
+    let half = 512 * MIB + MIB / 2
+    for facts in [LARGE, Facts { max: half, ..LARGE }, Facts { high: half, ..LARGE }, Facts { max: 3 * GIB + 7, high: 2 * GIB + 7, ..LARGE }, Facts { memory: 15 * GIB + 5, ..LARGE }, Facts { max: 1000, threads: 2, ..LARGE }] {
+        for high in texts {
+            for max in texts {
+                for site in texts {
+                    let first = problems(dev.machine.parse("slots = 1\nmemory_high = \"$high\"\nmemory_max = \"$max\"\n[project.site]\nmemory_high = \"$site\"")?, facts)
+                    let next = "slots = 1\nmemory_high = \"${followed(first, false, "memory_high", high)}\"\nmemory_max = \"${followed(first, false, "memory_max", max)}\"\n[project.site]\nmemory_high = \"${followed(first, true, "memory_high", site)}\""
+                    std.test.assert_eq("$facts $high $max $site", found(next, facts)?, "")
+                }
+            }
+        }
+    }
+    let scope = Facts { max: 512 * MIB, ..LARGE }
+    assert found("memory_high = \"1G\"", scope)?.ends_with("allows only 512M. Write memory_high = \"409M\".")
+    assert found("memory_max = \"1G\"\n[project.site]\nmemory_high = \"2G\"", LARGE)? == "in [project.site], memory_high is \"2G\", which is above memory_max = \"1024M\". Write memory_high = \"655M\"."
+}
+
 // @mara verifies REQ-LIMITS-CHECKED
 test "a limit above a control group gets a better value" {
     let facts = Facts { max: 32 * GIB, high: 16 * GIB, ..LARGE }
