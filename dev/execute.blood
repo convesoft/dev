@@ -129,7 +129,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
     // @mara implements REQ-QUEUE-FAILURE
     if exclusive {
         dev.queue.note(place, "$why. An exclusive task does not run unless it is alone, so try again later")
-        fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, interrupted: false } }
+        fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, reached: false, interrupted: false } }
     }
     dev.queue.note(place, "$why. This runs without a slot")
     Share { ticket: .None, env, is_queued: true, scope }
@@ -159,21 +159,16 @@ fn environment_with(env: Vec<std.bytes.Bytes>, step: dev.plan.Step, share: Share
     out
 }
 
-/// Says why a command did not start. Returns the status of a shell: 127 if the program or the
-/// directory is missing, and 126 if it cannot be used.
-fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
+/// The status of a shell for a command that did not start, and the reason for the user: 127 if the program
+/// or the directory is missing, and 126 if it cannot be used.
+fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> (u8, str) needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
     let missing = why.errno == std.os.ENOENT
     if why.step is .Directory {
-        std.sys.Stdio.eprintln(if missing { "dev: the directory ${start.cwd} does not exist" } else { "dev: cannot enter the directory ${start.cwd} (error ${why.errno})" })
-        return if missing { 127 } else { 126 }
+        return if missing { (127, "the directory ${start.cwd} does not exist") } else { (126, "cannot enter the directory ${start.cwd} (error ${why.errno})") }
     }
     let program = start.argv[0].clone()
-    if missing && locate(program, start.cwd, search_path(start.path)).is_none() {
-        std.sys.Stdio.eprintln("dev: cannot find the program $program")
-        return 127
-    }
-    std.sys.Stdio.eprintln(if missing { "dev: cannot start $program, because the interpreter in its first line does not exist" } else { "dev: cannot start $program (error ${why.errno})" })
-    126
+    if missing && locate(program, start.cwd, search_path(start.path)).is_none() { return (127, "cannot find the program $program") }
+    (126, if missing { "cannot start $program, because the interpreter in its first line does not exist" } else { "cannot start $program (error ${why.errno})" })
 }
 
 /// Becomes the command in `words` if `dev` started itself in the place of one, with
@@ -191,20 +186,23 @@ pub fn take_place(words: Vec<std.bytes.Bytes>) -> Option<u8> needs { std.sys.Env
     let argv = words.slice(2, words.len())
     // The command has its own directory, environment and PATH already.
     let why = dev.process.become(argv, search_path(.None))
-    .Some(refused(dev.process.Start { argv: [std.text.from_utf8_lossy(argv[0])], env: [], path: .None, cwd: "." }, why))
+    let (status, problem) = refused(dev.process.Start { argv: [std.text.from_utf8_lossy(argv[0])], env: [], path: .None, cwd: "." }, why)
+    std.sys.Stdio.eprintln("dev: $problem")
+    .Some(status)
 }
 
 @derive(Copy)
-/// How a step ended. After a signal to `dev`, nothing more may start. If `interrupted`, Ctrl-C ended
-/// the command, and `dev` has to end with `dev.process.interrupt`.
-pub struct Ended { pub status: u8, pub stopped_by: Option<i32>, pub interrupted: bool }
+/// How a step ended. After a signal to `dev`, nothing more may start. It `reached` the step if a command ran
+/// or was to start then. If `interrupted`, Ctrl-C ended the command, and `dev` has to end with
+/// `dev.process.interrupt`.
+pub struct Ended { pub status: u8, pub stopped_by: Option<i32>, pub reached: bool, pub interrupted: bool }
 
 /// The end of a step whose command ended with `outcome`, if `more` commands would follow.
 fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
     let status = dev.process.status_of(outcome)
-    let .Some(signal) = outcome.stopped_by else { return Ended { status, stopped_by: .None, interrupted: false } }
+    let .Some(signal) = outcome.stopped_by else { return Ended { status, stopped_by: .None, reached: false, interrupted: false } }
     // The command can handle a signal and succeed. The rest never runs, so the step did not.
-    Ended { status: if status == 0 && more { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal), interrupted: dev.process.is_interrupted(outcome) }
+    Ended { status: if status == 0 && more { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal), reached: outcome.reached, interrupted: dev.process.is_interrupted(outcome) }
 }
 
 /// Runs the commands of `step` up to the first failure. If Ctrl-C ends one, it ends `dev` too.
@@ -216,26 +214,35 @@ fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.sco
 
 /// The same for a caller that still has something to say after Ctrl-C. `place` is where the step runs if
 /// its call has several, and then `dev` tells when it starts.
+pub fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    let (ended, problem) = attempt_quietly(signals, step, env, mut told, place)
+    if problem is .Some(why) { std.sys.Stdio.eprintln("dev: $why") }
+    ended
+}
+
+/// The same, but if a command cannot start, it only returns why. A caller that must not wait for a reader
+/// tells the user itself.
 // @mara implements REQ-COMMAND-LIST
 // @mara implements REQ-TASK-CWD
-pub fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> (Ended, Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let left = step.commands.len()
     for command in step.commands {
         let first = left == step.commands.len()
         left -= 1
-        let given = share(signals, step, command.words, place) catch { NotStarted { ended } => return ended }
+        let given = share(signals, step, command.words, place) catch { NotStarted { ended } => return (ended, .None) }
         if first { if place is .Some(own) { own.say("started") } }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
-            let .Err(why) = ran else { return Ended { status: 126, stopped_by: .None, interrupted: false } }
-            return Ended { status: refused(start, why), stopped_by: .None, interrupted: false }
+            let .Err(why) = ran else { return (Ended { status: 126, stopped_by: .None, reached: false, interrupted: false }, .None) }
+            let (status, problem) = refused(start, why)
+            return (Ended { status, stopped_by: .None, reached: false, interrupted: false }, .Some(problem))
         }
         let ended = ended_by(outcome, left > 0)
-        if ended.stopped_by.is_some() || ended.status != 0 { return ended }
+        if ended.stopped_by.is_some() || ended.status != 0 { return (ended, .None) }
     }
-    Ended { status: 0, stopped_by: .None, interrupted: false }
+    (Ended { status: 0, stopped_by: .None, reached: false, interrupted: false }, .None)
 }
 
 /// Runs `step` for a caller that reports the result itself, also after Ctrl-C. What Git sets for one
@@ -257,7 +264,7 @@ pub struct Said { pub ended: Ended, pub out: Vec<u8>, pub err: str }
 
 /// `dev` could not catch the output of `step`, so nothing is known about it.
 fn lost(step: dev.plan.Step, why: str) -> Said {
-    Said { ended: Ended { status: 1, stopped_by: .None, interrupted: false }, out: [], err: "dev cannot read the output of ${step.commands[0].words[0]}: $why" }
+    Said { ended: Ended { status: 1, stopped_by: .None, reached: false, interrupted: false }, out: [], err: "dev cannot read the output of ${step.commands[0].words[0]}: $why" }
 }
 
 /// Runs `step`, a call of `git` or `gh` that `dev` makes for itself, and shows none of its output.

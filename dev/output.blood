@@ -57,19 +57,28 @@ fn write(fd: i32, bytes: [u8]) needs { dev.process.Libc } fails { std.os.Errno }
 }
 
 /// Waits until one of `fds` is ready for `events`, at most `ms` milliseconds unless that is negative, and
-/// returns for each whether it is. A negative one never is.
+/// returns for each whether it is. A negative one never is. The system refuses a longer list than the limit
+/// for open files, so it gets only the others.
 pub fn wait(fds: Vec<i32>, events: i16, ms: i32) -> Vec<bool> needs { dev.process.Libc } {
-    let asked = [std.os.PollFd { fd: fd, events, revents: 0 } for fd in fds]
+    let asked: Vec<std.os.PollFd> = []
+    for fd in fds { if fd >= 0 { asked.push(std.os.PollFd { fd, events, revents: 0 }) } }
     let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, asked.len()), ms) ?? 0
-    [one.revents != 0 for one in asked]
+    let ready: Vec<bool> = []
+    let next: u64 = 0
+    for fd in fds {
+        ready.push(fd >= 0 && asked[next].revents != 0)
+        if fd >= 0 { next += 1 }
+    }
+    ready
 }
 
 /// What a message in `news` is about: the step, the whole call, so that the user reads it only once, or
-/// a signal that arrived while the commands ran.
+/// a signal that arrived while a command ran, or after its end.
 const OF_STEP: u8 = 's'
 const NO_SCOPE: u8 = 'o'
 const NO_LIMITS: u8 = 'l'
 const SIGNAL: u8 = 'k'
+const LATE_SIGNAL: u8 = 'e'
 
 /// Where one of several steps runs: the process `call` started it, and `news` leads there.
 @derive(Copy)
@@ -92,9 +101,9 @@ pub fn Place.miss_scope(p: Place, message: str) needs { dev.process.Libc } { p.s
 /// The same for limits that are not set.
 pub fn Place.miss_limits(p: Place, message: str) needs { dev.process.Libc } { p.send(NO_LIMITS, message) }
 
-/// Notes that `signal` arrived while the step ran. Only the process that runs the step knows this for
+/// Notes that `signal` arrived until the step ended, and whether it `reached` a command. Only the process that runs the step knows this for
 /// sure: `dev` can learn of the signal and of the end of the step at the same time.
-pub fn Place.note_signal(p: Place, signal: i32) needs { dev.process.Libc } { p.send(SIGNAL, "$signal") }
+pub fn Place.note_signal(p: Place, signal: i32, reached: bool) needs { dev.process.Libc } { p.send(if reached { SIGNAL } else { LATE_SIGNAL }, "$signal") }
 
 /// What the process of a step told.
 pub enum News { OfStep { text: str }, NoScope { text: str }, NoLimits { text: str } }
@@ -237,10 +246,10 @@ fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Lib
 }
 
 /// What `dev` keeps of one step. With `together`, both outputs are in `out`.
-pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8 }
+pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool }
 
 /// The lane of a step that did not start.
-pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0 } }
+pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false } }
 
 /// Opens the pipes of a step.
 pub fn Lane.new(together: bool) -> (Lane, Ends) needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
@@ -305,7 +314,10 @@ fn Lane.understand(mut l: Lane) -> Vec<News> {
         let kind = l.heard[from]
         let text = std.text.from_utf8_slice(l.heard.view_of()[std.num.min(from + 1, i)..i]) ?? ""
         from = i + 1
-        if kind == SIGNAL { l.signal = (std.num.parse_i64(text) ?? 0).to_u8() }
+        if kind == SIGNAL || kind == LATE_SIGNAL {
+            l.signal = (std.num.parse_i64(text) ?? 0).to_u8()
+            l.reached = kind == SIGNAL
+        }
         if kind == OF_STEP { found.push(.OfStep { text }) } else if kind == NO_SCOPE { found.push(.NoScope { text }) } else if kind == NO_LIMITS { found.push(.NoLimits { text }) }
     }
     l.heard = l.heard.slice(from, l.heard.len())

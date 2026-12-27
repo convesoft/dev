@@ -9,7 +9,7 @@ created_at: 2026-12-27T22:03:57Z
 
 Goal: a signal to the process of one step always makes this step fail, as REQ-SIGNALS says.
 
-`run` in `dev/parallel.blood` decides this when it learns of the end of the step. If a signal to `dev` arrived by then too, it takes the signal of the step for its own. A command that handles the signal and succeeds then counts as passed, and `dev` can exit with 0.
+`Call.settle` in `dev/parallel.blood` decides this when it learns of the end of the step. If a signal to `dev` arrived by then too, it takes the signal of the step for its own. A command that handles the signal and succeeds then counts as passed, and `dev` can exit with 0.
 
 Reproduction: two slots, two `shared` steps that exit with 0 on SIGTERM.
 

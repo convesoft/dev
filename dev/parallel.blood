@@ -99,7 +99,7 @@ fn work(signals: dev.process.Signals, step: dev.plan.Step, ends: dev.output.Ends
     } }
     let mine = told.at(place)
     let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut mine, .Some(place))
-    if ended.stopped_by is .Some(signal) { place.note_signal(signal) }
+    if ended.stopped_by is .Some(signal) { place.note_signal(signal, ended.reached) }
     if ended.interrupted { dev.process.interrupt(signals) }
     dev.process.Libc.exit(ended.status.to_i32())
 }
@@ -199,12 +199,13 @@ fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys
     // `dev` reads no pipe until the end of the server. If this fails, it does so then.
     let _ = c.hand_over(signals)
     let step = c.steps[i]
-    let ended = dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut c.told, .None)
+    let (ended, problem) = dev.execute.attempt_quietly(signals, step, dev.execute.environment(step.env, step.cwd), mut c.told, .None)
+    if problem is .Some(why) { c.say(why) }
     c.states[i] = end_of(ended.status, true)
     c.interrupted = ended.interrupted
     if ended.stopped_by is .Some(signal) {
         c.signal = .Some(signal)
-        c.hit[i] = true
+        c.hit[i] = ended.reached
         // This can be the last of several signals, and only lines of `dev` are left.
         c.deadline = .Some(dev.process.last_words())
     }
@@ -224,7 +225,10 @@ fn Call.hand_over(mut c: Call, signals: dev.process.Signals) -> bool needs { std
 fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     if ended.pid == c.writer {
         c.writer = 0
-        if c.writing is .Some(i) { c.finish(i, ended.exit == .Code { code: 0 }) }
+        if c.writing is .Some(i) {
+            if ended.exit is .Signal { .. } { c.miss(i) }
+            c.finish(i, ended.exit == .Code { code: 0 })
+        }
         c.writing = .None
         return
     }
@@ -235,7 +239,7 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
         c.interrupted = c.interrupted || dev.process.ended_by_interrupt(ended.exit, c.signal)
         let status = dev.process.status_of_exit(ended.exit)
         let got = c.lanes[i].signal
-        if got != 0 && c.signal.is_some() { c.hit[i] = true }
+        if c.lanes[i].reached && c.signal.is_some() { c.hit[i] = true }
         // Only this step got the signal, for example from someone who read the process in `dev status`. The
         // commands can handle it and succeed, but that must not start what needs them.
         if got != 0 && c.signal.is_none() && status == 0 { status = 128 + got }
@@ -244,6 +248,9 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
         return
     }
 }
+
+/// Tells the user that nobody read the output of the step `i` in time. The results can lead somewhere else.
+fn Call.miss(mut c: Call, i: u64) { c.say("${c.names[i]}: some of its output is missing, because it was not read in time") }
 
 /// Decides about the step `i`, now that its output is printed or lost.
 fn Call.finish(mut c: Call, i: u64, is_printed: bool) needs { dev.process.Libc } {
@@ -279,8 +286,11 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
 /// Drops what is not printed yet, because nobody reads it in time.
 fn Call.give_up(mut c: Call) needs { std.sys.ProcSys, dev.process.Libc } {
     if c.writer != 0 { dev.process.send(c.writer, dev.process.KILL) }
-    for job in c.jobs { if job.step is .Some(i) { c.finish(i, false) } }
-    c.jobs = []
+    let dropped = std.mem.take(mut c.jobs)
+    for job in dropped { if job.step is .Some(i) {
+        c.miss(i)
+        c.finish(i, false)
+    } }
     c.refused_at = .None
 }
 

@@ -387,6 +387,7 @@ needs = ["build", "next", "other"]
         call.send_signal(signal.SIGTERM)
         self.assertEqual(call.wait(20), 143)
         self.assertIn("dev: b: failed with status 143\n", errors.read_text())
+        self.assertIn("dev: a: some of its output is missing, because it was not read in time\n", errors.read_text())
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies REQ-STREAMS
@@ -835,6 +836,73 @@ needs = ["b", "a"]
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT)
         self.assertNotIn(b"CONTINUED", shown)
         self.assertNotIn(b"AFTER", shown)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_ctrl_c_just_after_the_end_of_a_command_cancels_the_call(self):
+        for status in (0, 4):
+            with self.subTest(status):
+                self.prepare(f'format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "sh last"\nneeds = ["a"]\n')
+                pathlib.Path("last").write_text(f"echo $$ $PPID >>started; until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done; exit {status}")
+                pid, terminal = pty.fork()
+                if pid == 0:
+                    os.environ.update(self.environment)
+                    os.execvp("bash", ["bash", "-c", '"$DEV" b && echo CONTINUED; echo AFTER'])
+                self.addCleanup(os.close, terminal)
+                self.until(lambda: len(self.names("started")) == 2, "b runs")
+                command, worker = map(int, self.names("started"))
+                # This stands for a worker that gets no CPU time for a moment.
+                os.kill(worker, signal.SIGSTOP)
+                pathlib.Path("go").touch()
+                self.until(lambda: not alive(command), "the command ends")
+                os.write(terminal, b"\x03")
+                time.sleep(0.2)
+                os.kill(worker, signal.SIGCONT)
+                shown = b""
+                try:
+                    while part := os.read(terminal, 65536):
+                        shown += part
+                except OSError:
+                    pass
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGINT, shown)
+                self.assertNotIn(b"CONTINUED", shown)
+                self.assertNotIn(b"AFTER", shown)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_more_steps_than_open_files(self):
+        # The output does not fit into any pipe, so `dev` must read it while `a` runs.
+        groups = "".join(f"[task.g{i}]\nneeds = [\"a\"]\n" for i in range(80))
+        needs = json.dumps([*(f"g{i}" for i in range(80)), "a", "b"])
+        self.prepare(f'format = 1\n[task.a]\nrun = "head -c 3000000 /dev/zero"\n[task.b]\nrun = "true"\n{groups}[task.all]\nneeds = {needs}\n')
+        limit = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+        ran = subprocess.run([self.dev, "all"], capture_output=True, env=self.environment, preexec_fn=limit, timeout=20)
+        self.assertEqual((ran.returncode, len(ran.stdout)), (0, 3_000_000), ran.stderr)
+
+    # @mara verifies REQ-LONG-RUNNING
+    # @mara verifies REQ-SIGNALS
+    def test_signal_ends_dev_when_nobody_reads_why_a_server_cannot_start(self):
+        self.prepare("""format = 1
+[task.a]
+run = "true"
+[task.server]
+run = ["python3 fill", "missing-program"]
+weight = "long_running"
+needs = ["a"]
+""")
+        # The first command leaves no room in the pipe for the message.
+        pathlib.Path("fill").write_text("""import array, fcntl, os, termios
+count = array.array("i", [0])
+while count[0] < 4090:
+    os.write(2, b"x")
+    fcntl.ioctl(2, termios.FIONREAD, count)
+open("ended", "w").write("x")""")
+        call = self.begin("server", pipesize=4096)
+        self.until(lambda: self.names("ended") == ["x"], "the first command ends")
+        self.until_full(call.stdout)
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(15), 143)
+        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.server]\nrun = "missing-program"\nweight = "long_running"\nneeds = ["a"]\n')
+        self.assertIn("dev: cannot find the program missing-program", self.said(self.begin("server"), 1))
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-PARALLEL-STEPS
