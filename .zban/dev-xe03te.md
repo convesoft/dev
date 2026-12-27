@@ -24,5 +24,5 @@ For each repository, the operator agrees on a plan first. Then a dedicated threa
 | --- | --- |
 | dev | Done: `t3.json` is deleted |
 | zban, berth, mara | Done: zban #136, berth #18, mara #440 |
-| nx-rust | nx-rust #193 is in review |
-| ripple | Not cloned on the development machine |
+| nx-rust | nx-rust #193 is reviewed and waits for the operator to merge it |
+| ripple | Not started. It needs an agreed plan |

@@ -1,9 +1,10 @@
 ---
 title: "Build version 0.1: run declared tasks"
-status: todo
+status: done
 type: epic
 priority: high
 created_at: 2026-12-26T21:57:15Z
+closed_at: 2026-12-27T10:19:55Z
 ---
 
 Goal: the daily commands of zban run through `dev` with the same results as today.
@@ -14,5 +15,9 @@ This epic is a draft until the operator approves the plan. The issues land in or
 
 ## Done when
 
-- [ ] Every child issue is closed
-- [ ] The agreed daily commands of zban give the same results through `dev`
+- [x] Every child issue is closed
+- [x] The agreed daily commands of zban give the same results through `dev`
+
+## Summary of Changes
+
+Released as part of 0.2.0. zban runs all its commands through `dev` since zban #136. dev-v2fggm has the comparison.

@@ -3,13 +3,19 @@
 | Command | What it does |
 | --- | --- |
 | `dev <task>` | Run a declared task |
-| `dev list` | Show projects, tasks and variants |
+| `dev list` | Show tasks and variants |
 | `dev setup` | Prepare a checkout or worktree |
 | `dev cleanup` | Undo what setup created outside the checkout |
 | `dev doctor` | Validate `dev.toml` and check the programs it lists |
+
+These commands do not exist yet. Their requirements are drafts:
+
+| Planned command | What it will do |
+| --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
 | `dev status` | Show running and queued tasks on this machine |
 | `dev release plan`, `apply` and `publish` | Prepare and publish a release |
+| `dev <task> --project <name>` | Run a task in one project of a repository |
 
 Flags of `dev` come before `--`. Everything else belongs to the task.
 
@@ -17,7 +23,6 @@ Flags of `dev` come before `--`. Everything else belongs to the task.
 dev test slots
 dev test -- --nocapture
 dev build --variant release
-dev test --project core
 dev checks --affected --plan --json
 ```
 
