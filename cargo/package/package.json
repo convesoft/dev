@@ -1,0 +1,5 @@
+{
+	"name": "@convesoft/dev-cargo",
+	"version": "0.0.0",
+	"description": "Reads and sets the version of Rust crates, and publishes them"
+}
