@@ -1,0 +1,35 @@
+namespace dev.docs
+
+const WEB: str = "https://github.com/convesoft/dev/tree/v${dev.help.VERSION}/docs"
+
+fn install(docs: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(docs)?
+    std.sys.write_text("$docs/VERSION", "dev $version\n")?
+}
+
+// @mara verifies REQ-HELP-DOCS
+test "the documentation lies in a folder above the program" {
+    provide { std.sys.MemFs } {
+        install("/a/@x/dev/docs", dev.help.VERSION)?
+        // Beside the package, below it, and in the same one.
+        assert place(["/a/@x/dev-linux/1/dev"]) == "/a/@x/dev/docs"
+        assert place(["/a/@x/dev/node_modules/@x/dev-linux/1/dev"]) == "/a/@x/dev/docs"
+        assert place(["/a/@x/dev/dev"]) == "/a/@x/dev/docs"
+        // The first path can lead nowhere.
+        assert place(["/store/dev-linux/1/dev", "/a/@x/dev-linux/1/dev"]) == "/a/@x/dev/docs"
+    }
+}
+
+// @mara verifies REQ-HELP-DOCS
+test "without documentation of this version, there is the web page" {
+    provide { std.sys.MemFs } {
+        install("/a/dev/docs", "0.0.1")?
+        std.sys.Fs.make_dir_all("/b/docs")?
+        let none: Vec<str> = []
+        assert place(none) == WEB
+        for program in ["/a/dev/dev", "/b/dev", "dev", "a/dev", ""] { assert place([program.clone()]) == WEB }
+        // One of another version does not hide the right one further up.
+        install("/docs", dev.help.VERSION)?
+        assert place(["/a/dev/dev"]) == "/docs"
+    }
+}
