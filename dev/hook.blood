@@ -107,9 +107,10 @@ fn is_listed(words: Vec<str>, entry: Vec<str>) -> bool {
 /// The place that the arguments of a call get in a command.
 const ARGS: str = "{args}"
 
-/// Whether `a` and `b` start the same program in `dir`. A bare name can be any file on `PATH`.
+/// Whether `a` and `b` surely start the same program in `dir`. A bare name can be any file on `PATH`,
+/// and `..` can leave the target of a symbolic link.
 fn same_program(a: str, b: str, dir: str) -> bool {
-    if !a.contains("/") || !b.contains("/") { return a == b }
+    if !a.contains("/") || !b.contains("/") || a.split("/").contains("..") || b.split("/").contains("..") { return a == b }
     std.path.normalize(std.path.join(dir, a)) == std.path.normalize(std.path.join(dir, b))
 }
 
@@ -118,8 +119,14 @@ fn only_command(line: str, dir: str) -> Option<dev.shell.Direct> {
     let found = dev.shell.commands(line, dir, .None)
     if found.len() == 1 { return .Some(found[0].clone()) }
     // `bash FILE` counts as `FILE` too.
-    if found.len() == 2 && found[0].words.slice(1, found[0].words.len()) == found[1].words { return .Some(found[1].clone()) }
+    if found.len() == 2 && found[0].words.len() == found[1].words.len() + 1 && !found[0].words[1].starts_with("-") { return .Some(found[1].clone()) }
     .None
+}
+
+/// Whether a shell can make something else of `word`, which `dev` passes on as it is.
+fn is_expanded(word: str) -> bool {
+    for c in word.chars() { if c == '*' || c == '?' || c == '[' || c == '{' || c == '~' || c == '$' || c == '`' { return true } }
+    false
 }
 
 /// How many of the words of `direct` a call that runs `commands` in `dir` has itself. The others are
@@ -129,11 +136,15 @@ fn fit(commands: Vec<dev.config.Command>, dir: str, accepts: bool, direct: dev.s
     if commands.len() != 1 { return .None }
     let given = commands[0].words
     let own: Vec<str> = []
-    for word in given { if word != ARGS { own.push(word.clone()) } }
+    for word in given {
+        if word == ARGS { continue }
+        if is_expanded(word) { return .None }
+        own.push(word.clone())
+    }
     let .Some(command) = only_command(dev.call.to_shell(own), dir) else { return .None }
     let count = command.words.len()
     if command.dir != direct.dir || count > direct.words.len() { return .None }
-    if !same_program(command.words[0], direct.words[0], dir) || command.words.slice(1, count) != direct.words.slice(1, count) { return .None }
+    if !same_program(command.words[0], direct.words[0], direct.dir) || command.words.slice(1, count) != direct.words.slice(1, count) { return .None }
     // Without a place, the arguments of a call follow the command.
     let at_end = own.len() == given.len() || (own.len() + 1 == given.len() && given[given.len() - 1] == ARGS)
     if count < direct.words.len() && !(accepts && at_end) { return .None }
@@ -151,8 +162,13 @@ fn Best.offer(mut b: Best, score: Option<u64>, call: str) {
     b.calls.push(call.clone())
 }
 
+/// `dir` without symbolic links, as the root of a repository is written.
+fn resolved(dir: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
+}
+
 /// The calls of `dev` that run `direct`.
-fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best {
+fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
     let best = Best {}
     for task in config.tasks {
         let choices: Vec<Option<str>> = [.None]
@@ -161,16 +177,16 @@ fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best {
             let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
             let named: Vec<str> = if choice is .Some(name) { [name.clone()] } else { [] }
             let accepts = dev.help.refusal(config, task.name, named, ["ARGUMENT"]).is_none()
-            let dir = std.path.normalize(std.path.join(config.root, settings.cwd ?? "."))
+            let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
             best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
         }
     }
-    if config.setup is .Some(setup) { best.offer(fit(setup.run, std.path.normalize(config.root), false, direct), "dev setup") }
+    if config.setup is .Some(setup) { best.offer(fit(setup.run, config.root, false, direct), "dev setup") }
     best
 }
 
 /// What the agent reads instead of the output of its command.
-fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str {
+fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str needs { std.sys.Fs } {
     let best = calls_for(config, direct)
     let calls = best.calls
     let listed = dev.call.to_shell(entry)
@@ -197,9 +213,7 @@ fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         let .Some(.Some(config)) = known.lookup(found.dir) else { continue }
         for entry in config.refused {
             if !is_listed(found.words, entry.words) { continue }
-            // The root of a repository has no symbolic links in its path either.
-            let dir = std.sys.Fs.resolve(found.dir) catch { std.sys.IoError { .. } => found.dir.clone() }
-            return .Some(reason(config, entry.words, dev.shell.Direct { dir, words: found.words.clone() }))
+            return .Some(reason(config, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }))
         }
     }
     .None

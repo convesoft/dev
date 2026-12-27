@@ -10,7 +10,7 @@ from support import DevTest
 TASKS = """format = 1
 
 [guard]
-refuse = ["tool build", "tool fetch", "tool", "scripts/slow.sh", "other"]
+refuse = ["tool build", "tool fetch", "tool", "scripts/slow.sh", "one.sh", "other"]
 
 [setup]
 run = "tool fetch --all"
@@ -45,6 +45,18 @@ run = "tool middle {args} last"
 
 [task.shell]
 run = "sh -c 'tool shell && tool publish'"
+
+[task.moved]
+run = "env -C sub ./one.sh"
+
+[task.one]
+run = "./one.sh"
+
+[task.glob]
+run = "tool glob '*.x'"
+
+[task.bare]
+run = "other"
 
 [task.slow]
 run = "scripts/slow.sh"
@@ -92,12 +104,16 @@ class Hook(Guard):
             ("tool fetch --all", "Run `dev setup` instead. If no task fits"),
             ("tool make -j2", "Run `dev many --variant fast` instead. Put the arguments"),
             ("cd sub && tool make", "Run `dev below` instead"),
+            ("cd sub && ./one.sh", "Run `dev moved` instead"),
+            ("bash one.sh", "Run `dev one` instead"),
         ):
             with self.subTest(line):
                 self.assertIn(call, self.reason(line) or "")
 
     # @mara verifies REQ-GUARD-REFUSE
     def test_names_no_task_that_does_something_else(self):
+        os.makedirs(os.path.join(self.top, "elsewhere/nested"))
+        os.symlink("../elsewhere/nested", "link")
         for line in (
             "tool build",  # The task adds an option.
             "tool fetch",
@@ -111,6 +127,10 @@ class Hook(Guard):
             "cd sub && tool build --locked",
             "sub/scripts/slow.sh",
             "/opt/tool build --locked",
+            f"cd sub && {self.root}/one.sh",  # The task runs `sub/one.sh`.
+            "link/../one.sh",  # It is `elsewhere/one.sh`.
+            "tool glob *.x",  # The task gets no file names.
+            "bash other",  # A file here, not the program of the task.
         ):
             with self.subTest(line):
                 said = self.reason(line) or ""
@@ -140,7 +160,7 @@ class Hook(Guard):
 
     # @mara verifies REQ-GUARD-REFUSE
     def test_refuses_nothing_without_a_list(self):
-        pathlib.Path("dev.toml").write_text(TASKS.replace('[guard]\nrefuse = ["tool build", "tool fetch", "tool", "scripts/slow.sh", "other"]\n', ""))
+        pathlib.Path("dev.toml").write_text(TASKS.replace('[guard]\nrefuse = ["tool build", "tool fetch", "tool", "scripts/slow.sh", "one.sh", "other"]\n', ""))
         self.assertEqual(self.call("list").returncode, 0)
         self.assertIsNone(self.reason("tool build"))
 

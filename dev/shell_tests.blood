@@ -94,7 +94,7 @@ test "the text of a shell is read too" {
     reads([
         ("bash -lc 'a b && c'", "bash_-lc_a b && c | a_b | c"),
         ("sh -eu -o pipefail -c \"sh -c 'a'\"", "sh_-eu_-o_pipefail_-c_sh -c 'a' | sh_-c_a | a"),
-        ("bash -x run.sh a", "bash_-x_run.sh_a | run.sh_a"),
+        ("bash -x run.sh a", "bash_-x_run.sh_a | ./run.sh_a"),
         ("bash", "bash"),
     ])
 }
@@ -132,6 +132,11 @@ test "cd in a pipeline or in the background ends with it" {
         ("if a; then cd x; b; else c; fi; d; cd /y; e", "a | cd_x | /r/x: b | c | /y: e"),
         ("for a in b; do (cd x; c); done; d", "for_a_in_b | cd_x | /r/x: c | d"),
         ("case a in b) cd x;; c) d;; esac", "cd_x | d"),
+        ("if a; then cd x; else b \"$$(c)\"; fi", "a | cd_x | c | b_$$(c)"),
+        ("cd -P x/.. && a", "cd_-P_x/.."),
+        ("env -C x/.. a", ""),
+        ("sudo a", "sudo_a"),
+        ("a $$((b); cd x; c)", "b | cd_x | /r/x: c | a_$$((b); cd x; c)"),
         ("a && cd x && b; c", "a | cd_x | /r/x: b"),
         ("a || cd x && b", "a | cd_x"),
         ("cd x && a || b; c", "cd_x | /r/x: a | /r/x: c"),

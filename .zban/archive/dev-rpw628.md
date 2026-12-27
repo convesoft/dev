@@ -51,4 +51,4 @@ Decided:
 - Command substitutions are read, because skipping them needs the same reader. Backquotes, here-documents, `eval` and `xargs` are not.
 
 - Three reviews showed that a guessed task can publish or build something else, so the hook no longer guesses.
-- A directory after a conditional `cd` counts as unknown, and then the command runs. Compared with Bash on 40,000 random lines with existing directories: no command was refused that Bash ran outside the guarded repository. About 1,850 that ran inside were let through.
+- A directory after a conditional `cd` counts as unknown, and then the command runs. Compared with Bash on 40,000 random lines with existing directories: no command was refused that Bash ran outside the guarded repository. Repeated on the final reader with many more substitutions: none again. Up to 1,850 that ran inside were let through.

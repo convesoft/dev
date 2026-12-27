@@ -212,12 +212,10 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
         } else if c == '\n' && names_case(words) {
             // `in` can follow on the next line.
             r.at += 1
-        } else if c == '(' && r.peek(1) == '(' && (only_keywords(words) || words[words.len() - 1] == "for") && r.calculation(depth)? {
+        } else if c == '(' && r.peek(1) == '(' && (words.is_empty() || words == ["for"]) && r.calculation(depth)? {
             words.push("((")
         } else if c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' {
-            let named = words.len()
-            while named > 0 && is_keyword(words[words.len() - named]) { named -= 1 }
-            if c == '(' && (named == 1 || (named == 2 && words[words.len() - 2] == "function")) {
+            if c == '(' && (words.len() == 1 || (words.len() == 2 && words[0] == "function")) {
                 let end = r.at + 1
                 while end < r.text.len() && is_blank(r.text[end]) { end += 1 }
                 if end < r.text.len() && r.text[end] == ')' {
@@ -269,7 +267,7 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
         } else {
             let start = r.at
             let word = r.word(depth)?
-            if word == "[[" && !target && heredoc.is_none() && only_keywords(words) {
+            if word == "[[" && !target && heredoc.is_none() && words.is_empty() {
                 r.test(depth)?
             }
             if word == "in" && names_case(words) {
@@ -282,6 +280,11 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
                 pending.push(Heredoc { end: word, tabs })
             } else if !target && !is_descriptor(r, start) {
                 words.push(word)
+                if words.len() == 1 && is_keyword(words[0]) {
+                    // What follows on the line, also a substitution, belongs to the new branch.
+                    r.compound(words, mut outer, mut span, mut defines)
+                    words.clear()
+                }
             }
             target = false
             heredoc = .None
@@ -293,9 +296,7 @@ fn Reader.list(mut r: Reader, nested: bool, depth: u64) fails { Unreadable } {
 }
 
 /// Whether `words` are `case WORD`, so that `in` follows.
-fn names_case(words: Vec<str>) -> bool {
-    words.len() > 1 && words[words.len() - 2] == "case" && only_keywords(words.slice(0, words.len() - 2))
-}
+fn names_case(words: Vec<str>) -> bool { words.len() == 2 && words[0] == "case" }
 
 /// Moves behind the calculation `((...))`. `false` if it is a subshell in a subshell.
 fn Reader.calculation(mut r: Reader, depth: u64) -> bool fails { Unreadable } {
@@ -394,8 +395,8 @@ fn Reader.expansion(mut r: Reader, mut word: std.bytes.Bytes, quoted: bool, dept
     r.at += 1
     if c == '`' {
         r.skip_to('`', true)?
-    } else if c == '$' && next == '(' && r.peek(1) == '(' {
-        r.arithmetic(depth)?
+    } else if c == '$' && next == '(' && r.peek(1) == '(' && r.calculation(depth)? {
+        // Its commands are read already.
     } else if c == '$' && next == '(' {
         r.at += 1
         r.events.push(.Enter)
@@ -485,7 +486,9 @@ fn after(words: Vec<str>, dir: Option<str>, home: Option<str>) -> Option<str> {
     if words[0] is "pushd" | "popd" { return .None }
     if words[0] != "cd" { return dir.clone() }
     for word in words[1..words.len()] {
-        if word is "-P" | "-L" | "-e" | "-@" | "--" { continue }
+        // Then `..` leaves the target of a symbolic link, which the text does not tell.
+        if word.starts_with("-") && word.contains("P") { return .None }
+        if word is "-L" | "-e" | "-@" | "--" { continue }
         return enter(dir, word, home)
     }
     enter(dir, "~", home)
@@ -503,7 +506,6 @@ fn wrapper(program: str) -> Option<(Vec<str>, u64)> {
         "stdbuf" => .Some((["-i", "--input", "-o", "--output", "-e", "--error"], 0)),
         "time" => .Some((["-f", "--format", "-o", "--output"], 0)),
         "exec" => .Some((["-a"], 0)),
-        "sudo" => .Some((["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-D", "--chdir"], 0)),
         "nohup" | "setsid" | "command" => .Some(([], 0)),
         _ => .None,
     }
@@ -511,11 +513,6 @@ fn wrapper(program: str) -> Option<(Vec<str>, u64)> {
 
 fn is_keyword(word: str) -> bool {
     word is "!" | "{" | "}" | "if" | "then" | "elif" | "else" | "fi" | "while" | "until" | "do" | "done" | "esac"
-}
-
-fn only_keywords(words: Vec<str>) -> bool {
-    for word in words { if !is_keyword(word) { return false } }
-    true
 }
 
 /// Adds what `words` runs in `dir`, below keywords, assignments, wrappers and `sh -c`.
@@ -543,9 +540,16 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
                 i += 1
             }
             if program != "env" { continue }
-            if flag.starts_with("--chdir=") { value = flag["--chdir=".len()..flag.len()].clone() }
-            if flag.starts_with("-C") && flag.len() > 2 { dir = enter(dir, flag[2..flag.len()].clone(), home) }
-            if flag == "-C" || flag == "--chdir" || flag.starts_with("--chdir=") { dir = enter(dir, value, home) }
+            let moves = flag == "-C" || flag == "--chdir"
+            if flag.starts_with("--chdir=") {
+                value = flag["--chdir=".len()..flag.len()].clone()
+                moves = true
+            } else if flag.starts_with("-C") && flag.len() > 2 {
+                value = flag[2..flag.len()].clone()
+                moves = true
+            }
+            // Unlike `cd`, it leaves the target of a symbolic link with `..`.
+            if moves { dir = if value.split("/").contains("..") { .None } else { enter(dir, value, home) } }
             if flag.starts_with("--split-string=") { value = flag["--split-string=".len()..flag.len()].clone() }
             if flag == "-S" || flag == "--split-string" || flag.starts_with("--split-string=") {
                 let all = dev.words.split(value) catch { dev.words.Invalid { .. } => return }
@@ -578,7 +582,10 @@ fn unwrap(mut out: Vec<Direct>, words: Vec<str>, start: Option<str>, home: Optio
     if runs_text {
         collect(mut out, rest[k], dir, home, depth + 1)
     } else if !reads_input && dir is .Some(known) {
-        out.push(Direct { dir: known.clone(), words: rest.slice(k, rest.len()) })
+        // The shell reads the file in its directory, not a program on `PATH`.
+        let script = rest.slice(k, rest.len())
+        if !script[0].contains("/") { script[0] = "./${script[0]}" }
+        out.push(Direct { dir: known.clone(), words: script })
     }
 }
 
