@@ -14,7 +14,8 @@ new=
 cleanup() {
 	# The terminal and `dev` can both send the same signal. The second one must not stop this.
 	trap '' HUP INT TERM
-	rm -rf docs/VERSION ${new:+"$new"}
+	rm -f docs/VERSION
+	if [ -n "$new" ]; then rm -rf "$new"; fi
 }
 trap cleanup EXIT
 echo "dev $version" >docs/VERSION
