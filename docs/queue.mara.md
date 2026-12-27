@@ -39,6 +39,38 @@ A repository can list direct commands that agents should replace with `dev`:
 refuse = ["cargo build", "cargo test", "cargo nextest"]
 ```
 
+A `dev.toml` with `[guard]` needs a `dev` later than 0.4.0. Older versions refuse the file, so update `dev` first on every machine and in CI.
+
+The list does nothing on its own. `dev hook install` adds a hook to Claude Code, Codex and Antigravity for all repositories of the user. Without it, or in a repository without `[guard]`, nothing is refused. Before each shell command, the hook looks for the `dev.toml` of the directory in which the command would run. It refuses a command that starts with the words of an entry in `refuse`. The agent then reads which task to call:
+
+```text
+This repository runs `cargo build` through dev. Run `dev build` instead. Arguments for the command go after `--`. If no task fits (see `dev list`), put `dev exec` in front of the command: `dev exec cargo build ...`.
+```
+
+An entry without `/` matches the file name of the program, so `cargo build` also matches `~/.cargo/bin/cargo build`. An entry with `/` matches the end of its path.
+
+The hook reads lists, pipes, subshells, `$(...)`, loops and conditions, and follows `cd`. It sees through variable assignments, `sh -c` and these wrappers: `env`, `timeout`, `nice`, `ionice`, `taskset`, `stdbuf`, `time`, `exec`, `sudo`, `nohup`, `setsid` and `command`.
+
+It guides agents that cooperate and is no security boundary. These commands run:
+
+- A command in backquotes, in a here-document, or below `eval`, `xargs`, `find -exec` or another program.
+- A command with other words in between, such as `cargo --locked build` for the entry `cargo build`.
+- A command after a `cd` to a directory that only the shell knows, such as `cd "$DIR"`.
+- What a script or a function runs.
+- A line with an open quote or group.
+
+`dev hook install` writes to these files, if the directory of the agent exists:
+
+| Agent | File |
+| --- | --- |
+| Claude Code | `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex | `hooks.json` in `$CODEX_HOME` or `~/.codex` |
+| Antigravity | `~/.gemini/config/hooks.json`, and `config/hooks.json` in each Antigravity profile of T3 Code below `$T3CODE_HOME` or `~/.t3` |
+
+Codex runs a new or changed hook only after you trust it: run `/hooks` in Codex once. Codex stores that trust by the position of a hook. If `dev hook uninstall` moves other hooks, it says so, and you trust those again.
+
+Run `dev hook install` again after you add an agent or a T3 Code profile, or install `dev` in another place. If the hook does not find `dev`, it refuses nothing.
+
 ## Requirements
 
 ---
@@ -234,11 +266,11 @@ A command uses the settings from the time of its call. After a change of the fil
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-GUARD-REFUSE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names `dev` instead. It never rewrites a command.
+The agent hook refuses a direct command that the repository lists in `[guard] refuse`, and names the task that runs it, and `dev exec` for a command that no task fits. It never rewrites a command, and it lets calls of `dev` run.
 
 ---
 
@@ -249,11 +281,28 @@ The agent hook refuses a direct command that the repository lists in `[guard] re
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-GUARD-OPEN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 
-If the agent hook fails, the agent's command runs unchanged.
+If the agent hook fails, the agent's command runs unchanged. The hook then exits with status 0 and prints nothing. Examples are an event that it cannot read, a missing or invalid `dev.toml`, and an unknown agent. The installed command also succeeds if `dev` is gone or is a version without the hook.
+
+---
+
+<a id="01MAVSKZRR1FBTYF94DMXAB6XD"></a>
+
+### Install the hook without touching other settings
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-GUARD-INSTALL |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+`dev hook install` adds the hook to the user settings of Claude Code, Codex and Antigravity, for each of them that has a settings directory on the machine. `dev hook uninstall` removes it. Nothing else in `dev` installs it. Both change only the entry of `dev`, and every other byte of a file stays. A repeated call changes nothing. Each file is replaced as a whole, and a link to it stays a link. With `--dry-run`, both only say what they would change.
+
+A file that `dev` cannot read as JSON settings stays as it is. `dev` names it, continues with the others and exits with status 1.
 
 ## Decisions
 

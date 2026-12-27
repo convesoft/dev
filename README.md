@@ -26,6 +26,9 @@ run = "cargo fetch"
 [doctor]
 programs = ["cargo"]
 
+[guard]  # needs a dev later than 0.4.0
+refuse = ["cargo build", "cargo test"]
+
 [release]
 tag = "v{version}"
 read_version = "scripts/version.sh"
@@ -46,6 +49,7 @@ dev exec cargo test slots      # any command, in the queue of this machine
 dev status                     # what runs and waits on this machine
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
+dev hook install               # optional: makes coding agents call dev instead of the commands in [guard]
 dev release plan               # the next version, its notes and the commands that make it
 dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
@@ -55,7 +59,7 @@ dev release publish            # after the merge: the tag, your publish command 
 
 A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
 
-`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), and those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md).
+`dev --help` describes the command line. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md), and those for `[guard]` in [docs/queue.mara.md](docs/queue.mara.md).
 
 ## Install
 

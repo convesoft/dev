@@ -53,6 +53,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
                 .Help { topic: .Some("release") } => show(dev.help.release()),
+                .Help { topic: .Some("hook") } => show(dev.hook.help()),
                 .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
                 .Version => show("dev ${dev.help.VERSION}"),
                 .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
@@ -116,6 +117,11 @@ pub fn main() -> u8 {
                         }
                     }
                 },
+                .Hook { agent } => {
+                    dev.hook.answer(agent)
+                    0
+                },
+                .HookSetup { undo, dry_run } => if undo { dev.hook.uninstall(dry_run)? } else { dev.hook.install(dry_run)? },
                 .Plan { call, json } => {
                     let steps = planned(call)?
                     show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) })
@@ -125,6 +131,7 @@ pub fn main() -> u8 {
         } catch {
             dev.call.Usage { message } => report(message),
             dev.config.Invalid { message } => report(message),
+            dev.hook.Refused { message } => report(message),
             dev.plan.Refused { message } => report(message),
             dev.checkout.Unknown { message } => report(message),
             dev.affected.Unknown { message } => report(message),

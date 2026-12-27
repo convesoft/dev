@@ -1,0 +1,100 @@
+namespace dev.hook
+
+const CALL: str = "/bin/dev hook claude || true"
+
+fn shown(text: Vec<u8>) -> str { std.text.from_utf8(text) ?? "not UTF-8" }
+
+fn added(text: str) -> str {
+    let result = try with_hook(.Some(std.bytes.of_str(text)), .Claude, CALL)
+    match result {
+        .Ok(new) => shown(new),
+        .Err(e) => e.problem.clone(),
+    }
+}
+
+fn removed(text: str) -> str {
+    let result = try without_hook(std.bytes.of_str(text), .Claude)
+    match result {
+        .Ok(out) => shown(out.text),
+        .Err(e) => e.problem.clone(),
+    }
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "a new file is laid out for people" {
+    assert shown(with_hook(.None, .Antigravity, "/bin/dev hook antigravity")?) == """
+    {
+      "dev": {
+        "PreToolUse": [
+          {
+            "matcher": "run_command",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "/bin/dev hook antigravity",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+    """
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "adding and removing gives back every byte" {
+    let files = [
+        "{}\n",
+        "{}",
+        "{\n\t\"b\": [1,  2],\n\n\t\"a\": \"é \\u00e9 }\"\n}\n",
+        "{\"a\":1}",
+        "{ \"a\": 1, \"hooks\": { \"Stop\": [] } }",
+        "{\n    \"hooks\": {\n        \"PreToolUse\": [\n            {\"matcher\": \"Bash\", \"hooks\": [{\"command\": \"other hook claude\"}]}\n        ],\n        \"Stop\": []\n    },\n    \"z\": null\n}",
+        "{\"hooks\": {\"PreToolUse\": [{\"hooks\": []}, {\"hooks\": [1]}]}}\r\n",
+    ]
+    for file in files {
+        let once = added(file)
+        std.test.assert_eq(file, "${once.contains(CALL)}", "true")
+        let _ = std.json.Doc.parse_bytes(std.bytes.of_str(once))?
+        std.test.assert_eq(file, added(once), once)
+        std.test.assert_eq(file, removed(once), file)
+        std.test.assert_eq(file, removed(file), file)
+    }
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "the hook of another copy of dev gets the new path" {
+    let old = "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"timeout\": 5, \"command\": \"'/a b/dev' hook claude\"}, 7]}]}}"
+    assert added(old) == old.replace("'/a b/dev' hook claude", CALL)
+    assert removed(old) == "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [7]}]}}"
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "settings of an unknown form are refused" {
+    let cases = [
+        ("{", "is not valid JSON"),
+        ("{} // note", "is not valid JSON"),
+        ("[]", "is not a JSON object"),
+        ("{\"hooks\": 1}", "has a hooks that is not an object"),
+        ("{\"hooks\": {\"PreToolUse\": {}}}", "has a PreToolUse that is not a list"),
+    ]
+    for (text, problem) in cases { std.test.assert_eq(text, added(text), problem) }
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "removing says when other hooks move" {
+    let own = "{\"hooks\": [{\"command\": \"dev hook codex\"}]}"
+    let other = "{\"hooks\": [{\"command\": \"x\"}]}"
+    for (groups, moved) in [("$own, $other", true), ("$other, $own", false), (own, false)] {
+        let out = without_hook(std.bytes.of_str("{\"hooks\": {\"PreToolUse\": [$groups]}}"), .Codex)?
+        std.test.assert_eq(groups, "${out.found} ${out.moved}", "true $moved")
+    }
+}
+
+// @mara verifies REQ-GUARD-INSTALL
+test "a hook of Antigravity that was turned off goes as a whole" {
+    let off = "{\"dev\": {\"enabled\": false, \"PreToolUse\": [{\"hooks\": [{\"command\": \"dev hook antigravity\"}]}]}, \"x\": {}}"
+    assert shown(without_hook(std.bytes.of_str(off), .Antigravity)?.text) == "{\"x\": {}}"
+}

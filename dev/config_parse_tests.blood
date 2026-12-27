@@ -98,6 +98,17 @@ test "a task that is only a command means the same as its run key" {
     assert short.tasks == [Task { name: "build", settings: only_run([command(["cargo", "build", "--locked"])]), variants: [] }]
 }
 
+// @mara verifies REQ-GUARD-REFUSE
+test "the refused commands are read and checked" {
+    assert read("[guard]\nrefuse = [\"cargo build\", \"scripts/slow.sh 'a b'\"]")?.refused == [command(["cargo", "build"]), command(["scripts/slow.sh", "a b"])]
+    refuses("guard = 1", "guard", "[guard]")
+    refuses("[guard]\nrefuses = []", "guard", "\"refuses\"")
+    refuses("[guard]\nrefuse = []", "guard.refuse", "empty list")
+    refuses("[guard]\nrefuse = [\"\"]", "guard.refuse", "empty command")
+    refuses("[guard]\nrefuse = [\"a && b\"]", "guard.refuse:", "shell operator")
+    refuses("[guard]\nrefuse = [\"bin/dev test\"]", "guard.refuse", "dev itself")
+}
+
 // @mara verifies REQ-SHORT-FORM
 test "one file can use both forms and keeps their order" {
     let config = read("[task]\nz = \"one\"\na = \"two\"\n[task.m]\nrun = \"three\"")?
@@ -110,7 +121,7 @@ test "one file can use both forms and keeps their order" {
 
 // @mara verifies REQ-CONFIG-VALID
 test "a file without tasks or setup is valid" {
-    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, release: .None, env: [], programs: [] }
+    assert read("")? == Config { root: "/repo", tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
 }
 
 // @mara verifies REQ-CONFIG-FORMAT
@@ -131,7 +142,7 @@ test "a newer format asks for a newer dev, even with keys that this version does
 
 // @mara verifies REQ-RESERVED-NAMES
 test "a task cannot have the name of a command of dev" {
-    for name in ["init", "setup", "cleanup", "doctor", "exec", "list", "status", "release"] {
+    for name in ["init", "setup", "cleanup", "doctor", "exec", "list", "status", "release", "hook"] {
         refuses("[task]\n$name = \"a\"", "task.$name", "Rename the task")
         refuses("[task.$name]\nrun = \"a\"", "task.$name", "Rename the task")
     }

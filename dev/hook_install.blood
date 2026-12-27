@@ -1,0 +1,168 @@
+/// `dev hook install` and `dev hook uninstall`.
+namespace dev.hook
+
+/// The hook cannot be installed at all.
+pub struct Refused { pub message: str }
+
+/// A settings file of `agent`. `file` is how messages name it, and `real` is where its links lead.
+struct Target { agent: Agent, file: str, real: str }
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) else { return false }
+    stat.kind == .Dir
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) else { return false }
+    stat.kind == .File
+}
+
+/// `below` in the home directory.
+fn in_home(below: str) -> str needs { std.sys.Env } fails { Refused } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { fail Refused { message: "cannot find the settings of the agents, because HOME is not set to an absolute path" } }
+    std.path.join(home, below)
+}
+
+/// The directory in the variable `name`, or `usual` in the home directory.
+fn place_of(name: str, usual: str) -> str needs { std.sys.Env } fails { Refused } {
+    let own = std.sys.Env.var(name) ?? ""
+    if own.starts_with("/") { return own }
+    if !own.is_empty() { fail Refused { message: "$name is not an absolute path: $own" } }
+    in_home(usual)?
+}
+
+/// The settings files of the agents whose directories exist. T3 Code starts Antigravity with a
+/// directory of its own for each profile.
+fn targets() -> Vec<Target> needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let files: Vec<(Agent, str)> = []
+    let claude = place_of("CLAUDE_CONFIG_DIR", ".claude")?
+    if is_dir(claude) { files.push((.Claude, std.path.join(claude, "settings.json"))) }
+    let codex = place_of("CODEX_HOME", ".codex")?
+    if is_dir(codex) { files.push((.Codex, std.path.join(codex, "hooks.json"))) }
+    // T3 Code sets GEMINI_HOME for its profiles, but Antigravity itself does not read it.
+    let gemini = in_home(".gemini")?
+    if is_dir(gemini) { files.push((.Antigravity, std.path.join(gemini, "config/hooks.json"))) }
+    let profiles = std.path.join(place_of("T3CODE_HOME", ".t3")?, "userdata/providers/antigravity")
+    if is_dir(profiles) {
+        let entries = std.sys.Fs.list(profiles) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot read $profiles: $kind" } }
+        for entry in entries {
+            let config = std.path.join(std.path.join(profiles, entry.name), "config")
+            if is_dir(config) { files.push((.Antigravity, std.path.join(config, "hooks.json"))) }
+        }
+    }
+    let out: Vec<Target> = []
+    let seen: Vec<str> = []
+    for (agent, file) in files {
+        let real = std.sys.Fs.resolve(file) ?? file.clone()
+        // Profiles can share one file through links.
+        if seen.contains(real) { continue }
+        seen.push(real.clone())
+        out.push(Target { agent, file: file.clone(), real })
+    }
+    out
+}
+
+/// Whether the program `file` is this version of `dev`. The command of a package manager can be a
+/// script or a program of its own, so only its answer tells.
+fn is_same_dev(file: str) -> bool needs { std.sys.Process } {
+    let command = std.sys.RawCommand.new([std.bytes.Bytes.from_vec(std.bytes.of_str(file)), std.bytes.Bytes.from_vec(std.bytes.of_str("--version"))])
+    // Some package managers choose the version by the directory.
+    command.cwd = "/"
+    let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { .. } => return false }
+    ran[0].stdout == std.bytes.of_str("dev ${dev.help.VERSION}\n")
+}
+
+/// The path of `dev` that agents call. A package manager moves the program itself with each version,
+/// so its command on `PATH` counts there, best one whose path has no version either.
+fn own_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot find the path of dev: $kind" } }
+    let packaged = own.contains("/node_modules/")
+    let versioned: Option<str> = .None
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        // npx puts a copy there that npm deletes at some time.
+        if !dir.starts_with("/") || dir.contains("/_npx/") { continue }
+        let file = std.path.join(dir, "dev")
+        if !is_file(file) { continue }
+        if !packaged {
+            if (std.sys.Fs.resolve(file) ?? file.clone()) == own { return file }
+            continue
+        }
+        if !is_same_dev(file) { continue }
+        if !file.contains(dev.help.VERSION) { return file }
+        if versioned.is_none() { versioned = .Some(file) }
+    }
+    if versioned is .Some(file) { return file.clone() }
+    if packaged { fail Refused { message: "this copy of dev is not on PATH, so agents could lose it. Install dev first, for example with: npm install -g @convesoft/dev" } }
+    own
+}
+
+/// The content of the settings file. `None` if there is none.
+fn content(target: Target) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Unfit, std.sys.IoError } {
+    if is_file(target.real) { return .Some(std.sys.Fs.read(target.real)?) }
+    if std.sys.Fs.exists(target.file)? { fail Unfit { problem: "is a broken link or no regular file" } }
+    .None
+}
+
+/// Changes one file, or with `dry_run` only says how it would change it.
+// @mara implements REQ-GUARD-INSTALL
+fn change(target: Target, command: Option<str>, dry_run: bool) -> str needs { std.sys.Fs } fails { Unfit, std.sys.IoError } {
+    let old = content(target)?
+    let Target { agent, file, real } = target
+    let moved = false
+    let new: Vec<u8> = []
+    if command is .Some(line) {
+        new = with_hook(old, agent, line)?
+        if old is .Some(text) && text == new { return "$file has the hook already" }
+    } else {
+        let removed = without_hook(old.clone() ?? [], agent)?
+        if !removed.found { return "$file has no hook of dev" }
+        moved = removed.moved && agent is .Codex
+        new = removed.text.clone()
+    }
+    if !dry_run {
+        std.sys.Fs.make_dir_all(std.path.parent(real) ?? "/")?
+        // This replaces the file in one step and keeps its permissions.
+        std.sys.Fs.write(real, new)?
+    }
+    let verb = if dry_run { "would " } else { "" }
+    let said = if command is .Some(line) { "$verb${if dry_run { "add" } else { "added" }} the hook to $file: $line" } else { "$verb${if dry_run { "remove" } else { "removed" }} the hook from $file" }
+    if moved { said.push("\nCodex trusts a hook by its position. Run /hooks in Codex and trust the hooks after this one again") }
+    said
+}
+
+/// Adds the hook to the settings of every agent. Returns the exit status.
+pub fn install(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused } { change_all(.Some(own_path()?), dry_run)? }
+
+/// Removes the hook from the settings of every agent. Returns the exit status.
+pub fn uninstall(dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused } { change_all(.None, dry_run)? }
+
+/// Adds the hook of the `dev` at `path`, or removes it without one.
+// @mara implements REQ-GUARD-INSTALL
+priv fn change_all(path: Option<str>, dry_run: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused } {
+    let files = targets()?
+    if files.is_empty() { std.sys.Stdio.eprintln("dev: found no settings of Claude Code, Codex or Antigravity") }
+    let status: u8 = 0
+    let lines: Vec<str> = []
+    let codex = false
+    for target in files {
+        let command: Option<str> = if path is .Some(program) { .Some("${dev.call.to_shell([program.clone()])} hook ${name_of(target.agent)}$OR_RUN") } else { .None }
+        let said = change(target, command, dry_run) catch {
+            Unfit { problem } => {
+                std.sys.Stdio.eprintln("dev: ${target.file} $problem, so it stays as it is")
+                status = 1
+                continue
+            },
+            std.sys.IoError { path: at, kind } => {
+                std.sys.Stdio.eprintln("dev: cannot change ${target.file}: $at: $kind")
+                status = 1
+                continue
+            },
+        }
+        lines.push(said)
+        if target.agent is .Codex { codex = true }
+    }
+    if codex && path.is_some() { lines.push("Codex runs the hook only after you trust it: run /hooks in Codex once") }
+    if !lines.is_empty() { std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n") catch { std.sys.IoError { .. } => return 1 } }
+    status
+}

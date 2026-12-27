@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -80,6 +80,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         fail Usage { message: "status accepts only --json. Call: dev status --json" }
     }
     if words[0] == "release" { return parse_release(words)? }
+    if words[0] == "hook" { return parse_hook(words)? }
     if words[0] != "list" { return parse_call(words)? }
     if words.len() == 1 { return .List { json: false } }
     if words.len() == 2 && words[1] == "--json" { return .List { json: true } }
@@ -104,6 +105,18 @@ fn parse_exec(words: Vec<str>) -> Request fails { Usage } {
     }
     if first == words.len() || words[first].is_empty() { fail Usage { message: "exec needs a command, for example: dev exec cargo test" } }
     .Exec { words: words.slice(first, words.len()), exclusive }
+}
+
+/// Reads the words of `dev hook`. An unknown agent is no error, because some agents read a failed
+/// hook as a refusal.
+// @mara implements REQ-GUARD-OPEN
+fn parse_hook(words: Vec<str>) -> Request fails { Usage } {
+    if words.len() == 1 { fail Usage { message: "hook needs an action. Call: dev hook install, or dev hook uninstall" } }
+    if words[1] != "install" && words[1] != "uninstall" { return .Hook { agent: words[1].clone() } }
+    for word in words[2..words.len()] {
+        if word != "--dry-run" { fail Usage { message: "hook ${words[1]} accepts only --dry-run. Call: dev hook ${words[1]} --dry-run" } }
+    }
+    .HookSetup { undo: words[1] == "uninstall", dry_run: words.len() > 2 }
 }
 
 /// Reads the words of `dev release`.
