@@ -5,7 +5,7 @@ import pathlib
 import shlex
 import subprocess
 
-from support import DevTest, queue_environment
+from support import DevTest, queue_environment, scoped
 
 TASKS = """format = 1
 
@@ -47,7 +47,7 @@ class Plan(DevTest):
 
     def shown(self, *words, **options):
         ran = self.call(*words, **options)
-        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertEqual((ran.returncode, scoped(ran.stderr)), (0, ""))
         return ran.stdout
 
     def steps(self, *words):

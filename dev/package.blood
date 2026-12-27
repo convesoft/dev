@@ -1,5 +1,5 @@
 Package {
     name: "dev"
-    ffi: Ffi { symbols: ["sigtimedwait", "prctl", "getpgrp", "getpid", "raise", "setenv", "unsetenv", "chdir", "posix_spawnp", "faccessat", "memfd_create", "fcntl", "dup2", "close"] }
+    ffi: Ffi { symbols: ["sigtimedwait", "prctl", "getpgrp", "getpid", "raise", "setenv", "unsetenv", "chdir", "posix_spawnp", "faccessat", "memfd_create", "fcntl", "dup2", "close", "read", "write", "execv", "sysconf"] }
     deps: [Dep { name: "toml", source: .Blood }, Dep { name: "semver", source: .Blood }]
 }

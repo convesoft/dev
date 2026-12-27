@@ -1,0 +1,300 @@
+/// Puts a queued command into a scope of systemd, below slices that hold the limits of the machine.
+///
+/// - Only the command moves. `dev` stays where its caller started it, so its later commands and the
+///   scope of its caller do not depend on the scope of one command.
+/// - systemd can move only a process that exists. So `dev` starts itself a second time in the place of
+///   the command, as `dev --start-in-scope`. That process waits, `dev` has it moved and sets the
+///   limits, and then it becomes the command. It keeps its process ID, so it is a child of `dev` like
+///   any other command. If `dev` ends first, it ends too.
+/// - If anything fails, the waiting process is killed before it became the command, and `dev` starts
+///   the command as it does without a scope. So a late answer of systemd moves nothing.
+/// - Requests go through `busctl`, one process for each. The proof of a move is `/proc/PID/cgroup`.
+namespace dev.scope
+
+/// The first word of the call with which `dev` starts itself in the place of a command. The next one
+/// is the file descriptor to wait on, and the command follows.
+pub const WAITING: str = "--start-in-scope"
+
+/// How long systemd may take to answer a request.
+const ANSWER_NS: u64 = 5_000_000_000
+/// How long it may take after its answer until the process is in the scope.
+const MOVE_NS: u64 = 1_000_000_000
+/// Time between two looks at the place of the process. It is usually there at the first or second.
+const LOOK_NS: u64 = 250_000
+
+const CGROUPS: str = "/sys/fs/cgroup"
+/// `infinity` in the requests of systemd, and `max` in the files of the kernel.
+const NO_CEILING: u64 = std.u64.MAX
+/// The CPU weight of a slice for which nobody set one.
+const USUAL_WEIGHT: u64 = 100
+
+/// A property of `slice`, and `file`, in which the kernel shows its value.
+@derive(std.Eq, std.Show)
+pub struct Limit { pub slice: str, pub property: str, pub file: str, pub value: u64 }
+
+/// Where a command shall run. `slice` is that of the project, and lies in `parent`.
+@derive(std.Eq, std.Show)
+pub struct Scope { pub parent: str, pub slice: str, pub description: str, pub limits: Vec<Limit> }
+
+/// What a call of `dev` already said. After `without`, it does not ask systemd again.
+@derive(Copy)
+pub struct Told { priv without: bool, priv limits: bool }
+
+pub fn Told.nothing() -> Told { Told { without: false, limits: false } }
+
+/// The command cannot get a scope.
+struct Refused { why: str }
+
+/// A signal for `dev` arrived.
+@derive(Copy)
+struct Interrupted { signal: i32 }
+
+/// The child that waits or already became the command, and the signal that ended the preparation.
+@derive(Copy)
+pub struct Begun { pub leader: i32, pub stopped_by: Option<i32> }
+
+/// The names in a path of control groups that belong to the manager of the user. Those above it belong
+/// to the manager of the system, below which `dev` can create nothing.
+fn below_manager(cgroup: str) -> Vec<str> {
+    let names = cgroup.split("/")
+    for i in 0..names.len() {
+        if names[i].starts_with("user@") && names[i].ends_with(".service") { return names.slice(i + 1, names.len()) }
+    }
+    names
+}
+
+fn stem_of(slice: str) -> str { if slice.ends_with(".slice") { slice[0..slice.len() - 6].clone() } else { slice.clone() } }
+
+/// The slice of all queued commands for a call in `cgroup`: a child of the innermost slice of
+/// `nest_under` that holds the call, so that its limits hold too, else one of its own.
+fn parent_of(nest_under: Vec<str>, cgroup: str) -> str {
+    let parent = "dev.slice"
+    for name in below_manager(cgroup) { if nest_under.contains(name) { parent = "${stem_of(name)}-dev.slice" } }
+    parent
+}
+
+/// The slice of `project` in `parent`. A dash in the name of a slice stands for a level, so the name is
+/// escaped as `systemd-escape` does.
+fn slice_of(parent: str, project: str) -> str {
+    let digits = "0123456789abcdef"
+    let out = "${stem_of(parent)}-"
+    for i in 0..project.len() {
+        let c = project.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':' || (c == '.' && i > 0)
+        if plain {
+            out.push(project[i..i + 1])
+        } else {
+            let high = (c / 16).to_u64()
+            let low = (c % 16).to_u64()
+            out.push("\\x")
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+        }
+    }
+    "$out.slice"
+}
+
+fn ceiling(memory: u64, text: str) -> u64 { dev.machine.bytes_of(text, memory) ?? NO_CEILING }
+
+/// The limits that the settings give to `parent` and to `slice`, the one of `project`. What they leave
+/// out has the default of systemd, so that a value goes away with its line. `memory` is that of the
+/// machine.
+fn limits_of(settings: dev.machine.Settings, project: str, parent: str, slice: str, memory: u64) -> Vec<Limit> {
+    let weight: Option<u64> = .None
+    let high: Option<str> = .None
+    for name in ["default", project.clone()] {
+        for entry in settings.projects {
+            if entry.name != name { continue }
+            if entry.cpu_weight.is_some() { weight = entry.cpu_weight }
+            if entry.memory_high.is_some() { high = entry.memory_high.clone() }
+        }
+    }
+    [
+        Limit { slice: slice.clone(), property: "CPUWeight", file: "cpu.weight", value: weight ?? USUAL_WEIGHT },
+        Limit { slice: slice.clone(), property: "MemoryHigh", file: "memory.high", value: ceiling(memory, high ?? "") },
+        Limit { slice: parent.clone(), property: "MemoryHigh", file: "memory.high", value: ceiling(memory, settings.memory_high) },
+        Limit { slice: parent.clone(), property: "MemoryMax", file: "memory.max", value: ceiling(memory, settings.memory_max) },
+    ]
+}
+
+/// The path of the control group of the process `pid`, or an empty text if nobody can say.
+fn cgroup_of(pid: i32) -> str needs { std.sys.Fs } {
+    for line in (std.sys.Fs.read_text("/proc/$pid/cgroup") ?? "").lines() { if line.starts_with("0::") { return line[3..line.len()].clone() } }
+    ""
+}
+
+/// The main checkout of the repository around `start`, or its Git directory if it has none. This reads
+/// the files of Git, because asking `git` would take longer than everything else here.
+fn repository_of(start: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        let entry = std.path.join(dir, ".git")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(entry))) is .Ok(stat) {
+            if stat.kind == .Dir { return .Some(dir) }
+            if stat.kind == .File { return .Some(main_of(dir, std.sys.Fs.read_text(entry) ?? "")) }
+        }
+        let above = std.path.parent(dir) ?? dir
+        if above == dir { return .None }
+        dir = above
+    }
+}
+
+/// The main checkout for the checkout `dir`, whose file `.git` holds `text`.
+fn main_of(dir: str, text: str) -> str needs { std.sys.Fs } {
+    if !text.starts_with("gitdir:") { return dir.clone() }
+    let own = std.path.join(dir, text[7..text.len()].trim())
+    // Only a linked worktree has this file. A submodule is a repository of its own.
+    let shared = std.sys.Fs.read_text(std.path.join(own, "commondir")) ?? ""
+    if shared.is_empty() { return dir.clone() }
+    let common = std.path.normalize(std.path.join(own, shared.trim()))
+    if common.ends_with("/.git") { std.path.parent(common) ?? common } else { common }
+}
+
+/// The project of the directory `root`: the one whose `paths` name its repository, else the name of the
+/// repository, and `misc` outside one.
+fn project_of(settings: dev.machine.Settings, root: str) -> str needs { std.sys.Fs } {
+    let .Some(repository) = repository_of(root) else { return "misc" }
+    let place = std.path.OsPath.from_str(repository)
+    for project in settings.projects {
+        for path in project.paths { if path == repository || dev.checkout.same(std.path.OsPath.from_str(path), place) { return project.name.clone() } }
+    }
+    let parts = repository.split("/")
+    let name = parts[parts.len() - 1].clone()
+    // Such as `app.git`, a repository without a main checkout.
+    if name.ends_with(".git") && name.len() > 4 { name = name[0..name.len() - 4].clone() }
+    if name.is_empty() { "misc" } else { name }
+}
+
+/// The scope for a command of `task` in the directory `root`. `None` if `dev` already runs below its
+/// own slice: the command then stays in the scope of the call above.
+pub fn plan(settings: dev.machine.Settings, root: str, task: str) -> Option<Scope> needs { std.sys.Fs, dev.process.Libc } {
+    let cgroup = cgroup_of(dev.process.Libc.getpid())
+    let parent = parent_of(settings.nest_under, cgroup)
+    if below_manager(cgroup).contains(parent) { return .None }
+    let project = project_of(settings, root)
+    let slice = slice_of(parent, project)
+    .Some(Scope { limits: limits_of(settings, project, parent, slice, dev.process.memory()), parent, slice, description: "dev: $task in $project" })
+}
+
+/// What `busctl` said about a request that failed.
+fn reason(method: str, said: str) -> str {
+    let lines: Vec<str> = []
+    for line in said.lines() { if !line.trim().is_empty() { lines.push(line.trim()) } }
+    let text = std.text.join(lines, "; ")
+    if text.is_empty() { return "busctl $method failed" }
+    if text.starts_with("Call failed: ") { "systemd refused $method: ${text[13..text.len()]}" } else { "busctl: $text" }
+}
+
+/// Sends a request to the manager of the user, with `words` in the syntax of `busctl`.
+fn request(signals: dev.process.Signals, cwd: str, method: str, words: Vec<str>) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Refused, Interrupted } {
+    let argv: Vec<str> = ["busctl", "--user", "--quiet", "--timeout=${ANSWER_NS / 1_000_000_000}", "--", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", method.clone()]
+    for word in words { argv.push(word.clone()) }
+    let called = dev.process.ask(signals, dev.process.Start { argv, env: dev.process.inherited(), path: .None, cwd: cwd.clone() }, ANSWER_NS) catch {
+        dev.process.CannotStart { errno, .. } => fail Refused { why: if errno == std.os.ENOENT { "cannot find busctl" } else { "cannot start busctl (error $errno)" } }
+        dev.process.Stopped { signal } => fail Interrupted { signal }
+        std.os.Errno { code } => fail Refused { why: "cannot read what busctl says (error $code)" }
+        std.sys.IoError { kind, .. } => fail Refused { why: "cannot read what busctl says: $kind" }
+    }
+    let .Some(answer) = called else { fail Refused { why: "systemd did not answer $method within ${ANSWER_NS / 1_000_000_000}s" } }
+    if !answer.succeeded { fail Refused { why: reason(method, answer.said) } }
+}
+
+/// Moves the process `leader` into a new scope, and returns the path of its control group.
+// @mara implements REQ-SCOPE-FAILURE
+fn enter(signals: dev.process.Signals, cwd: str, scope: Scope, leader: i32) -> str needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Refused, Interrupted } {
+    // The time makes the name unique. What an earlier command left running can keep the scope of a
+    // process with the same ID.
+    let name = "dev-$leader-${std.perf.now_ns()}.scope"
+    request(signals, cwd, "StartTransientUnit", [
+        "ssa(sv)a(sa(sv))", name.clone(), "fail", "4",
+        "Slice", "s", scope.slice.clone(),
+        "Description", "s", scope.description.clone(),
+        // systemd would otherwise keep listing the scope of a command that ran out of memory.
+        "CollectMode", "s", "inactive-or-failed",
+        "PIDs", "au", "1", "$leader",
+        "0",
+    ])?
+    let deadline = std.perf.now_ns() + MOVE_NS
+    loop {
+        let cgroup = cgroup_of(leader)
+        if cgroup.ends_with("/$name") { return cgroup }
+        if std.perf.now_ns() >= deadline { fail Refused { why: "systemd did not move the command into its scope within ${MOVE_NS / 1_000_000_000}s" } }
+        if dev.process.pause(signals, LOOK_NS) is .Some(signal) { fail Interrupted { signal } }
+    }
+}
+
+/// The value in a file of the kernel, or `None` if nobody can say. Without the file, nothing limits the
+/// slice.
+fn value_in(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(if path.ends_with("/cpu.weight") { USUAL_WEIGHT } else { NO_CEILING })
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    if text.trim() == "max" { return .Some(NO_CEILING) }
+    try { .Some(std.num.parse_u64(text.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// Those of the limits of `scope` that its slices do not have yet. `cgroup` is that of the command.
+fn missing(scope: Scope, cgroup: str, page: u64) -> Vec<Limit> needs { std.sys.Fs } {
+    let own = std.path.parent(cgroup) ?? ""
+    let above = std.path.parent(own) ?? ""
+    // Below another path, the files belong to a slice that is not the one of `dev`.
+    let known = own.ends_with("/${scope.slice}") && above.ends_with("/${scope.parent}")
+    let out: Vec<Limit> = []
+    for limit in scope.limits {
+        // The kernel keeps only whole pages.
+        let kept = if limit.file == "cpu.weight" || limit.value == NO_CEILING { limit.value } else { limit.value - limit.value % page }
+        if !known || value_in("$CGROUPS${if limit.slice == scope.slice { own } else { above }}/${limit.file}") != .Some(kept) { out.push(limit.clone()) }
+    }
+    out
+}
+
+/// Sets the limits of the slices, and returns why some of them are not set.
+// @mara implements REQ-SLICE-LIMITS
+fn apply(signals: dev.process.Signals, cwd: str, scope: Scope, cgroup: str) -> Vec<str> needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Interrupted } {
+    let problems: Vec<str> = []
+    for limit in missing(scope, cgroup, dev.process.page()) {
+        // Each value has a request of its own, because systemd refuses all values of one together.
+        request(signals, cwd, "SetUnitProperties", ["sba(sv)", limit.slice.clone(), "true", "1", limit.property.clone(), "t", "${limit.value}"]) catch {
+            Refused { why } => problems.push("${limit.property} of ${limit.slice}: $why"),
+            _ => ?,
+        }
+    }
+    problems
+}
+
+/// Starts `command` in `scope`. `None` if that is not possible: nothing of the command ran then, and
+/// the caller starts it without a scope.
+pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Scope, mut told: Told) -> Option<Begun> needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.process.Stopped } {
+    if told.without { return .None }
+    try {
+        let waiting = dev.process.start_waiting(signals, command) catch {
+            dev.process.CannotStart { errno, .. } => fail Refused { why: "cannot start dev again (error $errno)" }
+            std.os.Errno { code } => fail Refused { why: "cannot create a pipe (error $code)" }
+            _ => ?,
+        }
+        try {
+            let problems = apply(signals, command.cwd, scope, enter(signals, command.cwd, scope, waiting.pid)?)?
+            waiting.release()
+            if !problems.is_empty() && !told.limits {
+                told.limits = true
+                std.sys.Stdio.eprintln("dev: some limits are not set: ${std.text.join(problems, "; ")}")
+            }
+            .Some(Begun { leader: waiting.pid, stopped_by: .None })
+        } catch {
+            Refused { why } => {
+                waiting.discard()
+                fail Refused { why }
+            }
+            Interrupted { signal } => .Some(Begun { leader: waiting.interrupt(signal), stopped_by: .Some(signal) })
+        }
+    } catch {
+        Refused { why } => {
+            told.without = true
+            std.sys.Stdio.eprintln("dev: $why. This runs outside a systemd scope, so the limits of the machine do not hold")
+            .None
+        }
+        _ => ?,
+    }
+}

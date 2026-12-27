@@ -9,7 +9,7 @@ import subprocess
 import time
 import unittest.mock
 
-from support import DevTest, alive, queue_environment
+from support import DevTest, alive, queue_environment, scoped
 
 TASKS = """format = 1
 
@@ -123,7 +123,9 @@ class Queue(DevTest):
         self.environment = queue_environment(self.root, text)
 
     def run_dev(self, *words, **more):
-        return self.call(*words, env={**self.environment, **more})
+        ran = self.call(*words, env={**self.environment, **more})
+        ran.stderr = scoped(ran.stderr)
+        return ran
 
     def begin(self, name, *command, **options):
         """Starts `command`, or the task `held`. In the files `started` and `ended`, it is `name`."""
@@ -186,7 +188,7 @@ class Queue(DevTest):
         self.until_started("first", "alone", "second", "third")
         self.finish(third, "third")
         self.assertEqual(self.tickets(), [])
-        self.assertEqual(alone.stderr.read(), "dev: exclusive: waiting for 1 running command to finish\n")
+        self.assertEqual(scoped(alone.stderr.read()), "dev: exclusive: waiting for 1 running command to finish\n")
         said = third.stderr.read().splitlines()
         self.assertEqual(said[0], "dev: waiting for a slot, position 2 in the queue")
         self.assertIn("dev: waiting for a slot, position 3 in the queue, behind an exclusive command", said)

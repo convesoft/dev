@@ -47,9 +47,12 @@ def place(case):
 def environment(binary, build):
     """The tests must not wait in the queue of this machine, read the settings of its user or reach other programs.
 
+    Without the address of the bus, `dev` cannot reach the user manager of systemd either. The tests in
+    `test_scopes.py` that need it look for it themselves.
+
     `XDG_CACHE_HOME` and `HOME` stay, because Blood keeps its packages and itself there.
     """
-    outside = ("CLAUDE", "CODEX", "DEV", "GEMINI", "T3", "XDG_")
+    outside = ("CLAUDE", "CODEX", "DBUS_", "DEV", "GEMINI", "T3", "XDG_")
     own = {name: value for name, value in os.environ.items() if name == "XDG_CACHE_HOME" or not name.startswith(outside)}
     folders = {name: os.path.join(build, name) for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME")}
     for folder in folders.values():

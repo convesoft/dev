@@ -12,7 +12,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 | Command | Script | Time | Checks |
 | --- | --- | --- | --- |
-| `dev test [TEST...]` | `scripts/test.sh [TEST...]` | 20 s | Runs the Blood tests, then commands, signals and terminals for real. With names, only those of the second kind. Without names, it also fails when a test in the source did not run or was skipped |
+| `dev test [TEST...]` | `scripts/test.sh [TEST...]` | 20 s | Runs the Blood tests, then commands, signals and terminals for real. With names, only those of the second kind. Without names, it also fails when a test in the source did not run. A skipped test counts as a failure unless each contract that it verifies has another test that passed |
 | `dev check` | `scripts/check.sh` | 1 s | Types and lint of the Blood code. Runs no tests |
 | `dev check --variant assumptions` | `scripts/check-assumptions.sh` | 1 s | Issues, requirements and their links to code. Runs no tests |
 
@@ -27,7 +27,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 ## Verification
 
 - Before handing in a change to code, requirements or checks, use `$govern-verification` with the scope `change`. Compare with the merge base, or with the branch below in a stack.
-- A test counts for a contract only if it ran and passed. `test` checks that for every test, so put `@mara verifies` directly above a test, not on a helper or a class.
+- A test counts for a contract only if it ran and passed. `test` checks that for every contract, so put `@mara verifies` directly above a test, not on a helper or a class.
 - To see the results behind one contract, pass `reports/cases.json` to the view `test-results`.
 
 ## Work & intent tracking

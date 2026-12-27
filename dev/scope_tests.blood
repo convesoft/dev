@@ -1,0 +1,102 @@
+namespace dev.scope
+
+const MANAGER: str = "/user.slice/user-1000.slice/user@1000.service"
+
+fn settings() -> dev.machine.Settings {
+    dev.machine.Settings {
+        memory_high: "2G",
+        memory_max: "50%",
+        nest_under: ["agents.slice", "app.slice"],
+        projects: [
+            dev.machine.Project { name: "site", paths: ["/src/web"], cpu_weight: .Some(300), memory_high: .None },
+            dev.machine.Project { name: "default", paths: [], cpu_weight: .Some(20), memory_high: .Some("1G") },
+        ],
+        ..dev.machine.defaults()
+    }
+}
+
+fn shown(limits: Vec<Limit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for limit in limits { out.push("${limit.slice} ${limit.property} ${limit.value}") }
+    out
+}
+
+/// What is left to set for a command in `cgroup`.
+fn left(cgroup: str) -> str needs { std.sys.Fs } {
+    let scope = Scope { parent: "dev.slice", slice: "dev-site.slice", description: "", limits: limits_of(settings(), "site", "dev.slice", "dev-site.slice", 10_000_000) }
+    let out: Vec<str> = []
+    for limit in missing(scope, cgroup, 4096) { out.push("${limit.slice} ${limit.property}") }
+    std.text.join(out, ", ")
+}
+
+// @mara verifies REQ-SLICE-LIMITS
+test "the slices of dev lie in the innermost listed slice of the caller" {
+    let listed: Vec<str> = ["agents.slice", "app.slice"]
+    assert parent_of(listed, "$MANAGER/app.slice/agents.slice/agents-1.slice/x.scope") == "agents-dev.slice"
+    assert parent_of(listed, "$MANAGER/app.slice/terminal.slice/x.scope") == "app-dev.slice"
+    assert parent_of(listed, "$MANAGER/session.slice/x.scope") == "dev.slice"
+    assert parent_of([], "$MANAGER/app.slice/x.scope") == "dev.slice"
+    assert parent_of(listed, "") == "dev.slice"
+    // The manager of the user can create nothing in a slice of the system.
+    assert parent_of(["user.slice"], "$MANAGER/app.slice/x.scope") == "dev.slice"
+}
+
+// @mara verifies REQ-SLICE-LIMITS
+test "the slice of a project is a child of the one of dev" {
+    assert slice_of("dev.slice", "a.b_C:9") == "dev-a.b_C:9.slice"
+    assert slice_of("dev.slice", "my-app") == "dev-my\\x2dapp.slice"
+    assert slice_of("agents-dev.slice", ".a b/é") == "agents-dev-\\x2ea\\x20b\\x2f\\xc3\\xa9.slice"
+}
+
+// @mara verifies REQ-SLICE-LIMITS
+// @mara verifies ADR-MACHINE-SETTINGS
+test "a project has its own limits, those of default, or none" {
+    assert shown(limits_of(settings(), "site", "p", "s", 1000)) == ["s CPUWeight 300", "s MemoryHigh 1073741824", "p MemoryHigh 2147483648", "p MemoryMax 500"]
+    assert shown(limits_of(settings(), "other", "p", "s", 1000))[0] == "s CPUWeight 20"
+    // Without a value, the default of systemd comes back.
+    let none = std.u64.MAX
+    assert shown(limits_of(dev.machine.defaults(), "site", "p", "s", 1000)) == ["s CPUWeight 100", "s MemoryHigh $none", "p MemoryHigh $none", "p MemoryMax $none"]
+}
+
+// @mara verifies REQ-SLICE-LIMITS
+test "only a limit that differs is set" {
+    provide { std.sys.MemFs } {
+        let cgroup = "/m/dev.slice/dev-site.slice/dev-1-2.scope"
+        let all = "dev-site.slice CPUWeight, dev-site.slice MemoryHigh, dev.slice MemoryHigh, dev.slice MemoryMax"
+        // Without the files, no limit is set yet.
+        assert left(cgroup) == all
+        for (path, text) in [("dev-site.slice/cpu.weight", "300"), ("dev-site.slice/memory.high", "1073741824"), ("memory.high", "2147483648"), ("memory.max", "4997120")] {
+            let file = "/sys/fs/cgroup/m/dev.slice/$path"
+            std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+            std.sys.write_text(file, "$text\n")?
+        }
+        // The kernel rounds 5000000 down to whole pages.
+        assert left(cgroup) == ""
+        std.sys.write_text("/sys/fs/cgroup/m/dev.slice/memory.max", "max\n")?
+        assert left(cgroup) == "dev.slice MemoryMax"
+        // What lies elsewhere says nothing about the slices of dev.
+        assert left("/m/other.slice/dev-1-2.scope") == all
+    }
+}
+
+// @mara verifies REQ-SLICE-LIMITS
+test "a checkout belongs to the project of its main repository" {
+    provide { std.sys.MemFs } {
+        for dir in ["/src/app/.git/worktrees/one", "/src/web/.git", "/trees/one/deep", "/src/app/module", "/bare/lib.git/worktrees/two", "/trees/two", "/plain"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("/trees/one/.git", "gitdir: /src/app/.git/worktrees/one\n")?
+        std.sys.write_text("/src/app/.git/worktrees/one/commondir", "../..\n")?
+        std.sys.write_text("/src/app/module/.git", "gitdir: ../.git/modules/module\n")?
+        std.sys.write_text("/trees/two/.git", "gitdir: /bare/lib.git/worktrees/two\n")?
+        std.sys.write_text("/bare/lib.git/worktrees/two/commondir", "../..\n")?
+        for (dir, project) in [("/src/app", "app"), ("/trees/one/deep", "app"), ("/src/app/module", "module"), ("/trees/two", "lib"), ("/src/web", "site"), ("/plain", "misc")] {
+            std.test.assert_eq(dir, project_of(settings(), dir), project)
+        }
+    }
+}
+
+// @mara verifies REQ-SCOPE-FAILURE
+test "a refusal is told in one line" {
+    assert reason("Method", "Call failed: Access denied\n") == "systemd refused Method: Access denied"
+    assert reason("Method", "\n one\n two\n") == "busctl: one; two"
+    assert reason("Method", "") == "busctl Method failed"
+}

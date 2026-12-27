@@ -2,6 +2,9 @@
 
 A runner says nothing about a test that it did not find. Mara finds the tests in the source and
 matches them with the reports.
+
+A test that was skipped, because the machine lacks what it needs, is listed as not run. That is no
+failure only if each contract that it verifies also has a test that passed.
 """
 import glob
 import json
@@ -31,10 +34,17 @@ def main():
     linked = mara("query", "view", "test-results", *inputs, output="reports/linked.json")
     unmatched = mara("query", "execute", "unmatched-cases", *inputs, output="reports/unmatched.json")
     # `linked` repeats `tests`, but only it shows a marker on something that is no test.
-    bad = [row for row in tests if row[7] != "pass"] + [row for row in linked if row[-1] == "not_a_test"] + unmatched
+    proven = {row[1] for row in linked if row[-1] == "pass"}
+    contracts = {}
+    for row in linked:
+        contracts.setdefault((row[2], row[3]), set()).add(row[1])
+    skipped = [row for row in tests if row[7] == "skipped" and contracts.get((row[0], row[1]), {None}) <= proven]
+    for row in skipped:
+        print("not run:", row[0], row[3])
+    bad = [row for row in tests if row[7] != "pass" and row not in skipped] + [row for row in linked if row[-1] == "not_a_test"] + unmatched
     for row in bad:
         print("no pass:", *(str(field) for field in row if field != ""))
-    print(f"{len(tests)} tests in the source, {len(bad)} without a pass")
+    print(f"{len(tests)} tests in the source, {len(skipped)} not run, {len(bad)} without a pass")
     return 1 if bad or not tests or not linked else 0
 
 
