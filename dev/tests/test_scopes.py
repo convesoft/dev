@@ -89,7 +89,17 @@ class Machine(DevTest):
         # What a command inherits besides its variables: signals, open files and its parent.
         pathlib.Path("state").write_text("grep -E '^(Sig|PPid)' /proc/$$/status | grep -v SigQ; ls /proc/$$/fd; env | grep -v ^DEV_SLOT= | sort; tr '\\0' ' ' </proc/$$/cmdline")
         self.log = pathlib.Path(self.root, "asked")
-        self.configure("")
+        self.configure(self.nested())
+
+    @staticmethod
+    def nested():
+        """Settings under which a queued command always gets a scope of its own.
+
+        `dev` starts none below its own slice, and these tests can run in one, such as with `dev test`.
+        So the slice in which they run becomes one to nest under.
+        """
+        own = [name for name in pathlib.Path("/proc/self/cgroup").read_text().strip().split("/") if name.endswith(".slice")]
+        return f"nest_under = ['{own[-1]}']\n" if own else ""
 
     def configure(self, settings):
         self.environment = queue_environment(self.root, settings)
