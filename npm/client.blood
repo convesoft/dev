@@ -353,5 +353,11 @@ pub fn read_tags(answer: Answer) -> Map<str, str> fails { NoAnswer } {
 // @mara implements REQ-NPM-ASK
 pub fn tags_of(client: Client, name: str) -> Option<Map<str, str>> needs { Machine } fails { Failure, Stopped } {
     if ask(client, name, "latest", "version")? is .NoPackage { return .None }
-    .Some(answer_to(client, name, tags_call(client, name)) { answer => try read_tags(answer) }?)
+    .Some(tags_of_existing(client, name)?)
+}
+
+/// The same for a package that the registry just showed. That it lacks the package is then a failure.
+// @mara implements REQ-NPM-ASK
+pub fn tags_of_existing(client: Client, name: str) -> Map<str, str> needs { Machine } fails { Failure, Stopped } {
+    answer_to(client, name, tags_call(client, name)) { answer => try read_tags(answer) }?
 }
