@@ -22,7 +22,7 @@ run = "cargo affected run"
 | Part | Why it is not needed |
 | --- | --- |
 | The key `affected` and the flag `--affected` | The variant |
-| `{base}` and `--base` | Nx finds the merge base itself from `--base=origin/main`, and cargo-affected compares with the commit of its coverage |
+| `{base}`, and `--base` for `--affected` | `--base` comes back with `--changed` in version 0.5 (dev-bx7y99). For a variant, Nx finds the merge base itself from `--base=origin/main`, and cargo-affected compares with the commit of its coverage |
 | Nothing runs without a change | Little use: nobody tests without a change |
 | `dev checks --affected` | A variant of `checks` that names its members |
 

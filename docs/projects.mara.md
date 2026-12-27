@@ -240,7 +240,7 @@ In a repository without projects, any change affects every task. Without a chang
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`--changed` finds the changed files as [REQ-AFFECTED-CHANGES](#01MAT5N01PCEWE6KA4EYADDNTY) and [REQ-AFFECTED-BASE](#01MAV7N4AP01SBE6V8H6WSJPX5) say. It keeps a project if one of these is true, and says for each project which one:
+`--changed` finds the changed files as [REQ-AFFECTED-CHANGES](#01MAT5N01PCEWE6KA4EYADDNTY) and [REQ-AFFECTED-BASE](#01MAV7N4AP01SBE6V8H6WSJPX5) say, also with `--base <revision>`. It keeps a project if one of these is true, and says for each project which one:
 
 - A file anywhere in its folder changed, also in a project inside it.
 - A changed file fits one of its patterns in `affected_by`, which start at the root of the repository.

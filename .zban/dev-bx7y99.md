@@ -65,8 +65,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 `dev` 0.4.0 in a scratch repository with two folders: `cwd` works, and so does a `dev.toml` in a folder when called from there. At the root, each task needs a name for each folder and a group, written by hand.
 
-## Open question
-
-- `--changed` compares with the remote's default branch, as `--affected` does. Does it keep `--base` for another branch? dev-yw30x7 removes `--base` together with `--affected`.
+`--changed` keeps `--base`, for a pull request that builds on another branch. The operator decided this on 2026-12-27. No question about the behaviour is open.
 
 Versions for each package are in dev-ttdw0d and need no projects.
