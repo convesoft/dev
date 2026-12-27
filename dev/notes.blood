@@ -205,8 +205,11 @@ fn run_at(text: str, at: u64) -> u64 {
 }
 
 /// The column where the text of `line` starts. A tab reaches to the next multiple of four.
-fn column(line: str) -> u64 {
-    let width: u64 = 0
+fn column(line: str) -> u64 { column_after(line, 0) }
+
+/// The same for the rest of a line, which begins at the column `width`.
+fn column_after(line: str, start: u64) -> u64 {
+    let width = start
     for c in line.chars() {
         if c == ' ' { width += 1 } else if c == '\t' { width += 4 - width % 4 } else { return width }
     }
@@ -241,12 +244,24 @@ fn code_line(line: str, width: u64) -> str {
     for c in line.chars() {
         if skipped < width && (c == ' ' || c == '\t') {
             skipped += if c == ' ' { 1 } else { 4 - skipped % 4 }
+            // A tab can reach further than the indentation.
+            while skipped > width {
+                out.push(" ")
+                skipped -= 1
+            }
             continue
         }
         skipped = width
         out.push_scalar(if c == '\t' { c } else { visible(c) })
     }
     std.text.trim_end(out)
+}
+
+/// `line` from the character with which `plain` starts, with its tabs.
+fn unindented(line: str) -> str {
+    let out = ""
+    for c in code_line(line, 0).chars() { if !out.is_empty() || !std.text.is_whitespace(c) { out.push_scalar(c) } }
+    out
 }
 
 /// Adds a code block to `out`. `lead` starts its first line, and `indent` the others. The fence is
@@ -302,9 +317,28 @@ fn marker_of(text: str) -> Option<str> {
     if fits { .Some(text[0..end + 1].clone()) } else { .None }
 }
 
+/// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>`.
+fn names_person(line: str) -> bool {
+    if !line.contains("@") { return false }
+    let end = line.find("-by: ") catch { NotFound { .. } => return false }
+    !line[0..end].contains(" ")
+}
+
+/// The end of the code without a fence that goes on in the line `at`. Its lines start at the column `from`
+/// or later. The blank lines after it do not belong to it.
+fn code_end(lines: Vec<str>, at: u64, from: u64) -> u64 {
+    let end = at
+    for i in at..lines.len() {
+        if plain(lines[i]).is_empty() { continue }
+        if column(lines[i]) < from { break }
+        end = i + 1
+    }
+    end
+}
+
 /// Whether the explanation of a breaking change ends before `line`.
 fn ends_explanation(line: str) -> bool {
-    if names_breaking(line.replace("\r", "")) || std.text.ascii_lower_str(line).starts_with(CO_AUTHOR) { return true }
+    if names_breaking(line.replace("\r", "")) || std.text.ascii_lower_str(line).starts_with(CO_AUTHOR) || names_person(line) { return true }
     let text = plain(line)
     if text.is_empty() || column(line) > 3 { return false }
     let size = run_at(text, 0)
@@ -345,28 +379,42 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
         gap = false
         let inside = if levels.is_empty() { Level { from: 0, to: 2 } } else { levels[levels.len() - 1] }
         if !open && from >= inside.from + 4 {
-            // Code without a fence. The blank lines after it do not belong to it.
-            let end = at
-            for i in at..lines.len() {
-                if plain(lines[i]).is_empty() { continue }
-                if column(lines[i]) < inside.from + 4 { break }
-                end = i + 1
-            }
+            // Code without a fence.
+            let end = code_end(lines, at, inside.from + 4)
             let indent = std.text.repeat(" ", inside.to)
             push_code(mut out, indent, indent, "", [code_line(lines[i], inside.from + 4) for i in at - 1..end])
             at = end
             continue
         }
         let lead = std.text.repeat(" ", inside.to)
+        // The code without a fence with which the item starts, if it does.
+        let code: Option<str> = .None
+        let raw = unindented(line)
         while marker is .Some(sign) {
-            let rest = text[sign.len()..text.len()].trim()
-            from += text.len() - rest.len()
-            inside = Level { from, to: inside.to + sign.len() + 1 }
+            let rest = raw[sign.len()..raw.len()].clone()
+            let after = from + sign.len()
+            from = column_after(rest, after)
+            raw = unindented(rest)
+            let is_code = from > after + 4
+            inside = Level { from: if is_code { after + 1 } else { from }, to: inside.to + sign.len() + 1 }
             levels.push(inside)
             lead.push("$sign ")
-            text = rest
+            if is_code {
+                code = .Some("${std.text.repeat(" ", from)}$raw")
+                break
+            }
+            text = plain(raw)
             marker = marker_of(text)
             fence = fence_of(text)
+        }
+        if code is .Some(start) {
+            let end = code_end(lines, at, inside.from + 4)
+            let all: Vec<str> = [code_line(start, inside.from + 4)]
+            for i in at..end { all.push(code_line(lines[i], inside.from + 4)) }
+            push_code(mut out, lead, std.text.repeat(" ", inside.to), "", all)
+            at = end
+            open = false
+            continue
         }
         if fence is .Some(found) && closing_line(lines, at - 1, found, inside.from) is .Some(end) {
             push_code(mut out, lead, std.text.repeat(" ", inside.to), found.language, [code_line(lines[i], from) for i in at..end])

@@ -30,9 +30,14 @@ The operator put this into version 0.5 on 2026-12-27, because removing `--affect
 
 - `dev/notes.blood` shows the text below the line of a breaking change. It writes lists and code blocks anew, with its own indentation and a fence longer than any in the code. Code within a line stays, and every other line shows as written, as a subject does.
 - Several texts in one message all show. A code block that nothing closes is text, so a heading after it still ends the explanation.
-- Known limit: other footers, such as `Signed-off-by:`, do not end the text, because the list above does not name them.
 - REQ-RELEASE-NOTES has the contract, and `docs/releases.mara.md` shows the author how to write the text.
 - Ruled out: passing the Markdown through and only closing what is open. Raw HTML, tables, headings made by a line below and link definitions would each need a rule of their own, and a missed one hides the notes.
 - Ruled out: showing all as plain text, because steps need lists and code to copy. Also an invisible character after `@` in code, because it would break a copied command such as `npm i @scope/pkg`. GitHub notifies nobody there.
 - Proof: four new tests in `dev/notes_tests.blood` and `test_explanation_of_a_breaking_change` in `dev/tests/test_release.py`. With the old code, all fail except the one that a change without a text looks as before. `dev test`, `dev check` and `dev check --variant assumptions` pass.
 - Proof on GitHub: its Markdown API rendered 300 random explanations made of open comments, fences, HTML, lists and names. Every commit stayed an item of its own, and no name became a link.
+
+After the review of the first version:
+
+- A tab in a fenced block of an item keeps the columns that the item does not take. An item that starts with code without a fence stays code.
+- `Signed-off-by:` and other lines that name a person with an address end the text too. Otherwise the notes would show the address.
+- Left as it is: 10,000 fences that nothing closes, in a message of 60 KB, take 2 seconds in a release build.

@@ -159,7 +159,8 @@ test "the text of a breaking change ends where its explanation ends" {
         assert below("BREAKING CHANGE: b\n\n$end\n\nd") == "\n\n  b"
         assert below("BREAKING CHANGE: b\r\n$end\r\nd") == "\n\n  b"
     }
-    for (line, shown) in [("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
+    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>"] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
+    for (line, shown) in [("Stand-by: c", "Stand-by: c"), ("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
         assert below("BREAKING CHANGE: b\n$line\nd") == "\n\n  b\n  $shown\n  d"
     }
 }
@@ -195,5 +196,21 @@ test "an explanation cannot hide or change the rest of the notes" {
         ("b\n- # c\n- - -", "b\n  - \\# c\n  - - \\-"),
         ("$$`b`$$ c\u{1b}[2J\u{202e}d", "<span>$$</span>`b`<span>$$</span> c \\[2J d"),
         ("b\n```\n\u{1b}[2J\u{202e}c\rd\n```", "b\n  ```\n   [2J c d\n  ```"),
+    ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
+}
+
+// @mara verifies REQ-RELEASE-NOTES
+test "code in an explanation keeps its indentation" {
+    for (text, shown) in [
+        // A tab that reaches further than the item leaves the rest of its columns.
+        ("b\n\n- c:\n\n  ```yaml\n  d:\n\te: f\n\t\tg\n  ```", "b\n\n  - c:\n\n    ```yaml\n    d:\n      e: f\n      \tg\n    ```"),
+        // An item can start with code that has no fence.
+        ("b\n\n-     npm i @c/d\n      npm run e\n- f", "b\n\n  - ```\n    npm i @c/d\n    npm run e\n    ```\n  - f"),
+        ("b\n\n1.      c\n\n         d\n\n   e", "b\n\n  1. ```\n      c\n\n       d\n     ```\n\n     e"),
+        ("b\n\n- -\t\tc\n- d", "b\n\n  - - ```\n      c\n      ```\n  - d"),
+        // Four blanks are only a wide gap.
+        ("b\n\n-    c\n     d", "b\n\n  - c\n    d"),
+        // Invisible characters before the sign.
+        ("b\n\n\u{202e}- c\n\n\u{a0}- d\n- \u{a0}\u{3000}- e", "b\n\n  - c\n\n  - d\n  - - e"),
     ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
 }
