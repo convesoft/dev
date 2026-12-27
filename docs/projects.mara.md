@@ -72,7 +72,7 @@ Every folder below the root with a `dev.toml` is a project, and its path from th
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project. `dev list` includes the projects and their tasks.
+At the root, `dev <task>` runs the task in every project that declares it, and the repository's own task if there is one. In the folder of a project, it runs only the task of that project. `--project <name>` selects one project, and can be given several times. Projects run side by side by the rules for the [members of a group](task-order.mara.md). `dev list` includes the projects and their tasks.
 
 ---
 

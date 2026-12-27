@@ -19,7 +19,7 @@ Checked against `main` of mara on 2026-12-27:
 | Job | Without Nx |
 | --- | --- |
 | Order: Soufflé, the WebAssembly module, the browser files and the Node addon before the tests | `needs` |
-| Checks side by side in one slot | dev-az0j4k |
+| Checks side by side | dev-az0j4k. Each takes a slot, or none if it is `light` |
 | Tests, lint, format and types | Direct commands. mara is one Cargo workspace, so it needs no `[project.*]` |
 | Cache | Not replaced. CI runs its tests without it and does not keep it between runs. A local repeat without a change gets slower |
 | Tests that a change affects | cargo-affected, called directly |
