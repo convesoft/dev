@@ -36,6 +36,33 @@ The dist-tags come from `npm dist-tag ls` or `pnpm dist-tag ls`, which works wit
 
 pnpm since 12.12.1 uses Trusted Publishing for `dist-tag ls` too, and writes lines about it between the dist-tags, such as `GET https://... 200 1ms`. Up to 12.26, it writes one in each job of GitHub, also without `id-token: write`. So no call whose output the program reads gets `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` or `NPM_ID_TOKEN`. Neither do the commands that `verify` runs. Only a call whose output the user sees gets them, such as the upload.
 
+With `client = "pnpm"`, `pack` calls `pnpm pack` in the folder of `from`, with `--dry-run` and `--json`. The answer names the files, and holds the `package.json` that pnpm would publish. `pack` checks each change in it, sets the versions of this release, and lets pnpm pack the result apart from the workspace. That needs pnpm 12.23, the first one whose answer has the `package.json`. In 12.1.0 and 12.5.1, `workspace:` also needs an installation. 12.1.0 packs a program that no `bin` names without the right to execute it.
+
+Tried on 2026-12-27 with pnpm 12.23.0, 12.25.1, 12.27.0, 12.30.1 and 12.31.0. These changes of `package.json` are allowed:
+
+| Field | What pnpm does |
+| --- | --- |
+| All | Other spaces, another order, and `1.5` for `1.50`. In `exports`, `imports` and `typesVersions`, the order must stay, because the first entry that fits wins |
+| `packageManager`, `pnpm` | Removes them, except `pnpm.config` |
+| `scripts` | Removes `prepublishOnly`, `prepack`, `prepare`, `postpack`, `publish` and `postpublish` |
+| `publishConfig` | Moves `bin`, `engines`, `type`, `imports`, `main`, `module`, `typings`, `types`, `exports`, `browser`, `esnext`, `es2015`, `unpkg`, `umd:main`, `os`, `cpu`, `libc` and `typesVersions` to the top |
+| `bin` | Writes a text as an object |
+| `repository` | Writes a text as an object. 12.31 also writes an address on a known host in full, such as `git+https://github.com/me/tool.git` for `me/tool` |
+| `peerDependenciesMeta` | Adds `"optional": false` where it is missing |
+| Dependencies | Replaces `workspace:`, `catalog:` and `jsr:` |
+
+npm 11.21 and pnpm 12.23.0, 12.25.1, 12.27.0 and 12.31.0 chose the same files in 37 cases with `files`, `.npmignore`, `.gitignore`, bundled packages and a workspace, except for links and folders such as `.svn`. These are all differences that are known:
+
+| Case | npm | pnpm | `pack` with pnpm |
+| --- | --- | --- | --- |
+| A link | Leaves it out | Packs it as a link | Leaves it out, because npm does not install it |
+| No licence in a package of a workspace | Adds none | Takes `LICENSE` or `COPYING` from the root of the workspace | Adds only those beside `dev.toml`, as with npm |
+| `"files": ["*"]` with folders `.svn`, `.hg` or `CVS` | Packs them | Leaves them out | As pnpm |
+| A package of a workspace with its own `.npmignore` or `.gitignore` | The file at the root counts too | Only its own file counts | As pnpm |
+| Where a workspace is declared | `workspaces` in `package.json` | `pnpm-workspace.yaml` | As pnpm |
+
+Of 50 settings in `pnpm-workspace.yaml`, `.npmrc` and the files of the user, and 19 variables, only `embedReadme` and `skipManifestObfuscation` in `pnpm-workspace.yaml` changed the tarball, apart from hooks, scripts and `packageManager`. An option turns each of these off. Without `pm-on-fail=ignore`, pnpm downloads and runs the version in `packageManager`, even for `pnpm --version`, and writes a `pnpm-lock.yaml`.
+
 pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 12.1 or later. Before 12.11, pnpm also ignores `fetch-retries=0` and repeats a failed request twice, which takes 70 seconds. With such a pnpm, it takes about five minutes until the program gives up on a registry that is down.
 
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. With a token service on the machine too, pnpm 12.31 publishes with its token. `pnpm publish` with Trusted Publishing on npm itself is untried.
@@ -163,7 +190,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 
 `dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its key `client` is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
 
-With `"pnpm"`, every question and every upload of `publish` and `check` goes through pnpm, with the same promises. An older pnpm than 12.1.0 is an error. Version 12.0 does not write its errors as JSON, and those before pass the registry of a scope on in a form that npm ignores.
+With `"pnpm"`, every question and every upload of `publish` and `check` goes through pnpm, with the same promises, and `pack` packs with it. An older pnpm than 12.1.0 is an error, and for `pack` one older than 12.23.0. Version 12.0 does not write its errors as JSON, and those before pass the registry of a scope on in a form that npm ignores.
 
 ---
 
@@ -252,12 +279,12 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev-npm pack VERSION DIRECTORY` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. `publish VERSION DIRECTORY` accepts them as they are. The same input with the same npm gives the same bytes. npm makes them, also with `client = "pnpm"`.
+`dev-npm pack VERSION DIRECTORY` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. `publish VERSION DIRECTORY` accepts them as they are. The same input with the same client gives the same bytes. npm makes them, or pnpm with `client = "pnpm"`.
 
 - The package of a platform holds the `program` and the `platform_files`, and names its `os`, `cpu` and `libc`. The main package holds the `files`, and depends optionally on exactly this version of each platform package.
 - A file keeps its path from the folder of `dev.toml`. One of `platform_files` keeps only what follows the part with `{platform}`, or its name if nothing follows. A folder brings everything in it.
 - The program is `VERSION/COMMAND` in its package, where a launcher finds it. Without `launcher`, it is `bin/COMMAND`, for the code of the main package.
-- With `from`, the main package is what npm would pack from that folder, which can be that of `dev.toml` itself. Tarballs of the declared packages in DIRECTORY, and temporary folders of `pack`, do not count. It keeps the fields of its `package.json` except the version, and gets the platform packages and the launcher in addition.
+- With `from`, the main package is what the client would pack from that folder, without links. The folder can be that of `dev.toml` itself. Tarballs of the declared packages in DIRECTORY, and temporary folders of `pack`, do not count. It keeps the fields of its `package.json` except the version, apart from the changes that pnpm makes for publishing, and gets the platform packages and the launcher in addition.
 - Each `LICENSE` file beside `dev.toml` goes into every package, and `README.md` into the main one, unless `from` has its own.
 - `description` and `license` come from `dev.toml`, or from `package.json` of `from`. `repository` comes from there too, or else from the remote `origin` if it leads to github.com. What nobody says stays out.
 
@@ -282,8 +309,9 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 - a declared file, a licence, the README or a file that `package.json` of `from` names is missing, or is a link that npm would leave out
 - a path leads out of the folder of `dev.toml`, or two files want the same place in a package
 - `package.json` of `from` has a pattern for files, and nothing is where it begins
-- a package depends on something that only works in its own repository, such as `workspace:*` or `../other`
-- a tarball lacks a file, has other content or has a program that is not executable
+- a package depends on something that only works in its own repository, such as `../other`, or `workspace:*` with npm
+- with pnpm, a package depends through `workspace:` on one that `dev.toml` does not declare, or on a fixed range or a path there, or bundles one of the workspace. `devDependencies` do not count
+- a tarball lacks a file, has other content, has a file that only pnpm added or has a program that is not executable
 - `publish` would refuse a tarball
 - DIRECTORY holds anything but tarballs, is in a folder that `files` or `platform_files` names, or holds a file that a package needs
 - a package would hold a tarball of a declared package from an earlier run, or a file that such a run left in its temporary folder
@@ -354,11 +382,15 @@ Only the checked package in this version can run install scripts. No setting of 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NPM-PACK-PNPM |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 
-With `client = "pnpm"`, `dev-npm pack` makes every tarball with `pnpm pack` and needs no npm. The same input with the same pnpm gives the same bytes. In `package.json`, only the changes that pnpm makes for publishing are allowed. So a dependency such as `workspace:*` gets the real version.
+With `client = "pnpm"`, `dev-npm pack` makes every tarball with `pnpm pack` and needs no npm. The same input with the same pnpm gives the same bytes. In `package.json`, only the changes that pnpm makes for publishing are allowed, and any other is an error.
+
+A dependency with `workspace:*`, `workspace:^` or `workspace:~` on a package that `dev.toml` declares gets the version of this release, also if the `package.json` there has another one, and through a catalog too. In `devDependencies`, one on another package keeps the version that pnpm finds. `catalog:` becomes the version in the catalog.
+
+No hook and no script of the repository runs, and no setting or variable changes the tarballs. The pnpm on the `PATH` packs, not the one that `packageManager` names, and it writes nothing into the repository but the tarballs.
 
 ## Decisions
 
@@ -536,11 +568,9 @@ Rejected:
 | Status | Accepted |
 | Justifies | [REQ-NPM-PACK](#01MAW9CR7HG72Y6TBZBT3PD98Z) |
 
-`pack` puts the files of each package into a folder and lets `npm pack` make the tarball. It then unpacks each one and compares it with that folder, because npm leaves out some files without a word.
+`pack` puts the files of each package into a folder and lets the client make the tarball. It then unpacks each one and compares it with that folder, because npm leaves out some files without a word. How this works with pnpm is in [ADR-NPM-PACK-PNPM](#01MAWN3H0FGF4XQSXQW6T9FCXS).
 
-pnpm 12.30 writes `package.json` anew, with other spaces and another order. So its tarball has other bytes, and a release that packs with one client and is checked with the other would not match. So npm packs for both.
-
-For `from`, npm itself says which files belong to the package. So `files`, `.npmignore` and the other rules of npm hold.
+For `from`, the client itself says which files belong to the package. So `files`, `.npmignore` and its other rules hold.
 
 Tried on 2026-12-27: npm 10.9, 11.21 and 12.2 pass the same tests, and pnpm 12.30 installs and starts all three launchers.
 
@@ -579,10 +609,22 @@ Rejected:
 | Type | Decision |
 | --- | --- |
 | ID | ADR-NPM-PACK-PNPM |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-NPM-PACK-PNPM](#01MAWN3H0F0ZHNMHF57JVH2VS0) |
 
-A repository uses one client, and a release packs once and publishes the same files. So it does no harm that the tarballs of npm and pnpm differ. pnpm also turns its own notations into what npm understands, and `npm pack` does not. Rejected: npm for both clients, because a repository with pnpm then needs npm too.
+A repository uses one client, and a release packs once and publishes the same files. So it does no harm that the tarballs of npm and pnpm differ. pnpm also turns its own notations into what npm understands, and `npm pack` does not.
+
+pnpm itself says in a dry run what it makes of `package.json`. `pack` compares that with the source, field by field, and accepts only the known changes. It then sets the versions of this release, so nothing is left for pnpm to change, and the tarball must say exactly the same as the folder. A later pnpm that changes more is an error until someone looks at it.
+
+A dependency through `workspace:` on a package that `dev.toml` does not declare is an error, because nothing says that its version is on npm. The same holds for `workspace:^1.0.0`, because it stays as it is while the release moves on.
+
+Rejected:
+
+- npm for both clients: a repository with pnpm then needs npm too.
+- pnpm 12.1 for `pack` as for the other commands: it does not show the converted `package.json`, needs an installation, and drops the right to execute a program.
+- The versions from the other `package.json`, as pnpm does it: the version of a release comes from `dev`, and that file can have another one.
+- The pnpm that `packageManager` names: pnpm would download it and write a lockfile into the repository in the middle of a release.
+- Links in the tarball, as pnpm packs them: npm does not install them.
 
 ## Risks
 

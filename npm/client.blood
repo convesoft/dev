@@ -260,12 +260,17 @@ const OLDEST_PNPM: str = "12.1.0"
 /// another registry.
 // @mara implements REQ-NPM-CLIENT
 pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped } {
-    if client is .Npm { return }
-    let answer = Machine.ask(["pnpm", "--version"])?
+    if client is .Pnpm { check_pnpm(["pnpm", "--version"], OLDEST_PNPM, "dev-npm")? }
+}
+
+/// Refuses a pnpm before `oldest`, which `user` needs. `words` ask for its version.
+// @mara implements REQ-NPM-CLIENT
+fn check_pnpm(words: Vec<str>, oldest: str, user: str) needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask(words)?
     let shown = std.text.from_utf8_lossy(answer.out).trim()
     let found = dev.version.read(shown) catch { dev.version.TooHigh {} => .None }
     if answer.status != 0 || found.is_none() { fail failure("Cannot read the version of pnpm: ${if answer.err.is_empty() { shown } else { answer.err.clone() }}") }
-    if found is .Some(version) && is_lower("$version", OLDEST_PNPM)? { fail failure("pnpm $version is too old. dev-npm needs pnpm $OLDEST_PNPM or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
+    if found is .Some(version) && is_lower("$version", oldest)? { fail failure("pnpm $version is too old. $user needs pnpm $oldest or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
 }
 
 /// The error that a call with `--json` printed. `text` is "" if npm said nothing.
