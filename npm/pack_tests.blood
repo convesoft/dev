@@ -37,11 +37,11 @@ test "a pattern begins in a folder" {
     for (pattern, start) in [("dist/**/*.js", "dist/"), ("./dist/a*.js", "dist/"), ("/lib/{a,b}", "lib/"), ("*.js", ""), ("dist/@(a|b).*", "dist/"), ("données/x/*.js", "données/x/")] { assert start_of(pattern) == start }
 }
 
-fn listing(text: str) -> Option<Vec<str>> { read_listing(Answer { status: 0, out: std.bytes.of_str(text), err: "" }) }
+fn listing(text: str) -> Option<Vec<str>> { read_listing(Answer { status: 0, out: std.bytes.of_str(text), err: "" }, "@me/tool") }
 
 test "each npm names the files in its own form" {
-    let package = "{\"files\": [{\"path\": \"a\"}, {\"path\": \"b/c\"}]}"
+    let package = "{\"name\": \"@me/tool\", \"files\": [{\"path\": \"a\"}, {\"path\": \"b/c\"}]}"
     assert listing("[$package]") == .Some(["a", "b/c"])
     assert listing("{\"@me/tool\": $package}") == .Some(["a", "b/c"])
-    for text in ["", "[]", "[$package, $package]", "{\"a\": {}}", "[{\"files\": [{}]}]"] { assert listing(text) == .None }
+    for text in ["", "[]", "[$package, $package]", "{\"a\": {}}", "[{\"name\": \"@me/tool\", \"files\": [{}]}]", "[{\"name\": \"other\", \"files\": [{\"path\": \"a\"}]}]"] { assert listing(text) == .None }
 }

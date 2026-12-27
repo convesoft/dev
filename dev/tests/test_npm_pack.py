@@ -239,7 +239,6 @@ class Pack(PackTest):
             ({"files": ["dist", "lib/**/*.js"]}, '@me/tool has nothing for lib/**/*.js, which "files"'),
             ({"exports": {"./*": "./lib/*.js"}}, '@me/tool has nothing for ./lib/*.js, which "exports"'),
             ({"imports": {"#help": "./dist/help.js"}}, '@me/tool lacks ./dist/help.js, which "imports"'),
-            ({"imports": {"#folder": "./dist"}}, '@me/tool lacks ./dist, which "imports"'),
             ({"dependencies": {"near": "../near"}}, '@me/tool depends on near as "../near"'),
             ({"dependencies": {"near": "near-1.0.0.tgz"}}, '@me/tool depends on near as "near-1.0.0.tgz"'),
             ({"publishConfig": {"tag": "beta"}}, '@me/tool names the dist-tag "beta" in its package.json'),
@@ -251,7 +250,7 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
-        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}}):
+        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}}):
             with self.subTest(fields):
                 self.library(**fields)
                 self.packed()
@@ -269,6 +268,12 @@ class Pack(PackTest):
         self.declare('name = "library"\nfrom = "packages/library"\n')
         self.packed()
         self.assertEqual(set(self.read("library")[1]), {"index.js", "LICENSE-MIT", "README.md", "package.json"})
+        # With this setting, npm lists the files of another package.
+        self.write("more/package.json", {"name": "root", "version": "0.0.0", "workspaces": ["example"]})
+        self.write("more/example/package.json", {"name": "example", "version": "0.0.0"})
+        self.write("more/.npmrc", "workspaces=true\n")
+        self.declare('name = "root"\nfrom = "more"\n')
+        self.assertIn("npm does not say which files of more it packs.", self.pack().stderr)
 
     # @mara verifies REQ-NPM-PACK-CHECKS
     def test_tarballs_never_go_into_a_package(self):

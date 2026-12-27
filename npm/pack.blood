@@ -261,15 +261,18 @@ fn pack_call(words: Vec<str>) -> Vec<str> {
     all
 }
 
-/// The paths in the answer of `npm pack --json`. npm 12 answers with an object, which has one member for
-/// each package, and those before with a list.
-fn read_listing(answer: Answer) -> Option<Vec<str>> {
+/// The paths of the package `name` in the answer of `npm pack --json`. npm 12 answers with an object, which
+/// has one member for each package, and those before with a list. With some settings, npm answers for
+/// other packages of the repository.
+// @mara implements REQ-NPM-PACK
+fn read_listing(answer: Answer, name: str) -> Option<Vec<str>> {
     let value: std.json.Value = std.json.decode(std.text.from_utf8_lossy(answer.out)) ?? .Null
     let package = match value {
         .List { items } if items.len() == 1 => items.get(0).clone(),
         .Object { values, .. } if values.len() == 1 => values.get(0).clone(),
         _ => return .None,
     }
+    if text_in(package, "name") != name { return .None }
     let .List { items } = package.get("files") ?? .Null else { return .None }
     let files: Vec<str> = []
     for i in 0..items.len() { files.push(text_in(items.get(i), "path")) }
@@ -298,7 +301,7 @@ fn origin_of(root: str, path: str, name: str) -> Origin needs { std.sys.Env, std
     if own != name { fail failure("$file has the name \"$own\", but dev.toml calls the package $name.") }
     let answer = list_files(folder)?
     if answer.status != 0 { fail failure("npm cannot pack $path${reason(answer)}") }
-    let files = read_listing(answer) ?? fail failure("npm does not say which files of $path it packs.")
+    let files = read_listing(answer, name) ?? fail failure("npm does not say which files of $path it packs.")
     Origin { path: path.clone(), folder, manifest, files }
 }
 
@@ -350,8 +353,7 @@ fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failur
             let path = std.text.join([part.clone() for part in one.split("/") if !part.is_empty() && part != "."], "/")
             let found = path is "" | "package.json"
             for end in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { found = found || (stage.files.contains("$path$end") && (end.is_empty() || key is "main" | "module")) }
-            // Node loads no folder from an export.
-            if key == "files" || (key is "exports" | "imports" && one.ends_with("/")) { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
+            if key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
             if !found { fail failure("${stage.name} lacks $one, which \"$key\" in $file names. Was it built?") }
         }
     }
