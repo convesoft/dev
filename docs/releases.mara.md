@@ -63,13 +63,14 @@ tag = "plugin-v{version}"
 paths = ["crates/plugin"]
 ```
 
-Later, each project publishes with a task of its own, and `version` replaces the two scripts. This version of `dev` refuses `version`:
+Later, `publish` can name a task that each project declares for itself, and `version` replaces the two scripts. This version of `dev` refuses both forms:
 
 ```toml
 # dev.toml at the root
 [release]
 tag = "v{version}"
 version = { extension = "cargo" }
+publish = { task = "publish" }
 ```
 
 ```toml
@@ -475,16 +476,16 @@ A repository can declare several releases as `[release.<name>]` in place of `[re
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev release publish` runs the task `publish` of the root and of every project that has one, in this order:
+`publish = { task = "NAME" }` in `[release]` names the task that publishes. `dev release publish` runs it in the root and in every project that has it, in this order:
 
-1. It runs the tasks that a `publish` needs, such as `pack`. If one fails, there is no tag.
+1. It runs the tasks that the named tasks need, such as `pack`. If one fails, there is no tag.
 2. It creates and pushes the tag.
-3. It runs the `publish` tasks side by side. If one needs another, `needs` orders them.
+3. It runs the named tasks side by side. If one needs another, `needs` orders them.
 4. It creates the GitHub release after all of them have passed.
 
-If one `publish` fails, the others finish, and there is no GitHub release yet. A rerun repeats every `publish`, so each one skips what is already published. If the release is finished, no task runs.
+If one named task fails, the others finish, and there is no GitHub release yet. A rerun repeats all of them, so each one skips what is already published. If the release is finished, no task runs. If neither the root nor a project has the task, `dev` stops before any change.
 
-Every task of the release gets the version in the variable `DEV_VERSION`, and `{version}` in its `run` becomes the version. In a repository with `[release]`, `publish` runs only as part of a release. `dev publish` starts nothing and names `dev release publish`.
+Every task of the release gets the version in the variable `DEV_VERSION`, and `{version}` in its `run` becomes the version. The named task runs only as part of a release. A direct call of it starts nothing and names `dev release publish`. Without this line in `[release]`, no name of a task has a special meaning. A command in `publish` works as before.
 
 ## Decisions
 
@@ -620,4 +621,4 @@ CI builds and tests the files on each platform and puts them where `assets` find
 | Status | Draft |
 | Justifies | [REQ-RELEASE-PUBLISH-TASKS](#01MAWH1DHDC43F2TE8SCJG17Y8) |
 
-A project already declares its tasks, so what it publishes is one of them, and `needs` orders the whole release. A tag cannot be taken back, so everything that can fail without publishing runs before it. Rejected: one command in `[release]` that calls every registry, because the first failure stops the rest. Rejected: a list of registries or `needs` in `[release]`, because they repeat what the projects declare.
+A project already declares its tasks, so what it publishes is one of them, and `needs` orders the whole release. A tag cannot be taken back, so everything that can fail without publishing runs before it. Rejected: one command in `[release]` that calls every registry, because the first failure stops the rest. Rejected: a list of registries or `needs` in `[release]`, because they repeat what the projects declare. Rejected: a reserved name for the task, because nothing in `dev.toml` would show that it belongs to the release. Rejected: a mark on each task, because a project without it would be left out without a word.
