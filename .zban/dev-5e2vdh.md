@@ -28,7 +28,7 @@ Checked against `main` of mara on 2026-12-27:
 
 ## Selecting tests
 
-`affected = "cargo affected run"`, with the options that mara needs. By itself it selects by coverage and applies the path rules, which `Cargo.toml` of mara already has in its format. It runs every test without usable coverage, or after a change of `Cargo.lock`, a `Cargo.toml` or the compiler.
+A variant `affected` of `test` runs `cargo affected run`, with the options that mara needs (dev-yw30x7). By itself it selects by coverage and applies the path rules, which `Cargo.toml` of mara already has in its format. It runs every test without usable coverage, or after a change of `Cargo.lock`, a `Cargo.toml` or the compiler.
 
 - [ ] A path rule runs every test for files that coverage cannot see, such as fixtures and templates. Without a rule, such a change selects no test
 - [ ] `scripts/refresh-coverage-baseline.sh` and the nightly workflow collect with cargo-affected itself, and decide when `--diff` is enough. nx-rust also leaves the dependencies out of the instrumentation, which about halved the time of a collection in another repository. Measure whether mara needs that

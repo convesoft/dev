@@ -20,3 +20,5 @@ Split this issue when the operator starts the version.
 - With `--affected`, when does the repository's own task run in a monorepo?
 
 Steps side by side moved to dev-az0j4k.
+
+`--affected` leaves `dev` before 1.0 (dev-yw30x7). If monorepos come, a way to skip projects without a change is designed here.
