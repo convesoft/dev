@@ -113,11 +113,14 @@ fn visible(c: std.text.Char) -> std.text.Char {
 
 /// `text` for one line of a terminal, with only visible characters. No space is left at the ends,
 /// because Markdown shows no bold text that starts with one.
-fn plain(text: str) -> str {
+fn plain(text: str) -> str { trimmed(text, false) }
+
+/// Like `plain`, and with `tabs`, the tabs within the line stay.
+fn trimmed(text: str, tabs: bool) -> str {
     let out = ""
     let end: u64 = 0
     for c in text.chars() {
-        let shown = visible(c)
+        let shown = if tabs && c == '\t' { c } else { visible(c) }
         let space = std.text.is_whitespace(shown)
         if space && out.is_empty() { continue }
         out.push_scalar(shown)
@@ -146,10 +149,10 @@ fn starts_emoji(text: Vec<std.text.Char>, at: u64) -> bool {
 /// (U+200B) splits these. It reads `$a$` as a formula unless each `$` has an element of its own.
 fn literal(text: str) -> str { escaped(plain(text)) }
 
-/// Like `literal`, for a part of a line that is `plain` already. It keeps the spaces at the ends.
+/// Like `literal`, for a part of a line that is `trimmed` already. It keeps the spaces at the ends.
 fn escaped(text: str) -> str {
     let all: Vec<std.text.Char> = []
-    for c in text.chars() { all.push(c) }
+    for c in text.chars() { all.push(if c == '\t' { ' ' } else { c }) }
     let out = ""
     // Whether the text so far can be the number of a list, or its start.
     let number = true
@@ -230,6 +233,8 @@ fn fence_of(text: str) -> Option<Fence> {
 fn closing_line(lines: Vec<str>, at: u64, fence: Fence, from: u64) -> Option<u64> {
     for i in at + 1..lines.len() {
         let text = plain(lines[i])
+        // Such a line before the text of the item ends the item, and the block with it.
+        if column(lines[i]) < from && ends_explanation(lines[i]) { return .None }
         if text.is_empty() || text.byte(0) != fence.sign || column(lines[i]) >= from + 4 { continue }
         let size = run_at(text, 0)
         if size == text.len() && size >= fence.size { return .Some(i) }
@@ -237,11 +242,12 @@ fn closing_line(lines: Vec<str>, at: u64, fence: Fence, from: u64) -> Option<u64
     .None
 }
 
-/// A line of a code block without the first `width` columns of its indentation.
+/// A line of a code block without the first `width` columns of its indentation. Blanks at its end stay,
+/// because they count in a patch.
 fn code_line(line: str, width: u64) -> str {
     let out = ""
     let skipped: u64 = 0
-    for c in line.chars() {
+    for c in (if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }).chars() {
         if skipped < width && (c == ' ' || c == '\t') {
             skipped += if c == ' ' { 1 } else { 4 - skipped % 4 }
             // A tab can reach further than the indentation.
@@ -254,10 +260,10 @@ fn code_line(line: str, width: u64) -> str {
         skipped = width
         out.push_scalar(if c == '\t' { c } else { visible(c) })
     }
-    std.text.trim_end(out)
+    out
 }
 
-/// `line` from the character with which `plain` starts, with its tabs.
+/// `line` from the character with which `plain` starts, with its tabs and the blanks at its end.
 fn unindented(line: str) -> str {
     let out = ""
     for c in code_line(line, 0).chars() { if !out.is_empty() || !std.text.is_whitespace(c) { out.push_scalar(c) } }
@@ -282,8 +288,8 @@ fn push_code(mut out: Vec<str>, lead: str, indent: str, language: str, code: Vec
     out.push("$indent$fence")
 }
 
-/// Markdown for a line of text that is `plain`. Code within the line stays code, and the rest shows as
-/// written.
+/// Markdown for a line of text that is `trimmed`. Code within the line stays code, and the rest shows as
+/// written, with a blank for a tab.
 fn inline(text: str) -> str {
     let out = ""
     let start: u64 = 0
@@ -319,9 +325,10 @@ fn marker_of(text: str) -> Option<str> {
 
 /// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>`.
 fn names_person(line: str) -> bool {
-    if !line.contains("@") { return false }
-    let end = line.find("-by: ") catch { NotFound { .. } => return false }
-    !line[0..end].contains(" ")
+    let end = line.find(":") catch { NotFound { .. } => return false }
+    for c in line[0..end].chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
+    let address = line.split("<")
+    std.text.ascii_lower_str(line[0..end].clone()).ends_with("-by") && address.len() == 2 && address[1].contains("@") && address[1].trim().ends_with(">")
 }
 
 /// The end of the code without a fence that goes on in the line `at`. Its lines start at the column `from`
@@ -400,7 +407,7 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
             levels.push(inside)
             lead.push("$sign ")
             if is_code {
-                code = .Some("${std.text.repeat(" ", from)}$raw")
+                code = .Some("${std.text.repeat(" ", after)}$rest")
                 break
             }
             text = plain(raw)
@@ -422,7 +429,7 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
             open = false
             continue
         }
-        out.push("$lead${inline(text)}")
+        out.push("$lead${inline(trimmed(raw, true))}")
         open = true
     }
     at

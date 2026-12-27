@@ -145,7 +145,7 @@ test "the notes show what a breaking change asks of the user" {
         ("BREAKING CHANGE: b\n- c\n  d\n  * e\n\nf", "\n\n  b\n  - c\n    d\n    * e\n\n  f"),
         ("BREAKING CHANGE: b\n1. c\n\n   d\n2. e\n   - f", "\n\n  b\n  1. c\n\n     d\n  2. e\n     - f"),
         ("BREAKING CHANGE: it needs version\n2. Or 3", "\n\n  it needs version\n  2\\. Or 3"),
-        ("BREAKING CHANGE: b\n```sh\n# c\n\n\t`d` <e>  \n---\n```\nf", "\n\n  b\n  ```sh\n  # c\n\n  \t`d` <e>\n  ---\n  ```\n  f"),
+        ("BREAKING CHANGE: b\n```sh\n# c\n\n\t`d` <e>  \n---\n```\nf", "\n\n  b\n  ```sh\n  # c\n\n  \t`d` <e>  \n  ---\n  ```\n  f"),
         ("BREAKING CHANGE: b\n- c\n\n  ~~~\n    d\n  ~~~", "\n\n  b\n  - c\n\n    ```\n      d\n    ```"),
         ("BREAKING CHANGE: b\n1. ```sh\n   c\n   ```", "\n\n  b\n  1. ```sh\n     c\n     ```"),
         ("BREAKING CHANGE: b\n\n    c\n\n      d\n\ne", "\n\n  b\n\n  ```\n  c\n\n    d\n  ```\n\n  e"),
@@ -159,8 +159,8 @@ test "the text of a breaking change ends where its explanation ends" {
         assert below("BREAKING CHANGE: b\n\n$end\n\nd") == "\n\n  b"
         assert below("BREAKING CHANGE: b\r\n$end\r\nd") == "\n\n  b"
     }
-    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>"] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
-    for (line, shown) in [("Stand-by: c", "Stand-by: c"), ("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
+    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>", "Signed-Off-By:\tC <c@x.y>  "] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
+    for (line, shown) in [("Stand-by: c", "Stand-by: c"), ("group-by: @c", "group-by: @&#8203;c"), ("a by: C <c@x.y>", "a by: C \\<c@&#8203;x.y\\>"), ("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
         assert below("BREAKING CHANGE: b\n$line\nd") == "\n\n  b\n  $shown\n  d"
     }
 }
@@ -208,6 +208,12 @@ test "code in an explanation keeps its indentation" {
         ("b\n\n-     npm i @c/d\n      npm run e\n- f", "b\n\n  - ```\n    npm i @c/d\n    npm run e\n    ```\n  - f"),
         ("b\n\n1.      c\n\n         d\n\n   e", "b\n\n  1. ```\n      c\n\n       d\n     ```\n\n     e"),
         ("b\n\n- -\t\tc\n- d", "b\n\n  - - ```\n      c\n      ```\n  - d"),
+        // A tab of the code itself and a blank at the end of a line stay, also within a line of text.
+        ("b\n\n-     \t@c\n      \t@d", "b\n\n  - ```\n    \t@c\n    \t@d\n    ```"),
+        ("b\n\n```diff\n-c \r\n+c\n```", "b\n\n  ```diff\n  -c \n  +c\n  ```"),
+        ("b\tc `d\te`", "b c `d\te`"),
+        // A heading ends the item, and with it the block that nothing closes.
+        ("b\n\n- c\n  ```\n  d\n\n## e\n\n```\nf\n```", "b\n\n  - c\n    \\`\\`\\`\n    d"),
         // Four blanks are only a wide gap.
         ("b\n\n-    c\n     d", "b\n\n  - c\n    d"),
         // Invisible characters before the sign.

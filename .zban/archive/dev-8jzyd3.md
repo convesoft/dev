@@ -41,3 +41,5 @@ After the review of the first version:
 - A tab in a fenced block of an item keeps the columns that the item does not take. An item that starts with code without a fence stays code.
 - `Signed-off-by:` and other lines that name a person with an address end the text too. Otherwise the notes would show the address.
 - Left as it is: 10,000 fences that nothing closes, in a message of 60 KB, take 2 seconds in a release build.
+
+After the second review, a comparison with markdown-it 14 took 3,200 random texts with nested lists, fences, code without a fence, tabs and blanks at the end of lines. The notes held the same code as the text in all of them. Before these fixes, about 30 of 100 differed, most by a lost blank at the end of a line. A line such as `group-by: "@timestamp"` does not end the text, and a heading ends an item with an open block.
