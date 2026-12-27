@@ -47,7 +47,7 @@ Planning has no side effects. `--plan` prints the list of steps, and running exe
 | Status | Accepted |
 | Justifies | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev` leaves no process of its own running after a call. The built-in queue needs none either. As in Berth, a slot is a file lock, which the kernel releases when its `dev` process ends. Rejected: a background service that grants slots.
+`dev` leaves no process of its own running after a call. The queue needs none either. A slot is a file lock, which the kernel releases when its `dev` process ends. Rejected: a background service that grants slots.
 
 ---
 

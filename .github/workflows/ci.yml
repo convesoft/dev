@@ -24,13 +24,9 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-24.04
             blood_sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
-            berth: linux-x64-gnu
-            berth_sha256: da9abc52becc14ff5a07a374de02290d2aa511ef01cd5ffbe479972a39cd5289
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             blood_sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
-            berth: linux-arm64-gnu
-            berth_sha256: aecf1f4aeaed899fd47fc5f4c04cc7b34e7c657ad76863edfaa0f10cf687e4aa
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     outputs:
@@ -40,9 +36,6 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       BLOOD_VERSION: 0.0.25
       BLOOD_SHA256: ${{ matrix.blood_sha256 }}
-      BERTH_VERSION: 0.1.0
-      BERTH_PLATFORM: ${{ matrix.berth }}
-      BERTH_SHA256: ${{ matrix.berth_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,16 +54,6 @@ jobs:
           "$HOME/.blood/bin/blood" --version
       - name: Install musl for the static build
         run: sudo apt-get update -q && sudo apt-get install -yq musl-dev lld
-      - name: Install Berth
-        run: |
-          archive="$RUNNER_TEMP/berth.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/convesoft/berth/releases/download/v$BERTH_VERSION/convesoft-berth-$BERTH_PLATFORM-$BERTH_VERSION.tgz"
-          echo "$BERTH_SHA256  $archive" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf "$archive" -C "$HOME/.local/bin" --strip-components=2 package/bin/berth
-          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
-          "$HOME/.local/bin/berth" --version
       - name: Install Mara and zban
         run: npm install --global --ignore-scripts @convesoft/mara@0.4.1-rc.4 @convesoft/zban@1.0.0
       - name: Fetch the grammars that .mara/config.toml pins

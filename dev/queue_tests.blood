@@ -1,0 +1,68 @@
+namespace dev.queue
+
+fn entry(sequence: u64, state: State, exclusive: bool) -> Entry {
+    Entry { sequence, pid: 100 + sequence, state, exclusive, work: work(), since: std.time.Timestamp { ns: 0 } }
+}
+
+/// Those of the waiting tickets in `entries` that may start with `slots`.
+fn starting(entries: Vec<Entry>, slots: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for entry in entries { if may_start(entries, entry.sequence, slots) { out.push(entry.sequence) } }
+    out
+}
+
+// @mara verifies REQ-QUEUE-ORDER
+test "shared tickets take the free slots in the order of arrival" {
+    let queue: Vec<Entry> = [entry(1, .Running, false), entry(2, .Waiting, false), entry(3, .Waiting, false)]
+    assert starting(queue, 1) == []
+    assert starting(queue, 2) == [2]
+    assert starting(queue, 3) == [2, 3]
+    // Without a slot after the wait limit, a command leaves its slot to others.
+    assert starting([entry(1, .Overtime, false), entry(2, .Waiting, false)], 1) == [2]
+    // The settings can have changed to fewer slots.
+    assert starting([entry(1, .Running, false), entry(2, .Running, false), entry(3, .Waiting, false)], 1) == []
+}
+
+// @mara verifies REQ-QUEUE-ORDER
+test "an exclusive ticket goes first and runs alone" {
+    let after_shared: Vec<Entry> = [entry(2, .Waiting, false), entry(3, .Waiting, true), entry(4, .Waiting, true)]
+    assert starting(after_shared, 4) == [3]
+    for state in [State.Running, State.Overtime] {
+        assert starting([entry(1, state, false), entry(2, .Waiting, false), entry(3, .Waiting, true)], 4) == []
+    }
+    assert starting([entry(1, .Running, true), entry(2, .Waiting, false), entry(3, .Waiting, true)], 4) == []
+}
+
+// @mara verifies REQ-QUEUE-ORDER
+test "a waiting call tells its place" {
+    let queue: Vec<Entry> = [entry(1, .Running, false), entry(2, .Waiting, false), entry(3, .Waiting, true), entry(4, .Waiting, true)]
+    assert place_of(queue, 3) == .Some("exclusive: waiting for 1 running command to finish")
+    assert place_of(queue, 4) == .Some("exclusive: waiting, position 2 in the queue")
+    assert place_of(queue, 2) == .Some("waiting for a slot, position 3 in the queue, behind an exclusive command")
+    assert place_of([entry(1, .Running, false), entry(2, .Waiting, false)], 2) == .Some("waiting for a slot, position 1 in the queue")
+    assert place_of(queue, 9).is_none()
+}
+
+fn work() -> Work { Work { checkout: "/a b", task: "test", command: "sh -c 'x\ny'" } }
+
+fn read(text: str) -> Option<(State, bool, Work)> { decode(std.bytes.Bytes.from_vec(std.bytes.of_str(text))) }
+
+test "a ticket is read as it was written" {
+    for state in [State.Waiting, State.Running, State.Overtime] {
+        for exclusive in [true, false] { assert read(encode(state, exclusive, work())) == .Some((state, exclusive, work())) }
+    }
+    assert encode(.Running, true, work()).starts_with("R X {")
+    for text in ["", "R", "R S ", "R S {}", "R S {\"checkout\":\"/a\"", "Q S ${std.json.encode(work())}", "R Q ${std.json.encode(work())}"] { assert read(text).is_none() }
+}
+
+test "a ticket is named by two numbers" {
+    assert numbers_of("12-345") == .Some((12, 345))
+    for name in ["", "1", "-1", "1-", "+1-2", "../1-2", "1-2/x", "a-1", ".new-1", "1-2-3", "99999999999999999999-1"] { assert numbers_of(name).is_none() }
+}
+
+test "a long command is shortened between two characters" {
+    let long = ""
+    for _ in 0..2000 { long.push("é") }
+    assert shortened(long).len() == 2000
+    assert shortened("a b") == "a b"
+}

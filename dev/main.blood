@@ -44,6 +44,7 @@ pub fn main() -> u8 {
                 // Help about `dev` itself also works outside a repository.
                 .Help { topic: .None } => show(dev.help.general()),
                 .Help { topic: .Some("list") } => show(dev.help.list()),
+                .Help { topic: .Some("status") } => show(dev.help.status()),
                 .Help { topic: .Some("setup") } => show(dev.help.setup()),
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
@@ -51,6 +52,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
                 .Version => show("dev ${dev.help.VERSION}"),
                 .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
+                .Status { json } => show(dev.status.show(json)?),
                 .Setup { undo } => {
                     let config = declared()?
                     // @mara implements REQ-SETUP
@@ -68,7 +70,9 @@ pub fn main() -> u8 {
                     // @mara implements REQ-DOCTOR
                     let missing = dev.execute.missing(config.programs, config.env, config.root)
                     for program in missing { std.sys.Stdio.eprintln("dev: cannot find the program $program") }
-                    if !missing.is_empty() { return 1 }
+                    let machine = try dev.machine.load()
+                    if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
+                    if !missing.is_empty() || machine.is_err() { return 1 }
                     show(if config.programs.is_empty() { "dev.toml is valid" } else { "dev.toml is valid, and every program in [doctor] is there" })
                 },
                 .ReleasePlan { want, json } => {
@@ -120,6 +124,10 @@ pub fn main() -> u8 {
             dev.affected.Unknown { message } => report(message),
             dev.version.Refused { message } => report(message),
             dev.history.Unknown { message } => report(message),
+            dev.queue.Unavailable { why } => {
+                std.sys.Stdio.eprintln("dev: $why")
+                1
+            },
             dev.execute.Stopped { status } => status,
             dev.process.NoProcfs {} => report("cannot read /proc, which dev needs to stop what a command leaves running"),
             std.sys.IoError { .. } => report("cannot read the current directory"),

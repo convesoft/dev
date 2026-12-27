@@ -1,0 +1,398 @@
+/// The queue that all checkouts on this machine share. It has no service of its own.
+///
+/// - Each `dev` that waits or runs a queued command has one ticket, a file named `SEQUENCE-PID`, and
+///   holds an exclusive `flock` on it. The descriptor is close-on-exec, so neither the command nor what
+///   it leaves behind shares the lock. The kernel drops the lock however `dev` ends. A ticket without a
+///   lock belongs to a dead process: everyone ignores it.
+/// - The first byte of a ticket is its state: `W` waits, `R` runs in a slot, and `O` runs without one
+///   after the wait limit. The third byte is `S` for shared or `X` for exclusive, and a `Work` as JSON
+///   follows after a space. A change of state writes only the first byte, so nobody reads half of it,
+///   and the time of the file tells since when the ticket is in that state.
+/// - Tickets are numbered in the order of arrival. They are created and change their state only under
+///   an exclusive `flock` on the file `lock`, which lasts for a few system calls. Whoever holds it
+///   deletes the tickets of dead processes. A new ticket gets its name when it is complete and locked.
+/// - A waiting `dev` looks at the queue every 100 ms, because nothing tells it that a lock is gone.
+namespace dev.queue
+
+/// Names the ticket of the call that runs a command, for the calls below that command.
+pub const SLOT: str = "DEV_SLOT"
+
+const POLL_NS: u64 = 100_000_000
+/// How long `dev` waits for `slots/lock`. A longer wait means that its holder is suspended.
+const LOCK_NS: u64 = 3_000_000_000
+/// The most characters of a command in a ticket.
+const COMMAND_MAX: u64 = 1000
+const TICKET_MAX: u64 = 65_536
+
+@derive(std.Eq, std.Show, Copy)
+pub enum State { Waiting, Running, Overtime }
+
+/// What a ticket is for: a command of `task` in the repository whose `dev.toml` is in `checkout`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Work { pub checkout: str, pub task: str, pub command: str }
+
+/// A ticket of a live process.
+@derive(std.Eq, std.Show)
+pub struct Entry { pub sequence: u64, pub pid: u64, pub state: State, pub exclusive: bool, pub work: Work, pub since: std.time.Timestamp }
+
+/// The live tickets in the order of arrival, the highest number of any ticket, and why a ticket that
+/// can be live is missing from `entries`, if one is.
+pub struct Scan { pub entries: Vec<Entry>, pub last: u64, pub unreadable: Option<str> }
+
+/// The ticket of this process. Until `release`, it holds a slot or a place in the queue.
+pub linear struct Ticket { pub name: str, priv sequence: u64, priv path: str, priv file: std.os.Fd }
+
+/// Why a command got no slot. After `Busy`, an exclusive command waited in vain. `Interrupted` names
+/// the signal that ended the wait.
+pub enum Denied { Busy, Interrupted { signal: i32 }, Unavailable { why: str } }
+
+/// The directory or the lock of the queue cannot be used.
+pub struct Unavailable { pub why: str }
+
+/// The call above this one that holds a slot.
+@derive(Copy)
+pub struct Holder { pub pid: u64, pub exclusive: bool }
+
+fn note(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dev: $message") }
+
+/// The directory of the queue.
+pub fn directory() -> str needs { std.sys.Env } fails { Unavailable } {
+    for (name, below) in [("DEV_RUNTIME_DIR", "queue"), ("XDG_RUNTIME_DIR", "dev/queue")] {
+        let .Some(value) = std.sys.Env.var_bytes(name) else { continue }
+        let base = value.to_str() catch { std.Malformed { .. } => fail Unavailable { why: "$name is not valid UTF-8" } }
+        if !base.starts_with("/") { fail Unavailable { why: "$name is not an absolute path" } }
+        return std.path.join(base, below)
+    }
+    fail Unavailable { why: "neither DEV_RUNTIME_DIR nor XDG_RUNTIME_DIR is set" }
+}
+
+/// The numbers in the name of a ticket. It has digits only, so `DEV_SLOT` names no other file.
+fn numbers_of(name: str) -> Option<(u64, u64)> {
+    let parts = name.split("-")
+    if parts.len() != 2 { return .None }
+    for part in parts {
+        for c in part.chars() { if c < '0' || c > '9' { return .None } }
+    }
+    try { .Some((std.num.parse_u64(parts[0])?, std.num.parse_u64(parts[1])?)) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// The first characters of `text`.
+fn shortened(text: str) -> str {
+    let out = ""
+    let length: u64 = 0
+    for c in text.chars() {
+        if length == COMMAND_MAX { break }
+        length += 1
+        out.push_scalar(c)
+    }
+    out
+}
+
+fn letter_of(state: State) -> str {
+    match state {
+        .Waiting => "W",
+        .Running => "R",
+        .Overtime => "O",
+    }
+}
+
+fn encode(state: State, exclusive: bool, work: Work) -> str { "${letter_of(state)} ${if exclusive { "X" } else { "S" }} ${std.json.encode(work)}\n" }
+
+/// What a ticket says, or `None` if it is none.
+fn decode(content: std.bytes.Bytes) -> Option<(State, bool, Work)> {
+    if content.len() < 4 { return .None }
+    let state: State = match content.byte(0) {
+        'W' => .Waiting,
+        'R' => .Running,
+        'O' => .Overtime,
+        _ => return .None,
+    }
+    let mode = content.byte(2)
+    if mode != 'S' && mode != 'X' { return .None }
+    try {
+        .Some((state, mode == 'X', std.json.decode<Work>(std.text.from_utf8_slice(content.view_range(4, content.len()))?)?))
+    } catch { std.Malformed { .. } => .None, std.json.Bad { .. } => .None }
+}
+
+/// Whether a live process holds the lock of the ticket in `file`. A shared lock is enough to see
+/// that, and two looks at a dead ticket do not disturb each other.
+fn is_held(file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.Fs.lock(file, .SharedNonBlocking)?
+        false
+    } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => true,
+        _ => ?,
+    }
+}
+
+fn read_ticket(file: std.os.Fd, sequence: u64, pid: u64) -> Entry needs { std.sys.Fs } fails { std.sys.IoError } {
+    let content = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, TICKET_MAX, mut content)?
+    let .Some((state, exclusive, work)) = decode(content) else { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    Entry { sequence, pid, state, exclusive, work, since: std.sys.Fs.stat_fd(file)?.modified }
+}
+
+/// Deletes the file at `path`. If that fails, the file has no lock, and so counts for nobody.
+fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+/// The ticket at `path`, or `None` if it belongs to no live process.
+fn live_ticket(path: str, sequence: u64, pid: u64) -> Option<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Reading is enough for `flock`, also where the directory cannot be written.
+    let file = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer { std.sys.Fs.close_quiet(move file) }
+    if is_held(file)? { .Some(read_ticket(file, sequence, pid)?) } else { .None }
+}
+
+/// Reads the tickets in `dir`. With `sweep`, which needs the lock of the queue, it deletes those of
+/// dead processes.
+pub fn scan(dir: str, sweep: bool) -> Scan needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = Scan { entries: [], last: 0, unreadable: .None }
+    for item in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, item.name)
+        let numbers = numbers_of(item.name)
+        let .Some((sequence, pid)) = numbers else {
+            // Whoever created it held the lock of the queue, and ended before the ticket was complete.
+            if sweep && item.name.starts_with(".new-") { remove(path) }
+            continue
+        }
+        if sequence > found.last { found.last = sequence }
+        try {
+            if live_ticket(path, sequence, pid)? is .Some(entry) {
+                found.entries.push(entry.clone())
+            } else if sweep {
+                remove(path)
+            }
+        } catch {
+            // The command ended after the directory was read.
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            std.sys.IoError { kind, .. } => found.unreadable = .Some("cannot read $path: $kind"),
+        }
+    }
+    found.entries.sort_by { a, b => a.sequence.cmp(b.sequence) }
+    found
+}
+
+/// Whether the waiting ticket `sequence` may start now.
+///
+/// An exclusive one starts if it came first of its kind and nothing runs. A shared one starts if
+/// there is no exclusive ticket at all, and a slot is left after the shared ones that came before.
+// @mara implements REQ-QUEUE-ORDER
+fn may_start(entries: Vec<Entry>, sequence: u64, slots: u64) -> bool {
+    let running: u64 = 0
+    let busy = false
+    let ahead: u64 = 0
+    let exclusive_ahead = false
+    let any_exclusive = false
+    let own: Option<bool> = .None
+    for entry in entries {
+        any_exclusive = any_exclusive || entry.exclusive
+        if !(entry.state is .Waiting) {
+            busy = true
+            if entry.state is .Running { running += 1 }
+        } else if entry.sequence == sequence {
+            own = .Some(entry.exclusive)
+        } else if entry.sequence < sequence {
+            ahead += 1
+            exclusive_ahead = exclusive_ahead || entry.exclusive
+        }
+    }
+    let .Some(exclusive) = own else { return false }
+    if exclusive { !busy && !exclusive_ahead } else { !any_exclusive && running + ahead < slots }
+}
+
+/// The waiting tickets in the order in which they start.
+pub fn waiting(entries: Vec<Entry>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for exclusive in [true, false] {
+        for entry in entries { if entry.state is .Waiting && entry.exclusive == exclusive { out.push(entry.clone()) } }
+    }
+    out
+}
+
+/// What the call with the waiting ticket `sequence` tells its user.
+fn place_of(entries: Vec<Entry>, sequence: u64) -> Option<str> {
+    let queue = waiting(entries)
+    let running = entries.len() - queue.len()
+    let any_exclusive = false
+    for entry in entries { any_exclusive = any_exclusive || entry.exclusive }
+    for i in 0..queue.len() {
+        if queue[i].sequence != sequence { continue }
+        let position = "position ${i + 1} in the queue"
+        if !queue[i].exclusive { return .Some("waiting for a slot, $position${if any_exclusive { ", behind an exclusive command" } else { "" }}") }
+        if i > 0 || running == 0 { return .Some("exclusive: waiting, $position") }
+        return .Some("exclusive: waiting for $running running command${if running == 1 { "" } else { "s" }} to finish")
+    }
+    .None
+}
+
+/// Takes the lock of the queue in `dir`, and creates the directory if needed. Closing the file gives
+/// the lock back.
+fn lock(dir: str) -> std.os.Fd needs { std.sys.Fs, dev.process.Libc } fails { Unavailable } {
+    let path = std.path.join(dir, "lock")
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot create $dir: $kind" } }
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => fail Unavailable { why: "cannot open $path: $kind" } }
+    errdefer { std.sys.Fs.close_quiet(move file) }
+    let deadline = std.perf.now_ns() + LOCK_NS
+    loop {
+        let locked = try std.sys.Fs.lock(file, .ExclusiveNonBlocking)
+        let .Err(why) = locked else { break }
+        if why.kind != .WouldBlock { fail Unavailable { why: "cannot lock $path: ${why.kind}" } }
+        if std.perf.now_ns() >= deadline { fail Unavailable { why: "$path stayed locked for ${LOCK_NS / 1_000_000_000}s" } }
+        dev.process.sleep(5_000_000)
+    }
+    file
+}
+
+/// Creates a ticket. The caller holds the lock of the queue.
+// @mara implements REQ-SLOT-RELEASE
+fn create(dir: str, sequence: u64, state: State, exclusive: bool, work: Work) -> Ticket needs { std.sys.Fs, dev.process.Libc } fails { std.sys.IoError } {
+    let pid = dev.process.Libc.getpid()
+    let new = std.path.join(dir, ".new-$pid")
+    let name = "$sequence-$pid"
+    let path = std.path.join(dir, name)
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .ReadWriteCreateTrunc, 0o600)?
+    try {
+        // The umask can have taken away the right to read it, which every other call needs.
+        std.sys.set_file_mode(file, 0o600)?
+        std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
+        std.sys.Fs.write_all(file, std.bytes.of_str(encode(state, exclusive, work)))?
+        std.sys.Fs.rename(new, path)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            remove(new)
+            std.sys.Fs.close_quiet(move file)
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    Ticket { name, sequence, path, file }
+}
+
+/// Leaves the queue, or frees the slot.
+pub fn Ticket.release(move ticket: Ticket) needs { std.sys.Fs } {
+    let Ticket { name: _, sequence: _, path, file } = ticket
+    // The name goes first, so that nobody finds the file without its lock.
+    remove(path)
+    std.sys.Fs.close_quiet(move file)
+}
+
+fn set_state(ticket: Ticket, state: State) needs { std.sys.Fs } fails { Denied } {
+    let _ = std.sys.Fs.write_at(ticket.file, 0, std.bytes.of_str(letter_of(state))) catch {
+        std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot write ${ticket.path}: $kind" }
+    }
+}
+
+/// A new ticket, and where it waits if it may not start at once.
+linear struct Placed { ticket: Ticket, place: Option<str> }
+
+fn enqueue(dir: str, slots: u64, exclusive: bool, work: Work) -> Placed needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
+    let mutex = lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
+    let sequence = found.last + 1
+    found.entries.push(Entry { sequence, pid: 0, state: .Waiting, exclusive, work: work.clone(), since: std.time.Timestamp { ns: 0 } })
+    let starts = may_start(found.entries, sequence, slots)
+    // The one that nobody can read may be running.
+    if starts && exclusive { if found.unreadable is .Some(why) { fail .Unavailable { why: why.clone() } } }
+    let ticket = create(dir, sequence, if starts { .Running } else { .Waiting }, exclusive, work) catch {
+        std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot write to $dir: $kind" }
+    }
+    Placed { ticket, place: if starts { .None } else { place_of(found.entries, sequence) } }
+}
+
+/// What one look at the queue did for a waiting ticket. `Late` took it out of the wait without a slot.
+enum Look { Started, Late, Waits { entries: Vec<Entry> } }
+
+/// Starts `ticket` if it is its turn. If it is `overdue` instead, a shared one runs without a slot.
+/// Both happen under the lock of the queue, so that no exclusive command starts in between.
+priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticket) -> Look needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
+    let mutex = lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
+    let there = false
+    for entry in found.entries { there = there || entry.sequence == ticket.sequence }
+    if !there { fail .Unavailable { why: found.unreadable ?? "the ticket ${ticket.path} disappeared" } }
+    if may_start(found.entries, ticket.sequence, slots) {
+        // The one that nobody can read may be running.
+        if exclusive { if found.unreadable is .Some(why) { fail .Unavailable { why: why.clone() } } }
+        set_state(ticket, .Running)?
+        return .Started
+    }
+    if !overdue { return .Waits { entries: found.entries.clone() } }
+    if exclusive { fail .Busy }
+    set_state(ticket, .Overtime)?
+    .Late
+}
+
+/// Waits until `ticket` may start or its time is up. `place` is what the user knows about its place.
+// @mara implements REQ-QUEUE-FAILURE
+// @mara implements REQ-WAIT-SIGNALS
+fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str) needs { std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
+    let started = std.perf.now_ns()
+    let shown = place.clone()
+    while true {
+        if dev.process.pause(signals, POLL_NS) is .Some(signal) { fail .Interrupted { signal } }
+        let waited = (std.perf.now_ns() - started) / 1_000_000_000
+        let overdue = waited >= seconds
+        let entries: Vec<Entry> = []
+        // Most looks need no lock. A look that fails says nothing, so the next step finds out more.
+        if (try scan(dir, false)) is .Ok(found) { entries = found.entries.clone() }
+        let there = false
+        for entry in entries { there = there || entry.sequence == ticket.sequence }
+        if overdue || !there || may_start(entries, ticket.sequence, slots) {
+            let step: Look = look(dir, slots, exclusive, overdue, ticket) catch {
+                Unavailable { .. } => {
+                    if !overdue { continue }
+                    if exclusive { fail .Busy }
+                    set_state(ticket, .Overtime)?
+                    .Late
+                }
+                _ => ?,
+            }
+            match step {
+                .Started => return,
+                .Late => {
+                    note("waited ${waited}s for a slot (wait_shared_secs), so this runs without one")
+                    return
+                }
+                .Waits { entries: now } => entries = now.clone(),
+            }
+        }
+        let next = place_of(entries, ticket.sequence) ?? shown.clone()
+        if next != shown { note(next) }
+        shown = next
+    }
+}
+
+/// Takes a slot for `work`, and waits for it as long as needed and allowed.
+// @mara implements REQ-TASK-SLOTS
+// @mara implements ADR-OWN-QUEUE
+pub fn take(signals: dev.process.Signals, settings: dev.machine.Settings, exclusive: bool, work: Work) -> Ticket needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
+    let dir = directory() catch { Unavailable { why } => fail .Unavailable { why } }
+    let Placed { ticket, place } = enqueue(dir, settings.slots, exclusive, Work { command: shortened(work.command), ..work.clone() }) catch {
+        Unavailable { why } => fail .Unavailable { why }
+        _ => ?,
+    }
+    if place is .Some(text) {
+        note(text)
+        let seconds = if exclusive { settings.wait_exclusive_secs } else { settings.wait_shared_secs }
+        let waited = try wait(signals, dir, settings.slots, exclusive, seconds, ticket, text)
+        if waited is .Err(why) {
+            ticket.release()
+            fail why
+        }
+    }
+    ticket
+}
+
+/// The call above this one that holds a slot, if there is one. `DEV_SLOT` names its ticket, which
+/// counts only while that call lives and does not wait.
+// @mara implements REQ-NESTED-SLOT
+pub fn holder() -> Option<Holder> needs { std.sys.Env, std.sys.Fs } {
+    let name = std.sys.Env.var(SLOT) ?? ""
+    let numbers = numbers_of(name)
+    let .Some((sequence, pid)) = numbers else { return .None }
+    let above: Option<Entry> = try { live_ticket(std.path.join(directory()?, name), sequence, pid)? } catch { Unavailable { .. } => .None, std.sys.IoError { .. } => .None }
+    let .Some(entry) = above else { return .None }
+    if entry.state is .Waiting { .None } else { .Some(Holder { pid, exclusive: entry.exclusive }) }
+}

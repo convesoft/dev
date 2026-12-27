@@ -5,7 +5,7 @@ import pathlib
 import shlex
 import subprocess
 
-from support import DevTest
+from support import DevTest, queue_environment
 
 TASKS = """format = 1
 
@@ -128,19 +128,15 @@ all
 
     # @mara verifies REQ-PLAN
     def test_plan_starts_nothing(self):
-        berth = pathlib.Path("bin/berth")
-        berth.parent.mkdir()
-        berth.write_text(f"#!/bin/sh\ntouch {shlex.quote(self.root)}/queued\n")
-        berth.chmod(0o755)
-        environment = {**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}"}
+        environment = queue_environment(self.root, "")
         before = sorted(pathlib.Path().rglob("*"))
         for flags in (["--plan"], ["--plan", "--json"]):
             with self.subTest(flags):
                 self.assertIn("touch", self.shown("both", *flags, env=environment))
                 self.assertEqual(sorted(pathlib.Path().rglob("*")), before)
-        # The same call without the flag does start Berth.
+        # The same call without the flag does use the queue.
         self.shown("leaves", env=environment)
-        self.assertTrue(os.path.exists("queued"))
+        self.assertTrue(os.path.exists("runtime"))
 
     # @mara verifies REQ-PLAN
     def test_refused_call_has_no_plan(self):

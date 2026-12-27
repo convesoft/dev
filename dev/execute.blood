@@ -1,6 +1,9 @@
 /// Runs the steps of a plan.
 namespace dev.execute
 
+/// The exit status of an exclusive task that cannot run alone now: `EX_TEMPFAIL`.
+const BUSY: u8 = 75
+
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`.
 // @mara implements REQ-TASK-ENV
 fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
@@ -58,22 +61,99 @@ pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, root: str) -> 
     out
 }
 
-/// The words before `argv` that give it the share of the machine that `step` declares.
+/// What gives a command its share of the machine: `ticket` is its place in the queue, and `env` holds
+/// the variables that the machine adds. Without `is_queued`, the command runs at once, in the slot of a
+/// call above `dev` if there is one.
 ///
-/// Berth queues the command, and runs it at once inside a slot that a caller of `dev` holds. Each
-/// command takes a slot of its own, so `dev` holds none between two of them.
+/// A command that shall run in a scope of systemd gets it where `attempt` starts it, after the wait and
+/// with the ticket still held.
+linear struct Share { ticket: Option<dev.queue.Ticket>, env: Vec<dev.config.Variable>, is_queued: bool }
+
+fn Share.release(move share: Share) needs { std.sys.Fs } {
+    let Share { ticket, env: _, is_queued: _ } = share
+    if move ticket is .Some(held) { held.release() }
+}
+
+/// The command does not run, and its step ends like this.
+@derive(Copy)
+struct NotStarted { ended: Ended }
+
+fn at_once() -> Share { Share { ticket: .None, env: [], is_queued: false } }
+
+/// Whether the system can start `argv` for `step` with the PATH `path`. Otherwise it does not wait for
+/// a slot, and `dev` reports it as always.
+fn can_start(step: dev.plan.Step, argv: Vec<str>, path: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let .Ok(directory) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(step.cwd))) else { return false }
+    directory.kind == .Dir && locate(argv[0], step.cwd, search_path(path)).is_some()
+}
+
+/// Gives the command `argv` of `step` its share of the machine, and waits for a slot if it needs one.
+///
+/// Each command takes a slot of its own, so `dev` holds none between two of them. Without a settings
+/// file for the machine, there is no queue.
 // @mara implements REQ-WEIGHT
 // @mara implements REQ-NO-QUEUE
 // @mara implements REQ-LONG-RUNNING
-// @mara implements ADR-BERTH-FIRST
-fn queue(step: dev.plan.Step, argv: Vec<str>) -> Vec<std.bytes.Bytes> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
-    if step.weight is .Light | .LongRunning { return [] }
-    let .Some(berth) = locate("berth", step.cwd, search_path(.None)) else { return [] }
-    // A program that cannot start does not wait for a slot, and `dev` reports it as always.
-    if locate(argv[0], step.cwd, search_path(declared_path(step.env))).is_none() { return [] }
-    let out: Vec<std.bytes.Bytes> = [berth.into_bytes()]
-    if step.weight is .Exclusive { out.push(bytes("--exclusive")) }
-    out.push(bytes("--"))
+// @mara implements ADR-QUEUE-SWITCH
+fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>) -> Share needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { NotStarted } {
+    if step.weight is .Light | .LongRunning { return at_once() }
+    let exclusive = step.weight is .Exclusive
+    let machine = try dev.machine.load()
+    if machine is .Ok(.None) { return at_once() }
+    if dev.queue.holder() is .Some(above) {
+        if exclusive && !above.exclusive { std.sys.Stdio.eprintln("dev: this runs inside the shared slot of process ${above.pid}, so an exclusive task is not alone") }
+        return at_once()
+    }
+    let env: Vec<dev.config.Variable> = []
+    let why = ""
+    match machine {
+        .Err(broken) => {
+            if !can_start(step, argv, declared_path(step.env)) { return at_once() }
+            why = broken.message.clone()
+        }
+        .Ok(.None) => {}
+        .Ok(.Some(settings)) => {
+            env = settings.env.clone()
+            if !can_start(step, argv, path_of(step, env)) { return Share { ticket: .None, env, is_queued: true } }
+            try {
+                return Share { ticket: .Some(dev.queue.take(signals, settings, exclusive, dev.queue.Work { checkout: step.root.clone(), task: dev.config.label(step.task, step.variant), command: dev.call.to_shell(argv) })?), env, is_queued: true }
+            } catch {
+                dev.queue.Denied.Busy => why = "the machine is busy"
+                dev.queue.Denied.Unavailable { why: problem } => why = problem.clone()
+                dev.queue.Denied.Interrupted { signal } => fail NotStarted { ended: ended_by(dev.process.stopped_early(signal), false) }
+            }
+        }
+    }
+    // @mara implements REQ-QUEUE-FAILURE
+    if exclusive {
+        std.sys.Stdio.eprintln("dev: $why. An exclusive task does not run unless it is alone, so try again later")
+        fail NotStarted { ended: Ended { status: BUSY, stopped_by: .None, interrupted: false } }
+    }
+    std.sys.Stdio.eprintln("dev: $why. This runs without a slot")
+    Share { ticket: .None, env, is_queued: true }
+}
+
+/// The PATH that the task or the machine sets. That of the task wins.
+fn path_of(step: dev.plan.Step, machine: Vec<dev.config.Variable>) -> Option<str> {
+    let own = declared_path(step.env)
+    if own.is_some() { own } else { declared_path(machine) }
+}
+
+/// `env` for a command of `step` with the share `share`.
+fn environment_with(env: Vec<std.bytes.Bytes>, step: dev.plan.Step, share: Share) -> Vec<std.bytes.Bytes> {
+    if !share.is_queued { return env.clone() }
+    let added: std.Map<str, str> = std.Map.new()
+    for variable in share.env { added.insert(variable.name.clone(), variable.value.clone()) }
+    for variable in step.env { let _ = added.remove(variable.name) }
+    // Without a slot, the variable of a call above that ended must not stay.
+    added.insert(dev.queue.SLOT.clone(), if share.ticket is .Some(ticket) { ticket.name.clone() } else { "" })
+    let out: Vec<std.bytes.Bytes> = []
+    for entry in env {
+        let replaced = false
+        for name in added.keys_view() { replaced = replaced || dev.process.starts_with(entry, name) }
+        if !replaced { out.push(entry.clone()) }
+    }
+    added.for_each { name, value => if name != dev.queue.SLOT || !value.is_empty() { out.push(bytes("$name=$value")) } }
     out
 }
 
@@ -85,8 +165,8 @@ fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs {
         std.sys.Stdio.eprintln(if missing { "dev: the directory ${start.cwd} does not exist" } else { "dev: cannot enter the directory ${start.cwd} (error ${why.errno})" })
         return if missing { 127 } else { 126 }
     }
-    let program = if start.queue.is_empty() { start.argv[0].clone() } else { "berth" }
-    if missing && locate(program, start.cwd, search_path(if start.queue.is_empty() { start.path.clone() } else { .None })).is_none() {
+    let program = start.argv[0].clone()
+    if missing && locate(program, start.cwd, search_path(start.path)).is_none() {
         std.sys.Stdio.eprintln("dev: cannot find the program $program")
         return 127
     }
@@ -98,6 +178,14 @@ fn refused(start: dev.process.Start, why: dev.process.CannotStart) -> u8 needs {
 /// How a step ended. After a signal to `dev`, nothing more may start. If `interrupted`, Ctrl-C ended
 /// the command, and `dev` has to end with `dev.process.interrupt`.
 pub struct Ended { pub status: u8, pub stopped_by: Option<i32>, pub interrupted: bool }
+
+/// The end of a step whose command ended with `outcome`, if `more` commands would follow.
+fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
+    let status = dev.process.status_of(outcome)
+    let .Some(signal) = outcome.stopped_by else { return Ended { status, stopped_by: .None, interrupted: false } }
+    // The command can handle a signal and succeed. The rest never runs, so the step did not.
+    Ended { status: if status == 0 && more { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal), interrupted: dev.process.is_interrupted(outcome) }
+}
 
 /// Runs the commands of `step` up to the first failure. If Ctrl-C ends one, it ends `dev` too.
 fn run_step(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
@@ -113,18 +201,16 @@ fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes
     let left = step.commands.len()
     for command in step.commands {
         left -= 1
-        let start = dev.process.Start { queue: queue(step, command.words), argv: command.words.clone(), env: env.clone(), path: declared_path(step.env), cwd: step.cwd.clone() }
+        let given = share(signals, step, command.words) catch { NotStarted { ended } => return ended }
+        let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step, given.env), cwd: step.cwd.clone() }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning)
+        given.release()
         let .Ok(outcome) = ran else {
             let .Err(why) = ran else { return Ended { status: 126, stopped_by: .None, interrupted: false } }
             return Ended { status: refused(start, why), stopped_by: .None, interrupted: false }
         }
-        let status = dev.process.status_of(outcome)
-        if outcome.stopped_by is .Some(signal) {
-            // The command can handle a signal and succeed. The rest never runs, so the step did not.
-            return Ended { status: if status == 0 && left > 0 { 128 + signal.to_u8() } else { status }, stopped_by: .Some(signal), interrupted: dev.process.is_interrupted(outcome) }
-        }
-        if status != 0 { return Ended { status, stopped_by: .None, interrupted: false } }
+        let ended = ended_by(outcome, left > 0)
+        if ended.stopped_by.is_some() || ended.status != 0 { return ended }
     }
     Ended { status: 0, stopped_by: .None, interrupted: false }
 }

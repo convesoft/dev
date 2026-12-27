@@ -1,7 +1,8 @@
 /// Turns a call into the list of steps to run. Planning starts nothing.
 namespace dev.plan
 
-/// Commands that run in order and stop at the first failure. `cwd` is absolute.
+/// Commands that run in order and stop at the first failure. `root` is the directory of `dev.toml`, and
+/// `cwd` is absolute too.
 ///
 /// `after` holds the places in the plan of the steps that must succeed first. They always come
 /// earlier. A group is a step without commands.
@@ -11,6 +12,7 @@ pub struct Step {
     pub variant: Option<str>,
     pub commands: Vec<dev.config.Command>,
     pub env: Vec<dev.config.Variable>,
+    pub root: str,
     pub cwd: str,
     pub weight: dev.config.Weight,
     pub after: Vec<u64>,
@@ -142,7 +144,7 @@ fn add(config: dev.config.Config, mut steps: Vec<Step>, task: dev.config.Task, v
     let after: Vec<u64> = []
     for need in needs { after.push(add(config, mut steps, find(config, need.task)?, need.variant, [], base)?) }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
-    steps.push(Step { task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), cwd, weight: settings.weight ?? .Shared, after })
+    steps.push(Step { task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), root: config.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
     steps.len() - 1
 }
 
@@ -185,5 +187,5 @@ pub fn setup(root: str, name: str, commands: Vec<dev.config.Command>, declared: 
 
 /// A step of a command of `dev` itself: it runs in `root` and never waits in the queue.
 pub fn own(root: str, name: str, commands: Vec<dev.config.Command>, env: Vec<dev.config.Variable>) -> Step {
-    Step { task: name.clone(), variant: .None, commands: commands.clone(), env: env.clone(), cwd: root.clone(), weight: .Light, after: [] }
+    Step { task: name.clone(), variant: .None, commands: commands.clone(), env: env.clone(), root: root.clone(), cwd: root.clone(), weight: .Light, after: [] }
 }

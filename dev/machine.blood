@@ -1,0 +1,149 @@
+/// Reads the settings of this machine, which no repository can set.
+namespace dev.machine
+
+const KEYS: str = "slots, wait_shared_secs, wait_exclusive_secs, memory_high, memory_max, nest_under, env, project"
+
+/// Settings for the repositories whose main checkout is in `paths` or, without one, has this name.
+/// The project `default` stands for every repository without a project of its own.
+@derive(std.Eq, std.Show)
+pub struct Project { pub name: str, pub paths: Vec<str>, pub cpu_weight: Option<u64>, pub memory_high: Option<str> }
+
+/// The settings file, with the defaults for what it leaves out. The memory
+/// ceilings are in the syntax of systemd, and an empty one is none. `nest_under` names the slices of other managers whose limits hold for heavy work too.
+///
+/// Nothing uses the ceilings, `nest_under` and `projects` yet.
+@derive(std.Eq, std.Show)
+pub struct Settings {
+    pub slots: u64,
+    pub wait_shared_secs: u64,
+    pub wait_exclusive_secs: u64,
+    pub memory_high: str,
+    pub memory_max: str,
+    pub nest_under: Vec<str>,
+    pub env: Vec<dev.config.Variable>,
+    pub projects: Vec<Project>,
+}
+
+fn defaults() -> Settings {
+    Settings { slots: 4, wait_shared_secs: 300, wait_exclusive_secs: 300, memory_high: "", memory_max: "", nest_under: ["app-t3code-agents.slice"], env: [], projects: [] }
+}
+
+fn number_of(at: str, value: toml.Value, least: i64, most: i64) -> u64 fails { dev.config.Invalid } {
+    let .Int(number) = value else { fail dev.config.invalid(at, "must be a whole number.") }
+    if number < least || number > most { fail dev.config.invalid(at, "is $number. It must be from $least to $most.") }
+    number.to_u64()
+}
+
+/// Whether `text` is an amount of memory as systemd writes it: bytes, also with one of the units B,
+/// K, M, G, T, P and E, or a percentage of the memory of the machine. An empty text and `infinity`
+/// set no ceiling.
+fn is_size(text: str) -> bool {
+    if text.is_empty() || text == "infinity" { return true }
+    let units = std.bytes.of_str("BKMGTPEbkmgtpe%")
+    let end = if units.contains(text.byte(text.len() - 1)) { text.len() - 1 } else { text.len() }
+    let points: u64 = 0
+    let digits: u64 = 0
+    for i in 0..end {
+        let c = text.byte(i)
+        if c == '.' { points += 1 } else if c >= '0' && c <= '9' { digits += 1 } else { return false }
+    }
+    digits > 0 && points <= 1
+}
+
+fn size_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
+    let text = dev.config.text_of(at, value)?
+    if !is_size(text) { fail dev.config.invalid(at, "is \"$text\", which is no amount of memory. Write for example \"9G\" or \"50%\", or \"infinity\" for no ceiling.") }
+    text
+}
+
+fn slices_of(at: str, value: toml.Value) -> Vec<str> fails { dev.config.Invalid } {
+    let slices = dev.config.texts_of(at, value)?
+    for slice in slices {
+        if !slice.ends_with(".slice") || slice == ".slice" || slice.contains("/") {
+            fail dev.config.invalid(at, "has the entry \"$slice\". Name a slice of systemd, such as \"app-example.slice\".")
+        }
+    }
+    slices
+}
+
+fn projects_of(value: toml.Value) -> Vec<Project> fails { dev.config.Invalid } {
+    let .Table(tables) = value else { fail dev.config.invalid("project", "must be a table. Write [project.name].") }
+    let projects: Vec<Project> = []
+    for table in tables {
+        let at = "project.${table.key}"
+        if table.key.is_empty() { fail dev.config.invalid("project", "has a project without a name.") }
+        let .Table(entries) = table.value else { fail dev.config.invalid(at, "must be a table. Write [$at].") }
+        let project = Project { name: table.key.clone(), paths: [], cpu_weight: .None, memory_high: .None }
+        for entry in entries {
+            let here = "$at.${entry.key}"
+            match entry.key {
+                "paths" => {
+                    project.paths = dev.config.texts_of(here, entry.value)?
+                    for path in project.paths {
+                        if !path.starts_with("/") { fail dev.config.invalid(here, "has the entry \"$path\". Write an absolute path.") }
+                    }
+                }
+                // The range of systemd.
+                "cpu_weight" => project.cpu_weight = .Some(number_of(here, entry.value, 1, 10_000)?),
+                "memory_high" => project.memory_high = .Some(size_of(here, entry.value)?),
+                _ => fail dev.config.unknown_key(at, entry.key, "paths, cpu_weight, memory_high"),
+            }
+        }
+        projects.push(project)
+    }
+    projects
+}
+
+/// The settings that `text` declares. A message names the place in the file, but not the file.
+fn parse(text: str) -> Settings fails { dev.config.Invalid } {
+    let document = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => fail dev.config.invalid("line $line:", "$msg.")
+    }
+    let settings = defaults()
+    let .Table(entries) = document else { return settings }
+    for entry in entries {
+        let key = entry.key.clone()
+        match key {
+            "slots" => settings.slots = number_of(key, entry.value, 1, 4_294_967_295)?,
+            "wait_shared_secs" => settings.wait_shared_secs = number_of(key, entry.value, 0, std.i64.MAX)?,
+            "wait_exclusive_secs" => settings.wait_exclusive_secs = number_of(key, entry.value, 0, std.i64.MAX)?,
+            "memory_high" => settings.memory_high = size_of(key, entry.value)?,
+            "memory_max" => settings.memory_max = size_of(key, entry.value)?,
+            "nest_under" => settings.nest_under = slices_of(key, entry.value)?,
+            "env" => settings.env = dev.config.variables_of(key, entry.value)?,
+            "project" => settings.projects = projects_of(entry.value)?,
+            _ => fail dev.config.unknown_key("the top level", key, KEYS),
+        }
+    }
+    settings
+}
+
+/// Where the settings file belongs: in the configuration directory of the user. A relative
+/// `XDG_CONFIG_HOME` does not count, as its specification says.
+fn file() -> Option<std.path.OsPath> needs { std.sys.Env } {
+    for (name, below) in [("XDG_CONFIG_HOME", "dev/config.toml"), ("HOME", ".config/dev/config.toml")] {
+        let .Some(value) = std.sys.Env.var_bytes(name) else { continue }
+        let base = std.path.OsPath.from_owned_bytes(value)
+        if base.is_absolute() { return .Some(base.join_str(below)) }
+    }
+    .None
+}
+
+/// The settings of this machine, or `None` without a settings file. A file that `dev` cannot read is
+/// `Invalid`, also one that is a link to nowhere.
+// @mara implements REQ-MACHINE-LIMITS
+// @mara implements ADR-MACHINE-SETTINGS
+pub fn load() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } fails { dev.config.Invalid } {
+    let .Some(path) = file() else { return .None }
+    let name = path.display_safe()
+    try {
+        if !std.sys.Fs.exists_os(path)? { return .None }
+        // Reading a pipe would wait forever.
+        if std.sys.Fs.stat_follow_os(path)?.kind != .File { fail dev.config.Invalid { message: "cannot read the file: it is not a regular file." } }
+        .Some(parse(std.sys.Fs.read_text_os(path)?)?)
+    } catch {
+        std.sys.IoError { kind, .. } => fail dev.config.Invalid { message: "$name: cannot read the file: $kind." }
+        std.Malformed { .. } => fail dev.config.Invalid { message: "$name: the file is not valid UTF-8. Save it as UTF-8." }
+        dev.config.Invalid { message } => fail dev.config.Invalid { message: "$name: $message" }
+    }
+}

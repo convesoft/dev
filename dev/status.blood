@@ -1,0 +1,85 @@
+/// Shows the queue of the machine, as text and as JSON.
+namespace dev.status
+
+/// A command that runs or waits. `seconds` counts since it began to do so. `mode` is `shared`,
+/// `exclusive`, or `overtime` for a shared command that runs without a slot after the wait limit.
+@derive(std.Json)
+struct Job { checkout: str, task: str, command: str, mode: str, seconds: u64, pid: u64 }
+
+/// `slots` is `None` without a valid settings file.
+@derive(std.Json)
+struct Queue { slots: Option<u64>, running: Vec<Job>, waiting: Vec<Job> }
+
+fn job_of(entry: dev.queue.Entry, now: std.time.Timestamp) -> Job {
+    let age = now.ns - entry.since.ns
+    Job {
+        checkout: entry.work.checkout.clone(),
+        task: entry.work.task.clone(),
+        command: entry.work.command.clone(),
+        mode: if entry.state is .Overtime { "overtime" } else if entry.exclusive { "exclusive" } else { "shared" },
+        seconds: if age > 0 { (age / 1_000_000_000).to_u64() } else { 0 },
+        pid: entry.pid,
+    }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn age_of(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 { return "${seconds / 60}m${two(seconds % 60)}s" }
+    "${seconds / 3600}h${two(seconds / 60 % 60)}m"
+}
+
+/// `text` without what a terminal would act on.
+fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_scalar(if c < ' ' || (c >= 0x7f && c < 0xa0) { '?' } else { c }) }
+    out
+}
+
+fn text_of(queue: Queue) -> str {
+    let lines: Vec<str> = []
+    if queue.slots is .Some(slots) {
+        let used: u64 = 0
+        for job in queue.running {
+            if job.mode == "shared" { used += 1 }
+            if job.mode == "exclusive" { used = slots }
+        }
+        lines.push("slots: $used of $slots in use")
+    }
+    for (name, jobs) in [("running", queue.running.clone()), ("waiting", queue.waiting.clone())] {
+        lines.push(if jobs.is_empty() { "$name: none" } else { "$name:" })
+        for job in jobs {
+            let mode = if job.mode == "overtime" { "no slot" } else { job.mode.clone() }
+            lines.push("  ${plain(job.task)}: ${plain(job.command)}")
+            lines.push("    $mode, for ${age_of(job.seconds)}, process ${job.pid}, in ${plain(job.checkout)}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The commands that run and wait, the waiting ones in the order in which they start. It takes no lock
+/// that a call could wait for.
+// @mara implements REQ-STATUS
+pub fn show(json: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { dev.queue.Unavailable } {
+    let slots: Option<u64> = .None
+    try {
+        if dev.machine.load()? is .Some(settings) {
+            slots = .Some(settings.slots)
+        } else {
+            std.sys.Stdio.eprintln("dev: this machine has no settings file, so tasks do not queue")
+        }
+    } catch { dev.config.Invalid { message } => std.sys.Stdio.eprintln("dev: $message") }
+    let dir = dev.queue.directory()?
+    let queue = Queue { slots, running: [], waiting: [] }
+    let found = dev.queue.scan(dir, false) catch {
+        // Nothing was queued since the machine started.
+        std.sys.IoError { kind: .NotFound, .. } => dev.queue.Scan { entries: [], last: 0, unreadable: .None }
+        std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $dir: $kind" }
+    }
+    if found.unreadable is .Some(why) { std.sys.Stdio.eprintln("dev: $why") }
+    let now = std.sys.Clock.wall()
+    for entry in found.entries { if !(entry.state is .Waiting) { queue.running.push(job_of(entry, now)) } }
+    for entry in dev.queue.waiting(found.entries) { queue.waiting.push(job_of(entry, now)) }
+    if json { std.json.encode(queue) } else { text_of(queue) }
+}

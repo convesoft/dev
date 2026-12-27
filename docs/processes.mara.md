@@ -70,7 +70,7 @@ SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to `dev` reach the running command. Aft
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-After SIGINT, SIGTERM, SIGHUP or SIGQUIT, `dev` waits for the command to end. It then sends SIGTERM to every process that the command left in the process group, and SIGKILL to what remains 10 seconds later. A command that is still running 10 seconds after SIGTERM to `dev` gets SIGKILL too. After a normal finish, `dev` leaves these processes alone, also when a signal ends a later command, so a build daemon can keep running.
+After SIGINT, SIGTERM, SIGHUP or SIGQUIT, `dev` waits for the command to end. It then sends SIGTERM to every process that the command left in the process group, and SIGKILL to what remains 10 seconds later. A command that is still running 10 seconds after SIGTERM to `dev` gets SIGKILL too. If that command is another `dev`, it does this for its own command, whose slot it can hold, and ends by itself. After a normal finish, `dev` leaves these processes alone, also when a signal ends a later command, so a build daemon can keep running.
 
 ---
 

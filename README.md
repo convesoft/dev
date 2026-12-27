@@ -42,6 +42,7 @@ dev checks                     # everything it needs, with a list of results
 dev checks --plan              # what that would run
 dev test --affected            # only if something changed since the remote's default branch
 dev test --affected --base main  # the same for another branch, or without a remote
+dev status                     # what runs and waits on this machine
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
 dev release plan               # the next version, its notes and the commands that make it
@@ -53,7 +54,7 @@ dev release publish            # after the merge: the tag, your publish command 
 
 ## Install
 
-`dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine.
+`dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else.
 
 Install `dev` with npm:
 
@@ -85,6 +86,19 @@ Or download the latest release from GitHub, which needs curl:
 ```
 
 Run the same command again to update. Install `dev` in only one of these ways, so that a machine has one version. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+
+## Share the machine
+
+With a settings file, the tasks of all terminals and agents share one queue, so that they do not overload the machine. Every key has a default, so the file can be empty:
+
+```toml
+# ~/.config/dev/config.toml
+slots = 4  # tasks that run at once
+```
+
+A task with `weight = "exclusive"`, such as a benchmark, waits until it is alone. One with `weight = "light"` never waits. The other settings are in [docs/queue.mara.md](docs/queue.mara.md).
+
+`dev status` shows what runs and waits. Without a settings file, there is no queue and every task runs at once.
 
 ## Release
 
