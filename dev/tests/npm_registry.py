@@ -10,7 +10,7 @@ import urllib.parse
 
 
 class Registry:
-    """Holds packages. `hidden` says for how many more questions a package `NAME@VERSION` stays unknown."""
+    """Holds packages. `hidden` says for each of the next questions whether a package `NAME@VERSION` stays unknown."""
 
     def __init__(self):
         self.manifests, self.tarballs, self.hidden, self.asked, self.logins = {}, {}, {}, [], []
@@ -32,7 +32,7 @@ class Registry:
         self.server.shutdown()
         self.server.server_close()
 
-    def put(self, name, version, files=None, inside=None, hidden=0, **fields):
+    def put(self, name, version, files=None, inside=None, hidden=(), **fields):
         """Publishes a package with `files`, all executable. `inside` replaces fields of the package.json in the tarball."""
         manifest = {"name": name, "version": version, **fields}
         contents = {"package.json": json.dumps({**manifest, **(inside or {})}), **(files or {})}
@@ -48,7 +48,7 @@ class Registry:
         dist = {"tarball": self.url + path, "integrity": "sha512-" + base64.b64encode(hashlib.sha512(content).digest()).decode(), "shasum": hashlib.sha1(content).hexdigest()}
         scripts = {"hasInstallScript": True} if "scripts" in fields else {}
         self.manifests.setdefault(name, {})[version] = {**manifest, **scripts, "dist": dist}
-        self.hidden[f"{name}@{version}"] = hidden
+        self.hidden[f"{name}@{version}"] = list(hidden)
 
     def answer(self, request):
         path = urllib.parse.unquote(request.path).lstrip("/")
@@ -61,9 +61,8 @@ class Registry:
             return self.send(request, 200, self.tarballs[path])
         versions = {}
         for version, manifest in self.manifests.get(path, {}).items():
-            if self.hidden[f"{path}@{version}"]:
-                self.hidden[f"{path}@{version}"] -= 1
-            else:
+            hidden = self.hidden[f"{path}@{version}"]
+            if not (hidden and hidden.pop(0)):
                 versions[version] = manifest
         if not versions:
             return self.send(request, 404, b'{"error": "Not found"}')

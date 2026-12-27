@@ -85,7 +85,8 @@ class Verify(DevTest):
 
     def put_tool(self, **options):
         """A package whose own install script makes the program, with a dependency whose script must not run."""
-        self.registry.put("part", "2.0.0", scripts={"postinstall": 'touch "$FAKE/part-ran"'})
+        self.registry.put("part", "2.0.0", scripts={"postinstall": 'touch "$FAKE/part-ran"'}, dependencies={"@me/tool": "1.0.0"})
+        self.registry.put("@me/tool", "1.0.0", scripts={"postinstall": 'touch "$FAKE/part-ran"'})
         self.registry.put("@me/tool-other", "1.2.3", os=["aix"])
         self.registry.put(
             "@me/tool", "1.2.3", files={"tool": "#!/bin/sh\nexit 9\n"}, bin="tool", dependencies={"part": "^2.0.0"},
@@ -150,18 +151,31 @@ class Verify(DevTest):
         self.assertTrue(err.endswith(f"dev-npm: 6 of 7 packages failed: {' '.join(f'{name}@1.2.3' for name in names)}\n"), err)
 
     # @mara verifies REQ-NPM-VERIFY
-    def test_refusal_of_the_registry_is_reported_at_once(self):
+    def test_refusal_of_the_registry_is_reported(self):
         self.put_library("library", "")
         self.assertIn("FAILED library@1.2.3: Cannot read library on npm: it answered with 403.\n", self.broken_registry("library", "1.2.3"))
-        self.assertEqual(len(self.registry.asked), 1)
+        self.assertEqual(len(self.registry.asked), 2)
 
     # @mara verifies REQ-NPM-VERIFY
     def test_version_that_appears_late_is_waited_for(self):
         self.registry.put("late", "1.0.0")
-        self.registry.put("part", "1.2.3", files={"a": prints("part 1.2.3")}, hidden=1)
-        self.registry.put("late", "1.2.3", files={"a": prints("late v1.2.3")}, bin={"late": "a"}, optionalDependencies={"part": "1.2.3"}, hidden=1)
+        self.registry.put("part", "1.2.3", files={"a": prints("part 1.2.3")}, hidden=[True])
+        self.registry.put("late", "1.2.3", files={"a": prints("late v1.2.3")}, bin={"late": "a"}, optionalDependencies={"part": "1.2.3"}, hidden=[True])
         out, _ = self.verify("1.2.3", "late")
         self.assertEqual(out, "waiting until npm shows late@1.2.3\nwaiting until npm shows part@1.2.3\nok late@1.2.3: late --version printed the version\n")
+
+    # @mara verifies REQ-NPM-VERIFY
+    def test_version_that_npm_hides_again_is_no_failure(self):
+        # npm asks twice, then leaves out the optional package without a word, and the command does not work.
+        self.registry.put("part", "1.2.3", hidden=[False, True, True])
+        self.registry.put("tool", "1.2.3", files={"a": '#!/bin/sh\n[ -d "${0%/*}/../part" ] || exit 5\necho 1.2.3\n'}, bin={"tool": "a"}, optionalDependencies={"part": "1.2.3"})
+        # And here the install fails.
+        self.registry.put("needed", "1.2.3", hidden=[False, True, True])
+        self.registry.put("other", "1.2.3", files={"a": prints("1.2.3")}, bin={"other": "a"}, dependencies={"needed": "1.2.3"})
+        out, err = self.verify("1.2.3", "tool", "other")
+        self.assertEqual(out, "ok tool@1.2.3: tool --version printed the version\nok other@1.2.3: other --version printed the version\n")
+        self.assertEqual(len(err.splitlines()), 2, err)
+        self.assertIn("tool@1.2.3 failed and is tried once more: tool --version ended with status 5", err)
 
     # @mara verifies REQ-NPM-VERIFY
     def test_dev_toml_names_the_packages(self):

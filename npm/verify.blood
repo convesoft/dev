@@ -26,21 +26,21 @@ fn site_variables(site: Site) -> Vec<str> {
 /// Runs a call of the client in the project, for as long as it takes.
 fn ask_at(site: Site, words: Vec<str>) -> Answer needs { Machine } fails { Failure, Stopped } { Machine.ask_in(site.project(), words, site_variables(site), .None)? ?? fail failure("${words[0]} did not end.") }
 
-/// Writes the empty project. Its settings outrank those of the user, and let only the package `name` run
-/// install scripts.
+/// Writes the empty project. Its settings outrank those of the user, and let only the package `name` in
+/// `version` run install scripts.
 // @mara implements REQ-NPM-VERIFY
-fn write_project(site: Site, name: str) needs { std.sys.Fs } fails { Failure } {
+fn write_project(site: Site, name: str, version: str) needs { std.sys.Fs } fails { Failure } {
     try {
         std.sys.Fs.make_dir_all(site.project())?
-        std.sys.write_text("${site.project()}/package.json", "{\"private\": true, \"allowScripts\": {\"$name\": true}}\n")?
-        if site.client is .Pnpm { std.sys.write_text("${site.project()}/pnpm-workspace.yaml", pnpm_settings(site.folder, name))? }
+        std.sys.write_text("${site.project()}/package.json", "{\"private\": true, \"allowScripts\": {\"$name@$version\": true}}\n")?
+        if site.client is .Pnpm { std.sys.write_text("${site.project()}/pnpm-workspace.yaml", pnpm_settings(site.folder, "$name@$version"))? }
     } catch { std.sys.IoError { path, kind } => fail failure("Cannot write $path: $kind.") }
 }
 
 /// The settings of the project for pnpm. By default, pnpm refuses a version of the last day, and fails if a
 /// dependency has an install script that nobody allowed.
-fn pnpm_settings(folder: str, name: str) -> str {
-    let lines: Vec<str> = ["allowBuilds:", "  \"$name\": true", "dangerouslyAllowAllBuilds: false", "strictDepBuilds: false", "ignoreScripts: false", "minimumReleaseAge: 0", "trustPolicy: \"off\"", "offline: false", "preferOffline: false", "optional: true", "nodeLinker: isolated", "updateNotifier: false"]
+fn pnpm_settings(folder: str, spec: str) -> str {
+    let lines: Vec<str> = ["allowBuilds:", "  \"$spec\": true", "dangerouslyAllowAllBuilds: false", "strictDepBuilds: false", "ignoreScripts: false", "minimumReleaseAge: 0", "trustPolicy: \"off\"", "offline: false", "preferOffline: false", "optional: true", "nodeLinker: isolated", "updateNotifier: false"]
     for place in ["store", "cache"] { lines.push("${place}Dir: \"$folder/$place\"") }
     "${std.text.join(lines, "\n")}\n"
 }
@@ -219,14 +219,14 @@ fn try_package(site: Site, name: str, version: str) -> str needs { std.sys.Fs, M
     "Node can import it"
 }
 
-/// Checks the package `name` in a temporary folder of its own, and says what it checked.
+/// Checks the package `name` in a temporary folder of its own, and says what it checked. The wait for npm
+/// goes on until `end`.
 // @mara implements REQ-NPM-VERIFY
-fn verify_one(client: Client, name: str, version: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
+fn verify_one(client: Client, name: str, version: str, end: u64) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
     let temporary = private_folder()?
     defer std.r#test.TempDir.close_quiet(move temporary)
     let site = Site { client, folder: temporary.path().clone() }
-    write_project(site, name)?
-    let end = std.sys.Clock.now() + LONGEST_WAIT
+    write_project(site, name, version)?
     wait_until_shown(site, name, version, end)?
     for sibling in siblings_of(site, name, version)? { wait_until_shown(site, sibling, version, end)? }
     while !install(site, name, version)? {
@@ -237,14 +237,32 @@ fn verify_one(client: Client, name: str, version: str) -> str needs { std.sys.Cl
 }
 
 /// Checks `version` of the packages `names`, or of each main package in `settings`.
+///
+/// Right after a release, npm can hide a version again that it showed before. An install can then fail, or
+/// lack an optional package without a word. So what fails is tried once more, after all others.
 // @mara implements REQ-NPM-VERIFY
 pub fn verify(settings: Settings, version: str, names: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, Machine, dev.process.Libc } fails { Failure, Stopped } {
     let wanted = if names.is_empty() { settings.mains.clone() } else { names.clone() }
     if wanted.is_empty() { fail failure("dev.toml names no package. Name them after the version, or add [[extension.npm.package]] with name = \"@me/tool\".") }
     check_client(settings.client)?
-    let failed: Vec<str> = []
+    let end = std.sys.Clock.now() + LONGEST_WAIT
+    let again: Vec<str> = []
     for name in wanted {
-        let result = verify_one(settings.client, name, version) catch {
+        let result = verify_one(settings.client, name, version, end) catch {
+            Failure { message } => {
+                std.sys.Stdio.eprintln("$name@$version failed and is tried once more: ${message.lines()[0]}")
+                again.push(name.clone())
+                continue
+            }
+            _ => ?,
+        }
+        print("ok $name@$version: $result")?
+    }
+    if again.is_empty() { return }
+    Machine.pause(BETWEEN)?
+    let failed: Vec<str> = []
+    for name in again {
+        let result = verify_one(settings.client, name, version, end) catch {
             Failure { message } => {
                 std.sys.Stdio.eprintln("FAILED $name@$version: $message")
                 failed.push("$name@$version")

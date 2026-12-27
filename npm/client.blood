@@ -95,15 +95,18 @@ fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place) -> Option
     let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: place.folder.clone() }, place.is_apart, place.limit, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => fail failure(if errno == std.os.ENOENT { "Cannot run ${words[0]}: it is not on the PATH, or the interpreter in its first line does not exist." } else { "Cannot run ${words[0]} (error $errno)." })
     }
-    let ended = dev.execute.ended_by(outcome, true)
-    if ended.stopped_by.is_some() { fail Stopped { ended } }
-    if outcome.is_late { .None } else { .Some(ended.status) }
+    // The client can end by itself at that moment. Its status then says nothing about this program.
+    if outcome.stopped_by is .Some(signal) { fail stopped(signal) }
+    if outcome.is_late { .None } else { .Some(dev.process.status_of(outcome)) }
 }
 
 /// Runs `words` in the directory of the caller.
 fn run(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
     run_at(signals, words, usual_place())? ?? 1
 }
+
+/// The end of this program after `signal`, as if the signal had ended it.
+fn stopped(signal: i32) -> Stopped { Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
 
 /// The same, with the output in files in memory.
 fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
@@ -165,7 +168,7 @@ pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.En
         run_quiet_at(signals, words, Place { folder: folder.clone(), more: more.clone(), is_apart: true, limit })?
     }
     fn pause(ns: u64) fails { Stopped } {
-        if dev.process.pause(signals, ns) is .Some(signal) { fail Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
+        if dev.process.pause(signals, ns) is .Some(signal) { fail stopped(signal) }
     }
     fn has_terminal() -> bool { dev.process.Libc.isatty(0) == 1 && dev.process.Libc.isatty(dev.process.STDOUT) == 1 }
     fn read_line() -> str {
@@ -390,5 +393,11 @@ pub fn read_tags(answer: Answer) -> Map<str, str> fails { NoAnswer } {
 // @mara implements REQ-NPM-ASK
 pub fn tags_of(client: Client, name: str) -> Option<Map<str, str>> needs { Machine } fails { Failure, Stopped } {
     if ask(client, name, "latest", "version")? is .NoPackage { return .None }
-    .Some(answer_to(client, name, tags_call(client, name), .None) { answer => try read_tags(answer) }?)
+    .Some(tags_of_existing(client, name)?)
+}
+
+/// The same for a package that the registry just showed. That it lacks the package is then a failure.
+// @mara implements REQ-NPM-ASK
+pub fn tags_of_existing(client: Client, name: str) -> Map<str, str> needs { Machine } fails { Failure, Stopped } {
+    answer_to(client, name, tags_call(client, name), .None) { answer => try read_tags(answer) }?
 }

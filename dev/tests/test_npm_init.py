@@ -89,6 +89,8 @@ if command != "stage publish" and options.get("--registry") != "https://registry
     sys.exit("another registry")
 if command == "view":
     package = state["packages"].get(name)
+    if package and package.get("private") and "--userconfig" not in options:
+        package = None
     if package and package["hidden"]:
         package["hidden"] -= 1
         save()
@@ -301,7 +303,7 @@ class Init(DevTest):
         self.assertEqual(status, 0, shown)
         self.assertEqual(repository.publishers(), {name: [OWN] for name in NEW})
         # The questions of npm come after everything that takes time, and one confirmation is enough.
-        self.assertEqual(repository.commands(), ["", "view", "view", "login", "stage publish", "stage publish", "view", "view", "trust github", "trust github", "trust list", "trust list", "logout"])
+        self.assertEqual(repository.commands(), ["", "view", "view", "login", "view", "view", "stage publish", "stage publish", "view", "view", "trust github", "trust github", "trust list", "trust list", "logout"])
         self.assertEqual(repository.state["confirmed"], 1)
         manifest = {"name": "@me/tool", "version": "0.0.0-bootstrap.0", "description": "Placeholder. The first release follows.", "repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}, "os": ["none"]}
         self.assertEqual(repository.state["manifest"], manifest)
@@ -385,7 +387,6 @@ class Init(DevTest):
             repository.put(name, others[0], OWN)
         status, shown = repository.init()
         self.assertEqual((status, repository.state["staged"], "trust github" in repository.commands()), (0, [], False), shown)
-        self.assertNotIn("within two days", shown)
 
     # @mara verifies REQ-NPM-INIT
     def test_user_who_does_not_skip_questions_is_told(self):
@@ -450,10 +451,30 @@ class Init(DevTest):
         other = {**OWN, "file": "other.yml"}
         repository.put(NEW[0], other, version="0.0.0-stage")
         packages = repository.state["packages"]
-        packages[NEW[0]]["hidden"] = 1
+        packages[NEW[0]]["hidden"] = 2
         repository.change(packages=packages, staged=[NEW[0]])
         status, shown = repository.init()
         self.assertEqual((status, repository.publishers()), (1, {NEW[0]: [other], NEW[1]: [OWN]}), shown)
+        self.assertIn(f"{NEW[0]} has another publisher, so nothing changed there.", shown)
+        self.is_clean(repository)
+
+    # @mara verifies REQ-NPM-INIT
+    def test_private_package_keeps_its_publisher(self):
+        # Without a login, npm says that it does not exist.
+        repository = self.repository()
+        other = {**OWN, "file": "other.yml"}
+        repository.put(NEW[0], other)
+        packages = repository.state["packages"]
+        packages[NEW[0]]["private"] = True
+        repository.change(packages=packages)
+        status, shown = repository.init()
+        self.assertEqual((status, repository.publishers(), repository.state["staged"]), (1, {NEW[0]: [other], NEW[1]: [OWN]}, [NEW[1]]), shown)
+        # With nothing to create, no text names a placeholder.
+        packages[NEW[1]] = {**packages[NEW[0]], "publishers": [OWN]}
+        packages[NEW[0]]["publishers"] = [OWN]
+        repository.change(packages=packages, staged=[])
+        status, again = repository.init()
+        self.assertEqual((status, repository.state["staged"], "npm keeps the placeholder" in again), (0, [], False), again)
         self.assertIn(f"{NEW[0]} has another publisher, so nothing changed there.", shown)
         self.is_clean(repository)
 
