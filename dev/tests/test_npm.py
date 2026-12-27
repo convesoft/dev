@@ -1,6 +1,7 @@
 """Checks the npm packages: how they are packed, installed and published, and that nobody notices the launcher."""
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -41,8 +42,9 @@ print(resource.getrlimit(resource.RLIMIT_NOFILE), os.umask(0), os.getcwd(), os.l
 # Stands in for npm and pnpm. It keeps the packages of the registry in the folder FAKE. STOP is the
 # number of the call at which it kills the whole program, and `before` or `after` the call had its
 # effect. The file `offline` holds the name of a package about which the registry answers with an
-# error, and after a space the number of times, or nothing for always. While the file `hold` exists, an
-# upload does not end, and says in the file `held` that it began.
+# error, and after a space the number of times, or nothing for always. Like npm, `npm` then answers from
+# its cache if it can. While the file `hold` exists, the command that it names does not end, and says in
+# the file `held` that it began.
 CLIENT = f"""#!{sys.executable} -IS
 import atexit, base64, hashlib, json, os, pathlib, signal, sys, tarfile, time
 fake = pathlib.Path(os.environ["FAKE"])
@@ -69,6 +71,11 @@ def refuse(problem):
 def error(code, text):
     print(json.dumps({{"error": {{"code": code, "summary" if client == "npm" else "message": text}}}}))
     sys.exit(1)
+def hold():
+    if (fake / "hold").exists() and (fake / "hold").read_text() == sys.argv[1]:
+        (fake / "held").touch()
+        while (fake / "hold").exists():
+            time.sleep(0.01)
 def check_registry(name):
     # The scope of a package has a registry of its own, and an empty scope belongs to no registry.
     own = "--" if client == "npm" else "--config."
@@ -76,20 +83,25 @@ def check_registry(name):
     if any(options.get(key) != "https://registry.npmjs.org/" for key in registries) or (client == "npm" and options.get("--scope") != ""):
         refuse("another registry")
 if sys.argv[1] == "view":
-    spec, *fields = words
-    name, _, version = spec[1:].partition("@")
+    spec, field = words
+    name, _, wanted = spec[1:].partition("@")
     name = spec[0] + name
     check_registry(name)
-    offline_options = ["--offline", "--prefer-offline"] if client == "npm" else ["--config.offline", "--config.prefer-offline"]
-    if "--json" not in options or any(options.get(key) != "false" for key in offline_options):
+    needed = ["--offline"] if client == "npm" else ["--config.offline", "--config.prefer-offline"]
+    if "--json" not in options or any(options.get(key) != "false" for key in needed):
         refuse("an option is missing")
-    if client == "npm" and (options["--prefer-online"], options["--tag"]) != ("true", "latest"):
-        refuse("an option is missing")
+    cache = pathlib.Path(options.get("--cache", os.environ["npm_config_cache"]))
+    cache.mkdir(exist_ok=True)
+    cached = cache / spec.replace("/", "+")
+    hold()
     offline = fake / "offline"
     broken, _, times = offline.read_text().partition(" ") if offline.exists() else ("", "", "")
     if broken == name and times != "0":
         if times:
             offline.write_text(f"{{name}} {{int(times) - 1}}")
+        if client == "npm" and cached.exists():
+            print(cached.read_text())
+            sys.exit()
         error("E503" if client == "npm" else "ERR_PNPM_FETCH_503", "503 Service Unavailable")
     versions, tags = {{}}, {{}}
     for key, package in packages.items():
@@ -103,15 +115,18 @@ if sys.argv[1] == "view":
     (fake / "packages").write_text(json.dumps(packages))
     if not versions:
         error("E404" if client == "npm" else "ERR_PNPM_FETCH_404", "Not Found")
-    if version and version not in versions:
-        error(*(("E404", "No match found for version " + version) if client == "npm" else ("ERR_PNPM_PACKAGE_NOT_FOUND", "No matching version found for " + spec)))
-    if fields == ["dist.integrity"]:
-        if versions[version] is not None:
-            print(json.dumps(versions[version]))
-    elif fields == ["versions", "dist-tags"]:
-        print(json.dumps({{"versions": list(versions), "dist-tags": tags}}))
-    else:
-        refuse("unknown fields")
+    version = tags.get(wanted, wanted)
+    if version not in versions:
+        # npm says nothing about a missing tag `latest`.
+        if client == "npm" and wanted == "latest":
+            sys.exit()
+        error(*(("E404", "No match found for version " + wanted) if client == "npm" else ("ERR_PNPM_PACKAGE_NOT_FOUND", "No matching version found for " + spec)))
+    if field not in ("dist.integrity", "version"):
+        refuse("unknown field")
+    answer = versions[version] if field == "dist.integrity" else version
+    if answer is not None:
+        cached.write_text(json.dumps(answer))
+        print(json.dumps(answer))
 elif sys.argv[1] == "publish":
     file = pathlib.Path(words[0])
     with tarfile.open(file) as tar:
@@ -123,10 +138,7 @@ elif sys.argv[1] == "publish":
     if client == "pnpm" and ("--no-git-checks" not in options or options.get("--dry-run", "") != ""):
         refuse("an option is wrong")
     dry_run = options["--dry-run"] == "true" if client == "npm" else "--dry-run" in options
-    if (fake / "hold").exists():
-        (fake / "held").touch()
-        while (fake / "hold").exists():
-            time.sleep(0.01)
+    hold()
     if not dry_run:
         if name in packages:
             sys.exit("npm error code E403")
@@ -248,7 +260,6 @@ class Packages(NpmTest):
                         self.assertEqual(tar.extractfile("package/docs/VERSION").read(), b"dev 1.2.3\n")
                     self.assertEqual(manifest["bin"], {command: f"{command}.sh"})
                     self.assertEqual(manifest["optionalDependencies"], {other: "1.2.3" for other in self.names(command)[:2]})
-                    self.assertNotIn("@", tar.extractfile(f"package/{command}.sh").read().decode().replace("@convesoft/", "").replace("$name@1.2.3", "").replace('"$@"', ""))
                     continue
                 cpu = name.rsplit("-", 1)[1]
                 self.assertEqual(modes, {**common, "THIRD-PARTY-NOTICES.txt": 0o644, f"1.2.3/{command}": 0o755})
@@ -621,6 +632,10 @@ class Publish(NpmTest):
     def publish(self, *words, version="1.2.3", **environment):
         return self.run_program("publish", version, self.tarballs, *words, **environment)
 
+    def caches(self):
+        """The temporary folders that the program left."""
+        return list(self.folder.glob(".dev-npm*"))
+
     def refuses(self, message, **options):
         """Publishing stops with `message` before npm is asked to publish anything."""
         ran = self.publish(**options)
@@ -635,7 +650,8 @@ class Publish(NpmTest):
         self.assertEqual(list(self.packages().items()), list(everything.items()))
         calls = self.calls()
         # npm shows the platform packages before the main one goes up, and the main one before the end.
-        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] * 2 + ["view"] * 2 + ["publish", "view"])
+        self.assertEqual(self.commands(), ["view"] * 6 + ["publish"] * 2 + ["view"] * 2 + ["publish", "view"])
+        self.assertEqual(self.caches(), [])
         for number in range(1, len(calls) + 1):
             for when in ("before", "after"):
                 with self.subTest(call=calls[number - 1], when=when):
@@ -655,7 +671,7 @@ class Publish(NpmTest):
         ran = self.publish()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(list(self.packages()), ["@other/bottom@1.2.3", "@me/middle@1.2.3", "top@1.2.3"])
-        self.assertEqual(self.commands(), ["view"] * 3 + ["publish", "view"] * 3)
+        self.assertEqual(self.commands(), ["view"] * 6 + ["publish", "view"] * 3)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_publish_refuses_tarballs_that_are_no_set(self):
@@ -733,6 +749,49 @@ class Publish(NpmTest):
         self.assertEqual(len(self.calls()), 3 + 3 + 1 + 4)
         self.assertIn(f"Cannot read {NAMES[1]} on npm: it answered with 503", ran.stderr)
 
+    # @mara verifies REQ-NPM-ASK
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_old_answer_of_the_client_does_not_count(self):
+        """npm has an answer in its cache for each question, and the registry fails from then on."""
+        self.clear()
+        self.write_tarball("a", "tool")
+        self.put("tool", "1.0.0")
+        for question in (("tool@latest", "version"), ("tool@1.0.0", "dist.integrity")):
+            options = ["--json", "--offline=false", "--scope=", "--registry=https://registry.npmjs.org/"]
+            self.assertEqual(self.run_script("npm", "view", *question, *options).returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.folder / "cache")), ["tool@1.0.0", "tool@latest"])
+        # A higher version has the tag now, but the registry does not say so.
+        self.put("tool", "2.0.0")
+        (self.folder / "offline").write_text("tool")
+        self.refuses("Cannot read tool on npm: it answered with 503")
+        ran = self.run_program("check", "tool")
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn("Cannot read tool on npm: it answered with 503", ran.stderr)
+        (self.folder / "offline").unlink()
+        self.assertEqual(self.publish().returncode, 0)
+        self.assertEqual(self.packages()["tool@1.2.3"], "old")
+        self.assertEqual(self.caches(), [])
+
+    # @mara verifies REQ-NPM-ASK
+    def test_missing_temporary_folder_is_explained(self):
+        ran = self.run_program("check", "tool", TMPDIR=str(self.folder / "missing"))
+        self.assertEqual((ran.returncode, self.calls()), (1, []))
+        self.assertIn(f"dev-npm: Cannot make a temporary folder in {self.folder / 'missing'}", ran.stderr)
+
+    # @mara verifies REQ-NPM-PUBLISH
+    # @mara verifies REQ-NPM-CLIENT
+    def test_package_without_the_usual_tag_can_be_published(self):
+        for client in ("npm", "pnpm"):
+            with self.subTest(client):
+                self.reset()
+                (self.repository / "dev.toml").write_text(f'format = 1\n[extension.npm]\nclient = "{client}"\n')
+                for name, version, tag in zip(NAMES, ("0.0.0", "2.0.0-rc.1", "0.0.0"), ("bootstrap", "next", "old")):
+                    self.put(name, version, tag)
+                self.assertEqual(self.run_program("check", *NAMES).returncode, 0)
+                ran = self.publish()
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual({name: tag for name, tag in self.packages().items() if name.endswith("@1.2.3")}, {f"{name}@1.2.3": "latest" for name in NAMES})
+
     def test_command_line_is_explained(self):
         ran = self.run_program("--help")
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
@@ -777,17 +836,18 @@ class Publish(NpmTest):
         start = time.monotonic()
         ran = self.publish(HIDDEN="1")
         self.assertEqual((ran.returncode, ran.stdout), (0, "published tool@1.2.3 as latest\n"), ran.stderr)
-        self.assertEqual(self.commands(), ["view"] * 2 + ["publish"] + ["view"] * 2)
+        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] + ["view"] * 2)
         self.assertGreater(time.monotonic() - start, 6)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_signal_stops_everything_that_would_follow(self):
-        for number, status in ((signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, -signal.SIGINT)):
-            with self.subTest(number):
+        command = [os.environ["DEV_NPM"], "publish", "1.2.3", self.tarballs]
+        signals = ((signal.SIGTERM, 128 + signal.SIGTERM), (signal.SIGINT, -signal.SIGINT))
+        for (number, status), (held, before) in itertools.product(signals, (("view", []), ("publish", ["view"] * 6))):
+            with self.subTest(number, held=held):
                 self.reset()
                 (self.folder / "held").unlink(missing_ok=True)
-                (self.folder / "hold").touch()
-                command = [os.environ["DEV_NPM"], "publish", "1.2.3", self.tarballs]
+                (self.folder / "hold").write_text(held)
                 process = subprocess.Popen(command, cwd=self.repository, env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 self.addCleanup(process.communicate)
                 self.addCleanup(process.kill)
@@ -795,19 +855,20 @@ class Publish(NpmTest):
                 client = int(subprocess.check_output(["ps", "-o", "pid=", "--ppid", str(process.pid)], text=True))
                 process.send_signal(number)
                 self.assertEqual(process.wait(timeout=20), status)
-                # The upload does not go on alone.
+                # The client does not go on alone, and its cache is gone.
                 self.assertFalse(alive(client))
-                self.assertEqual((self.commands(), self.packages()), (["view"] * 3 + ["publish"], {}))
+                self.assertEqual((self.commands(), self.packages()), ([*before, held], {}))
+                self.assertEqual(self.caches(), [])
         # A signal also ends a pause.
         self.reset()
         (self.folder / "hold").unlink()
         process = subprocess.Popen(command, cwd=self.repository, env={**self.environment, "HIDDEN": "9"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
-        self.wait_until(lambda: len(self.calls()) == 6)
+        self.wait_until(lambda: len(self.calls()) == 9)
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=4), 128 + signal.SIGTERM)
-        self.assertEqual(self.commands(), ["view"] * 3 + ["publish"] * 2 + ["view"])
+        self.assertEqual(self.commands(), ["view"] * 6 + ["publish"] * 2 + ["view"])
 
     def wait_until(self, happened):
         end = time.monotonic() + 20

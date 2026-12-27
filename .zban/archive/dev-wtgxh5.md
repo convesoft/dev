@@ -34,8 +34,10 @@ Proof on 2026-12-27:
 
 Rejected:
 
-- A question for one version only: npm uses the code E404 for a missing package and a missing version, and the dist-tags are needed too. So the first question is about the package.
+- A question for one version only: npm uses the code E404 for a missing package and a missing version, and the dist-tags are needed too. So the first question is about the package. The review changed this, as the last paragraph says.
 - pnpm before version 12: it hands `view` to npm and passes on the registry of a scope in a form that npm ignores.
 - Validating all of `dev.toml`: a pinned `dev-npm` can be older than the file.
 - `--ignore-zeros` for tar: BusyBox does not have it.
 - A clock in the program that a test can switch: the Blood tests replace the services `Machine` and `std.sys.Clock` instead.
+
+After two reviews, the program changed in these ways. Each question to npm gets an empty cache folder, because npm 10, 11 and 12 answer from an old cache with success while the registry is down. `/dev/null` as the cache makes npm fail, and pnpm 12 needs no such folder. The program asks for one version or one dist-tag, not for all of them, so a package without the dist-tag `latest` can be published and checked. It also reads the lists that npm 12 answers with, accepts names such as `@me/-tool`, and ignores mistakes in the settings of other extensions. Proof: the built program ran with npm 10.9, 11.21 and 12.2 and pnpm 12.31 against a registry on the same machine, without any other network. It published, moved no tag to a lower version, and stopped after four tries when the registry failed. A dry run against the real registry with the tarballs of 0.4.0 also works with all four.

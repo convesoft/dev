@@ -20,7 +20,8 @@ test "dev.toml names the client" {
         assert client_in("format = 1\n[extension.npm]")? == "npm"
         assert client_in("format = 1\n[extension.npm]\nclient = \"npm\"")? == "npm"
         assert client_in("format = 1\n[extension.npm]\nclient = \"pnpm\"")? == "pnpm"
-        // A later dev can know more.
+        // A later dev can know more, also about the other extensions.
+        for other in ["extension.other = 3", "extension.release = {}", "extension.\"a/b\" = {}", "extension.\"a b\" = 1"] { assert client_in("format = 1\n$other\nextension.npm.client = \"pnpm\"")? == "pnpm" }
         assert client_in("format = 1\n[later]\na = 1\n[extension.npm]\nclient = \"pnpm\"")? == "pnpm"
     }
 }
@@ -34,6 +35,7 @@ test "any other setting is an error that names it" {
         assert client_in("format = 1\n[extension.npm]\nclient = true")? == "$at.client must be \"npm\" or \"pnpm\"."
         assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client."
         assert client_in("format = 1\nextension.npm = \"pnpm\"")?.contains("extension.npm must be a table")
+        assert client_in("format = 1\nextension = 1")?.contains("extension must be a table")
         assert client_in("format = 2")?.contains("reads only format 1")
         assert client_in("format = 1\n=")?.contains("line 2")
     }

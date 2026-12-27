@@ -6,7 +6,8 @@ namespace npm
 @derive(std.Eq, std.Show)
 pub struct Tarball { pub file: str, pub name: str, pub version: str, pub integrity: str, pub tags: Vec<str>, pub needs: Vec<str> }
 
-/// Whether npm accepts `word` as the name of a package. Such a word is never an option.
+/// Whether npm accepts `word` as the name of a package. Such a word is never an option, because only a
+/// part of a name with a scope can start with `-`.
 pub fn is_name(word: str) -> bool {
     let lower = std.text.ascii_lower_str(word)
     if lower is "node_modules" | "favicon.ico" { return false }
@@ -21,7 +22,7 @@ fn is_part(text: str, scoped: bool) -> bool {
         let letter = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
         if !letter && c != '-' && c != '~' && c != '_' && c != '.' { return false }
     }
-    !text.is_empty() && !text.starts_with(".") && (scoped || !text.starts_with("_")) && !text.starts_with("-")
+    !text.is_empty() && !text.starts_with(".") && (scoped || !(text.starts_with("_") || text.starts_with("-")))
 }
 
 /// Whether npm would take the entry `path` of a tarball for the `package.json` of the package. It

@@ -14,25 +14,11 @@ struct State { found: bool, current: Option<str> }
 /// A package on its way: its dist-tag, whether the registry shows it, and when it was uploaded.
 struct Upload { tarball: Tarball, tag: str, shown: bool, at: u64 }
 
-/// The versions in an answer. npm 9 names a single one without a list.
-fn versions_in(value: std.json.Value) -> Option<Vec<str>> {
-    let found = value.get("versions") catch { NotFound { .. } => return .None }
-    match found {
-        .Str { value: one } => .Some([one.clone()]),
-        .List { items } => {
-            let out: Vec<str> = []
-            for i in 0..items.len() { if items.get(i) is .Str(one) { out.push(one.clone()) } }
-            .Some(out)
-        }
-        _ => .None,
-    }
-}
-
 /// Whether the registry shows this version of `tarball`. Other content under this version is an
 /// error, and so is content that cannot be compared.
 // @mara implements REQ-NPM-PUBLISH
 fn is_shown(client: Client, tarball: Tarball) -> bool needs { Machine } fails { Failure, Stopped } {
-    let there = match ask(client, tarball.name, .Some(tarball.version.clone()), ["dist.integrity"])? {
+    let there = match ask(client, tarball.name, tarball.version, "dist.integrity")? {
         .NoPackage | .NoVersion => return false,
         .Value { value: .Str { value: sum } } => sum.trim(),
         _ => "",
@@ -42,22 +28,17 @@ fn is_shown(client: Client, tarball: Tarball) -> bool needs { Machine } fails { 
     true
 }
 
-/// What the registry has of the package in `tarball`, before anything is uploaded.
+/// What the registry has of the package in `tarball`, before anything is uploaded. A package can lack
+/// every dist-tag that this program sets.
+// @mara implements REQ-NPM-PUBLISH
 fn look(client: Client, tarball: Tarball, channel: str) -> State needs { Machine } fails { Failure, Stopped } {
-    let about = match ask(client, tarball.name, .None, ["versions", "dist-tags"])? {
-        .NoPackage => return State { found: false, current: .None },
-        .Value { value } => value.clone(),
-        _ => std.json.Value.Null,
+    if is_shown(client, tarball)? { return State { found: true, current: .None } }
+    let current: Option<str> = match ask(client, tarball.name, channel, "version")? {
+        .NoPackage | .NoVersion | .Nothing => .None,
+        .Value { value: .Str { value: version } } => .Some(version.clone()),
+        _ => fail failure("Cannot read ${tarball.name} on npm: its answer has no version."),
     }
-    let versions = versions_in(about)
-    let tags = about.get("dist-tags") ?? .Null
-    if versions.is_none() || !(tags is .Object { .. }) { fail failure("Cannot read ${tarball.name} on npm: its answer has no versions.") }
-    if (versions ?? []).contains(tarball.version) {
-        if !is_shown(client, tarball)? { fail failure("Cannot read ${tarball.name} on npm: it has the version ${tarball.version}, but does not show it. Run this again later.") }
-        return State { found: true, current: .None }
-    }
-    let current = text_in(tags, channel)
-    State { found: false, current: if current.is_empty() { .None } else { .Some(current) } }
+    State { found: false, current }
 }
 
 /// Whether version `one` is lower than version `other`.
@@ -134,10 +115,18 @@ pub fn publish(client: Client, version: str, directory: str, dry_run: bool) need
     if !dry_run { for i in 0..uploads.len() { wait_for(client, mut uploads[i])? } }
 }
 
+/// Those of `names` that the registry does not have in any version.
+// @mara implements REQ-NPM-ASK
+pub fn missing_of(client: Client, names: Vec<str>) -> Vec<str> needs { Machine } fails { Failure, Stopped } {
+    let missing: Vec<str> = []
+    // A package without the tag `latest` gives another answer than a missing one.
+    for name in names { if ask(client, name, "latest", "version")? is .NoPackage { missing.push(name.clone()) } }
+    missing
+}
+
 /// Fails if the registry lacks one of `names`.
 pub fn check(client: Client, names: Vec<str>) needs { Machine } fails { Failure, Stopped } {
     check_client(client)?
-    let missing: Vec<str> = []
-    for name in names { if ask(client, name, .None, ["versions", "dist-tags"])? is .NoPackage { missing.push(name.clone()) } }
+    let missing = missing_of(client, names)?
     if !missing.is_empty() { fail failure("npm does not have ${std.text.join(missing, " ")} yet. It accepts a Trusted Publisher only for a package that exists, so publish a first version with a login.") }
 }

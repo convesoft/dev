@@ -17,13 +17,13 @@ test "only settings to reach the registry stay in the environment" {
 // @mara verifies REQ-NPM-CLIENT
 test "each question names the registry, that of the scope, and what a file with settings could change" {
     let general = "https://registry.npmjs.org/"
-    let npm = view_call(.Npm, "@me/tool", .Some("1.2.3"), ["dist.integrity"])
+    let npm = view_call(.Npm, "@me/tool", "1.2.3", "dist.integrity")
     assert npm.slice(0, 5) == ["npm", "view", "@me/tool@1.2.3", "dist.integrity", "--json"]
-    for option in ["--registry=$general", "--@me:registry=$general", "--scope=", "--prefer-online=true", "--prefer-offline=false", "--offline=false", "--tag=latest", "--workspaces=false"] { assert npm.contains(option) }
-    let pnpm = view_call(.Pnpm, "@me/tool", .None, ["versions", "dist-tags"])
-    assert pnpm.slice(0, 6) == ["pnpm", "view", "@me/tool", "versions", "dist-tags", "--json"]
+    for option in ["--registry=$general", "--@me:registry=$general", "--scope=", "--offline=false", "--workspaces=false"] { assert npm.contains(option) }
+    let pnpm = view_call(.Pnpm, "@me/tool", "latest", "version")
+    assert pnpm.slice(0, 5) == ["pnpm", "view", "@me/tool@latest", "version", "--json"]
     for option in ["--registry=$general", "--config.@me:registry=$general", "--config.offline=false", "--config.prefer-offline=false"] { assert pnpm.contains(option) }
-    assert !std.text.join(view_call(.Npm, "tool", .None, []), " ").contains(":registry=")
+    assert !std.text.join(view_call(.Npm, "tool", "latest", "version"), " ").contains(":registry=")
 }
 
 // @mara verifies REQ-NPM-CLIENT
@@ -49,13 +49,16 @@ fn why(answer: Answer) -> NoAnswer {
     }
 }
 
-// The texts are those of npm 9.9, 10.9 and 11.21, and of pnpm 12.30.
+// The texts are those of npm 9.9, 10.9, 11.21 and 12.2, and of pnpm 12.30.
 // @mara verifies REQ-NPM-ASK
 test "only a missing package is missing" {
     assert read_answer(error_of("E404", "Not Found - GET https://registry.npmjs.org/tool - Not found"))? == .NoPackage
     assert read_answer(pnpm_error("ERR_PNPM_FETCH_404", "GET https://registry.npmjs.org/tool: Not Found - 404"))? == .NoPackage
     assert read_answer(error_of("E404", "No match found for version 1.2.3"))? == .NoVersion
     assert read_answer(pnpm_error("ERR_PNPM_PACKAGE_NOT_FOUND", "No matching version found for tool@1.2.3"))? == .NoVersion
+    // The same for a dist-tag that the package does not have.
+    assert read_answer(error_of("E404", "No match found for version next"))? == .NoVersion
+    assert read_answer(pnpm_error("ERR_PNPM_PACKAGE_NOT_FOUND", "No matching version found for tool@latest"))? == .NoVersion
     assert why(error_of("E404", "Unpublished on 2020")) == NoAnswer { why: ": Unpublished on 2020.", can_pass: false }
     assert !why(pnpm_error("ERR_PNPM_PACKAGE_NOT_FOUND", "No versions available for tool because it was unpublished")).can_pass
     assert why(error_of("E403", "no")) == NoAnswer { why: ": it answered with 403.", can_pass: false }
@@ -70,6 +73,11 @@ test "only a missing package is missing" {
 test "an answer has to be JSON" {
     let read = Answer { status: 0, out: std.bytes.of_str("\"sha512-a\"\n"), err: "npm warn" }
     assert read_answer(read)? == .Value { value: .Str { value: "sha512-a" } }
+    // npm 12 puts it into a list.
+    read.out = std.bytes.of_str("[\n  \"sha512-a\"\n]\n")
+    assert read_answer(read)? == .Value { value: .Str { value: "sha512-a" } }
+    read.out = std.bytes.of_str("[ null ]")
+    assert read_answer(read)? == .Value { value: .Null }
     read.out = []
     assert read_answer(read)? == .Nothing
     read.out = std.bytes.of_str("<html>")

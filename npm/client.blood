@@ -26,6 +26,8 @@ pub struct Answer { pub status: u8, pub out: Vec<u8>, pub err: str }
 pub service Machine {
     /// Runs `words` and shows none of the output.
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// The same for a call of npm, which gets an empty folder as its cache.
+    fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped };
     /// Runs `words` with the streams of the caller, and returns the exit status.
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped };
     fn pause(ns: u64) fails { Stopped };
@@ -93,11 +95,25 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
     }
 }
 
+/// Runs npm with a cache of its own, which is removed at the end, also after a signal.
+///
+/// npm answers from its cache with success if the registry cannot be reached or answers with 503, and no
+/// option prevents that. It also fails without a folder that it can write to.
+// @mara implements REQ-NPM-ASK
+fn run_uncached(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    let cache = std.r#test.TempDir.with_prefix("dev-npm") catch { std.sys.IoError { path, kind } => fail failure("Cannot make a temporary folder in $path: $kind.") }
+    defer std.r#test.TempDir.close_quiet(move cache)
+    let all = words.clone()
+    all.push("--cache=${cache.path()}")
+    run_quiet(signals, all)?
+}
+
 enum Ran { Done { status: u8 }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
 
 /// The machine itself. `signals` come from `dev.process.watch`.
-pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
+    fn ask_uncached(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_uncached(signals, words)? }
     fn show(words: Vec<str>) -> u8 fails { Failure, Stopped } { run(signals, words)? }
     fn pause(ns: u64) fails { Stopped } {
         if dev.process.pause(signals, ns) is .Some(signal) { fail Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
@@ -117,20 +133,17 @@ fn registry_options(client: Client, name: str) -> Vec<str> {
     options
 }
 
-/// The call that prints `fields` of the package `name`, or of `name` in one version, as JSON.
+/// The call that prints `field` of one version of the package `name` as JSON. `version` can be a dist-tag.
 ///
-/// The options say again what a file with settings could change: that the client asks the registry
-/// although it has an answer in its cache, and that it shows the version with the tag `latest`. The
-/// client does not repeat a question itself, because `ask` does.
+/// The options say again what a file with settings could change. The client does not repeat a question
+/// itself, because `ask` does. npm would look for a newer npm each time that its cache is empty.
 // @mara implements REQ-NPM-ASK
 // @mara implements REQ-NPM-CLIENT
-pub fn view_call(client: Client, name: str, version: Option<str>, fields: Vec<str>) -> Vec<str> {
-    let words: Vec<str> = [client.name(), "view", if version is .Some(one) { "$name@$one" } else { name.clone() }]
-    for field in fields { words.push(field.clone()) }
-    words.push("--json")
+pub fn view_call(client: Client, name: str, version: str, field: str) -> Vec<str> {
+    let words: Vec<str> = [client.name(), "view", "$name@$version", field.clone(), "--json"]
     for option in registry_options(client, name) { words.push(option.clone()) }
     let own: Vec<str> = if client is .Npm {
-        ["--prefer-online=true", "--prefer-offline=false", "--offline=false", "--tag=latest", "--workspaces=false", "--fetch-retries=0", "--fetch-timeout=60000"]
+        ["--offline=false", "--workspaces=false", "--update-notifier=false", "--fetch-retries=0", "--fetch-timeout=60000"]
     } else {
         ["--config.prefer-offline=false", "--config.offline=false", "--config.fetch-retries=0", "--config.fetch-timeout=60000"]
     }
@@ -165,7 +178,8 @@ pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped }
     if found is .Some(version) && version.major < 12 { fail failure("pnpm $version is too old. dev-npm needs pnpm 12 or later, or client = \"npm\" in [extension.npm] of dev.toml.") }
 }
 
-/// What the registry said. `Nothing` is a success without output: the field does not exist.
+/// What the registry said. `Nothing` is a success without output: the field does not exist, or npm was
+/// asked for the dist-tag `latest` of a package without it. `NoVersion` also means any other missing tag.
 @derive(std.Eq, std.Show)
 pub enum Found { Value { value: std.json.Value }, Nothing, NoPackage, NoVersion }
 
@@ -202,7 +216,10 @@ pub fn read_answer(answer: Answer) -> Found fails { NoAnswer } {
     let printed = std.text.from_utf8_lossy(answer.out).trim()
     if answer.status == 0 {
         if printed.is_empty() { return .Nothing }
-        return .Value { value: std.json.decode(printed) catch { std.json.Bad { .. } => fail NoAnswer { why: ": its answer is not JSON.", can_pass: false } } }
+        let value: std.json.Value = std.json.decode(printed) catch { std.json.Bad { .. } => fail NoAnswer { why: ": its answer is not JSON.", can_pass: false } }
+        // npm 12 answers with a list, which has one entry for each version.
+        if value is .List { items } && items.len() == 1 { return .Value { value: items.get(0).clone() } }
+        return .Value { value }
     }
     let decoded: std.json.Value = std.json.decode(printed) ?? .Null
     let error = decoded.get("error") ?? .Null
@@ -223,13 +240,15 @@ pub fn read_answer(answer: Answer) -> Found fails { NoAnswer } {
 
 pub const SECOND: u64 = 1_000_000_000
 
-/// Asks about the package `name`. An error that can pass is tried again.
+/// Asks for `field` of one version of the package `name`, or of the one with the dist-tag `version`. An
+/// error that can pass is tried again.
 // @mara implements REQ-NPM-ASK
-pub fn ask(client: Client, name: str, version: Option<str>, fields: Vec<str>) -> Found needs { Machine } fails { Failure, Stopped } {
-    let words = view_call(client, name, version, fields)
+pub fn ask(client: Client, name: str, version: str, field: str) -> Found needs { Machine } fails { Failure, Stopped } {
+    let words = view_call(client, name, version, field)
     let pause = SECOND
     loop {
-        let answer = Machine.ask(words)?
+        // pnpm does not answer from its cache if the registry fails.
+        let answer = if client is .Npm { Machine.ask_uncached(words)? } else { Machine.ask(words)? }
         let asked = try read_answer(answer)
         match asked {
             .Ok(found) => return found.clone(),

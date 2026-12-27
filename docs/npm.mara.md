@@ -27,6 +27,8 @@ The source of `dev-npm` is the Blood package in `npm/`. It uses the package `dev
 
 The program drops the settings of npm and pnpm in the environment that change what a command does, such as `npm_config_tag`, and so does `scripts/npm.sh` for `scripts/pack-npm.sh`. Settings in files stay, because they can hold the login. So each call names the registry, also that of the scope, and every other setting that could change the answer. Pack once and publish those files. Another version of npm can compress the same content differently, and the program then refuses it.
 
+npm 10, 11 and 12 answer `npm view` from their cache, with success, if the registry cannot be reached or answers with 503. So each question to npm gets an empty cache folder in `$TMPDIR`, which the program removes. pnpm 12 fails instead, so it keeps its cache.
+
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.30 publishes a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
 npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
@@ -112,7 +114,7 @@ It checks everything before the first upload. It is an error if a tarball has an
 
 A tarball must have exactly one `package.json` that npm could read, as `package/package.json`. After a signal, the program starts nothing more, and ends when the client that it runs has ended.
 
-A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
+A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
 
 ---
 
@@ -127,7 +129,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-npm` asks `registry.npmjs.org` through `npm view` or `pnpm view`. No file with settings and no variable changes the registry that it asks, and no cached answer hides a new version. Only the answer that the registry does not have a package counts as a missing one. A package that was unpublished, a refusal, an answer that is not readable and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
+`dev-npm` asks `registry.npmjs.org` through `npm view` or `pnpm view`. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A package that was unpublished, a refusal, an answer that is not readable and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
 
 ---
 
