@@ -1,17 +1,15 @@
 /// Finds the documentation that was installed with this program.
 namespace dev.docs
 
-/// The `docs` of this version in a folder above `program`, or in `dev` there. Packages of one scope lie
-/// beside each other, and `dev` is the one with the documentation.
+/// The `dev/docs` of this version in a folder above `program`. Packages of one scope lie beside each
+/// other, and `dev` is the one with the documentation. A plain `docs` could be that of a project.
 fn above(program: str) -> Option<str> needs { std.sys.Fs } {
     let folder = program.clone()
     loop {
         folder = std.path.parent(folder) catch { NotFound {} => return .None }
-        for place in ["docs", "dev/docs"] {
-            let docs = std.path.join(folder, place)
-            let version = std.sys.Fs.read_text(std.path.join(docs, "VERSION")) ?? ""
-            if version.trim() == "dev ${dev.help.VERSION}" { return .Some(docs) }
-        }
+        let docs = std.path.join(folder, "dev/docs")
+        let version = std.sys.Fs.read_text(std.path.join(docs, "VERSION")) ?? ""
+        if version.trim() == "dev ${dev.help.VERSION}" { return .Some(docs) }
     }
 }
 

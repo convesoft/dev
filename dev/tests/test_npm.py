@@ -277,7 +277,11 @@ class Packages(NpmTest):
             shutil.copytree(ROOT / name, source / name)
         for name in ("README.md", "LICENSE-APACHE", "LICENSE-MIT"):
             shutil.copy(ROOT / name, source)
-        self.pack(script=source / "scripts/pack-npm.sh")
+        # A name that is not ASCII, a locale without it, and a folder that nobody can write to.
+        (source / "docs/caf\u00e9.md").write_text("page")
+        (source / "docs").chmod(0o555)
+        self.pack(script=source / "scripts/pack-npm.sh", env={**self.environment, "LC_ALL": "C"})
+        (source / "docs").chmod(0o755)
         self.assertEqual(self.packed.returncode, 0, self.packed.stderr)
 
         def refuses(page):

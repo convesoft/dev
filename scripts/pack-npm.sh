@@ -60,6 +60,7 @@ sed "s/@VERSION@/$version/g" npm/dev-npm.mjs >"$new/tool/dev-npm.mjs"
 chmod 755 "$new/main/dev.sh" "$new/tool/dev-npm.mjs"
 # `dev --help` names this folder only if VERSION holds what the program prints.
 cp -R docs "$new/main/docs"
+chmod -R u+w "$new/main/docs"
 echo "$printed" >"$new/main/docs/VERSION"
 chmod -R u=rwX,go=rX "$new/main/docs"
 
@@ -98,7 +99,7 @@ for name in dev-linux-x64 dev-linux-arm64 dev dev-npm; do
 	fi
 done
 # npm leaves out some files without a word, such as links.
-packed="$(tar -tzf "$new/npm/convesoft-dev-$version.tgz")"
+packed="$(tar --quoting-style=literal -tzf "$new/npm/convesoft-dev-$version.tgz")"
 pages="$(find docs ! -type d)"
 while IFS= read -r page; do
 	if ! grep -Fxq -- "package/$page" <<<"$packed"; then

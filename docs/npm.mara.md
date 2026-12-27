@@ -142,7 +142,7 @@ Rejected:
 | Justifies | [REQ-HELP-DOCS](command-line.mara.md#01MAW63AC3JCC6FM41Y83N00AM) |
 | Justifies | [REQ-NPM-DOCS](#01MAW63AC3T08CC12D9BAJYSD5) |
 
-`dev` looks for `docs` and `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`. So `dev` needs to know nothing about package managers, and the lookup also works if the program lies in the same package as `docs`.
+`dev` looks for `dev/docs` in each folder above its program, and takes the first with its own version in `VERSION`. It starts from the real path of the program, and then from the path in `argv[0]`. pnpm keeps each package in a folder of its own and joins them with links. There, only the path that the launcher used leads back to `@convesoft/dev`. So `dev` needs to know nothing about package managers, and the lookup also works if the program lies in the same package as `docs`.
 
 If a package manager puts the platform package further up than `@convesoft/dev`, the help names the web page.
 

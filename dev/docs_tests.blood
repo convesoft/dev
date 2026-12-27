@@ -29,7 +29,10 @@ test "without documentation of this version, there is the web page" {
         assert place(none) == WEB
         for program in ["/a/dev/dev", "/b/dev", "dev", "a/dev", ""] { assert place([program.clone()]) == WEB }
         // One of another version does not hide the right one further up.
-        install("/docs", dev.help.VERSION)?
-        assert place(["/a/dev/dev"]) == "/docs"
+        install("/dev/docs", dev.help.VERSION)?
+        assert place(["/a/dev/dev"]) == "/dev/docs"
+        // The docs of a project around the package do not count.
+        install("/p/docs", dev.help.VERSION)?
+        assert place(["/p/node_modules/dev-linux/1/dev"]) == "/dev/docs"
     }
 }
