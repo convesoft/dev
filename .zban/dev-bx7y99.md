@@ -47,6 +47,10 @@ An idea, not a requirement yet. A task opts in, for example with `skip_if_passed
 
 `affected_by` replaces `depends_on`, which named whole projects and could not name one file. Other names considered: `also` is vague, `inputs` means the cache in Nx and Turbo, `watch` sounds like running again on each save, and `extra_paths` does not say what the paths are for.
 
+## The first repository
+
+mara, as ADR-BUILD-ON-DEMAND requires a named one. The operator chose this on 2026-12-27. It has Rust at the root, JavaScript in `packages/mara-npm` and Soufflé, which is C++, in a new folder `souffle`. dev-5e2vdh has the files. mara uses found projects, a task that needs a task of another project, and running side by side. `--changed` helps it little, because the Rust code at the root belongs to no project.
+
 ## What others do
 
 Checked on 2026-12-27 in 24 popular repositories of apps and services, and in the task files or CI rules of six with several languages:
@@ -60,7 +64,6 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 
 ## Open questions
 
-- Which monorepo is the first? mara needs no projects (dev-5e2vdh), and ADR-BUILD-ON-DEMAND requires a named repository.
 - When does the repository's own task run if only affected projects run?
 - Do `[env]`, `[setup]` and `[doctor]` of the root count for the projects too?
 
