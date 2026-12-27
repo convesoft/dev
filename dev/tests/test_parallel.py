@@ -19,7 +19,7 @@ import termios
 import time
 import tty
 
-from support import DevTest, alive, queue_environment, scoped
+from support import DevTest, alive, commit, git, queue_environment, scoped
 
 # Says that it runs, and ends when the file `end-NAME` exists.
 HOLD = """echo $$ >"pid-$1"; echo "$1" >>started
@@ -867,10 +867,10 @@ needs = ["b", "a"]
 
     # @mara verifies REQ-SIGNALS
     # @mara verifies REQ-PARALLEL-STEPS
-    def test_second_ctrl_c_during_the_cleanup_cancels_the_call(self):
-        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "python3 handle"\nneeds = ["a"]\n')
-        # The command handles the first one and succeeds. What it leaves behind takes its time to stop.
-        pathlib.Path("handle").write_text("""import os, signal, time
+    # @mara verifies REQ-LONG-RUNNING
+    def test_ctrl_c_during_the_cleanup_cancels_the_call(self):
+        # The command handles the first signal and succeeds. What it leaves behind takes its time to stop.
+        handle = """import os, signal, time
 def stop(*_): open("asked", "w").write("x"); time.sleep(1); os._exit(0)
 ready, tell = os.pipe()
 if os.fork() == 0:
@@ -878,15 +878,50 @@ if os.fork() == 0:
     signal.signal(signal.SIGTERM, stop)
     os.write(tell, b"x")
 else:
-    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    for number in (signal.SIGINT, signal.SIGTERM): signal.signal(number, lambda *_: os._exit(0))
     os.read(ready, 1)
-    open("started", "w").write("x")
-while os.path.exists("dev.toml"): time.sleep(.02)""")
-        pid, terminal = self.script('"$DEV" b && echo CONTINUED; echo AFTER')
-        for file in ("started", "asked"):
-            self.until(lambda: self.names(file), file)
-            os.write(terminal, b"\x03")
-        self.assert_interrupted(pid, terminal)
+    open("started", "w").write(str(os.getppid()))
+while os.path.exists("dev.toml"): time.sleep(.02)"""
+        steps = '[task.a]\nrun = "true"\n[task.b]\nrun = "python3 handle"\nneeds = ["a"]\n'
+        cases = {
+            "steps": (f"format = 1\n{steps}", "b", signal.SIGINT),
+            "server": (f'format = 1\n{steps}weight = "long_running"\n', "b", signal.SIGTERM),
+            # A single command that `dev` runs for itself.
+            "version": ('format = 1\n[release]\ntag = "v{version}"\nread_version = "python3 handle"\nset_version = "true {version}"\npublish = "true"\n', "release plan", signal.SIGINT),
+        }
+        for name, (tasks, words, first) in cases.items():
+            with self.subTest(name):
+                self.prepare(tasks)
+                pathlib.Path("handle").write_text(handle)
+                if name == "version":
+                    os.rmdir(".git")
+                    git("init", "-q")
+                    commit("feat: start")
+                pid, terminal = self.script(f'"$DEV" {words} && echo CONTINUED; echo AFTER')
+                self.until(lambda: self.names("started"), "the command runs")
+                if first == signal.SIGINT:
+                    os.write(terminal, b"\x03")
+                else:
+                    os.kill(int(self.names("started")[0]), first)
+                self.until(lambda: self.names("asked"), "the cleanup runs")
+                os.write(terminal, b"\x03")
+                self.assert_interrupted(pid, terminal)
+
+    # @mara verifies REQ-SIGNALS
+    # @mara verifies REQ-WAIT-SIGNALS
+    def test_blocked_signal_just_after_the_end_of_a_command_cancels_nothing(self):
+        self.prepare('format = 1\n[task.a]\nrun = "true"\n[task.b]\nrun = "sh last"\nneeds = ["a"]\n')
+        pathlib.Path("last").write_text("echo $$ $PPID >>started; until [ -e go ] || [ ! -e dev.toml ]; do sleep .02; done")
+        call = self.begin("b", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]))
+        self.until(lambda: len(self.names("started")) == 2, "b runs")
+        command, worker = map(int, self.names("started"))
+        os.kill(worker, signal.SIGSTOP)
+        pathlib.Path("go").touch()
+        self.until(lambda: not alive(command), "the command ends")
+        call.send_signal(signal.SIGTERM)
+        time.sleep(0.2)
+        os.kill(worker, signal.SIGCONT)
+        self.assertIn("dev: b: passed", self.said(call))
 
     # @mara verifies REQ-PARALLEL-STEPS
     def test_more_steps_than_open_files(self):
@@ -948,6 +983,19 @@ open("ended", "w").write("x")""")
         resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, 0))
         call.send_signal(signal.SIGTERM)
         self.assertEqual(call.wait(20), 143)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    def test_reason_for_missing_output_after_a_signal(self):
+        self.prepare(group({"a": "light", "b": "light"}))
+        pathlib.Path("hold").write_text("trap 'echo bye; exit 0' TERM; echo $1 >>started; while [ -e dev.toml ]; do sleep .05; done")
+        call = self.begin("all")
+        self.until_started("a", "b")
+        hard = resource.prlimit(call.pid, resource.RLIMIT_NPROC)[1]
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (0, hard))
+        call.send_signal(signal.SIGTERM)
+        time.sleep(10.5)
+        resource.prlimit(call.pid, resource.RLIMIT_NPROC, (hard, hard))
+        self.assertIn("dev: a: some of its output is missing, because no process could start to print it", self.said(call, 1))
 
     # @mara verifies REQ-PARALLEL-STEPS
     # @mara verifies ADR-ONE-PRINTER

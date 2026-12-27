@@ -114,6 +114,7 @@ const BRIEF_NS: u64 = 1_000_000_000
 /// Time between two tries to start a process that prints.
 const RETRY_NS: u64 = 100_000_000
 const UNREAD: str = "it was not read in time"
+const NOT_STARTED: str = "no process could start to print it"
 
 /// A call with several steps.
 ///
@@ -167,14 +168,19 @@ fn Call.pass_news(mut c: Call, i: u64, news: Vec<dev.output.News>) {
 fn Call.pass_on(mut c: Call, signals: dev.process.Signals, got: dev.process.Received, newest: Option<u64>) needs { std.sys.ProcSys } {
     c.signal = .Some(got.signal)
     c.deadline = dev.process.patience(signals, c.deadline, got.signal)
-    if !c.is_working() && dev.process.is_unblocked(signals, got.signal) { c.cancelled = c.signal }
+    if !c.is_working() { c.cancel(signals) }
     for i in 0..c.states.len() {
         let .Running { worker } = c.states[i] else { continue }
         if !got.from_kernel || newest == .Some(i) { dev.process.send(worker, got.signal) }
     }
 }
 
-/// The same for every signal that already arrived.
+/// Notes that no command got the last signal. One that the caller of `dev` blocks cancels nothing.
+fn Call.cancel(mut c: Call, signals: dev.process.Signals) {
+    if c.signal is .Some(last) { if dev.process.is_unblocked(signals, last) { c.cancelled = c.signal } }
+}
+
+/// The same as `pass_on` for every signal that already arrived.
 fn Call.catch_up(mut c: Call, signals: dev.process.Signals, newest: Option<u64>) needs { std.sys.ProcSys, dev.process.Libc } {
     while dev.process.arrived(signals) is .Some(got) { c.pass_on(signals, got, newest) }
 }
@@ -209,7 +215,7 @@ fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys
     if ended.stopped_by is .Some(signal) {
         c.signal = .Some(signal)
         c.hit[i] = ended.reached
-        if ended.missed { c.cancelled = c.signal }
+        if ended.missed { c.cancel(signals) }
         // This can be the last of several signals, and only lines of `dev` are left.
         c.deadline = .Some(dev.process.last_words())
     }
@@ -226,7 +232,7 @@ fn Call.hand_over(mut c: Call, signals: dev.process.Signals) -> bool needs { std
 }
 
 /// Notes the end of a child, which can also be one that a step left behind.
-fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+fn Call.settle(mut c: Call, signals: dev.process.Signals, ended: dev.process.Child, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     if ended.pid == c.writer {
         c.writer = 0
         if c.writing is .Some(i) {
@@ -245,7 +251,7 @@ fn Call.settle(mut c: Call, ended: dev.process.Child, mut part: Vec<u8>) needs {
         let got = c.lanes[i].signal
         if c.signal.is_some() {
             c.hit[i] = c.hit[i] || c.lanes[i].reached
-            if c.lanes[i].missed { c.cancelled = c.signal }
+            if c.lanes[i].missed { c.cancel(signals) }
         }
         // Only this step got the signal, for example from someone who read the process in `dev status`. The
         // commands can handle it and succeed, but that must not start what needs them.
@@ -285,7 +291,7 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
         let now = std.perf.now_ns()
         let since = c.refused_at ?? now
         if now >= since + dev.process.GRACE_NS {
-            c.give_up("no process could start to print it")
+            c.give_up(NOT_STARTED)
             since = now
         }
         // `wait` ends soon because of this, so that `dev` goes on also after it gave up.
@@ -313,7 +319,7 @@ fn Call.give_up(mut c: Call, why: str) needs { std.sys.ProcSys, dev.process.Libc
 fn Call.enforce(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     let .Some(at) = c.deadline else { return }
     if std.perf.now_ns() < at { return }
-    if !c.is_working() { c.give_up(UNREAD) }
+    if !c.is_working() { c.give_up(if c.refused_at.is_some() { NOT_STARTED } else { UNREAD }) }
     for i in 0..c.states.len() {
         let .Running { worker } = c.states[i] else { continue }
         // The worker cannot note the signal any more.
@@ -369,7 +375,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
         while dev.process.ended_child() is .Some(ended) {
             // Ctrl-C can end a step before `dev` reads its own signal.
             c.catch_up(signals, .None)
-            c.settle(ended, mut part)
+            c.settle(signals, ended, mut part)
         }
         loop {
             c.catch_up(signals, .None)
