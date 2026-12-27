@@ -38,6 +38,7 @@ pub extern service Libc {
     /// `dev` has only one thread, so the child can go on like its parent.
     fn fork() -> i32 fails { std.os.Errno } = "fork";
     fn exit(status: i32) = "_exit";
+    fn setsid() -> i32 = "setsid";
     fn poll(mut fds: [std.os.PollFd], count: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll";
     fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     fn flock(fd: i32, op: i32) -> i32 fails { std.os.Errno } = "flock";
@@ -210,7 +211,7 @@ pub fn sleep(ns: u64) needs { Libc } { let _ = next_signal(0, ns) }
 pub fn stopped_early(signal: i32) -> Outcome { Outcome { exit: .Signal { number: signal.to_u8() }, stopped_by: .Some(signal), is_late: false } }
 
 @derive(Copy)
-pub struct Proc { pid: i32, parent: i32, group: i32, terminal: bool, started: i64, dead: bool, suspended: bool }
+struct Proc { pid: i32, parent: i32, group: i32, terminal: bool, started: i64, dead: bool, suspended: bool }
 
 /// The process `pid`, or `None` if it is gone.
 fn read_proc(pid: i32) -> Option<Proc> needs { std.sys.Fs } {
@@ -251,10 +252,13 @@ fn has(list: Vec<Proc>, p: Proc) -> bool {
 }
 
 /// Live descendants of `dev` in its process group, without `earlier` and what they started.
-fn descendants(earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } {
+fn descendants(earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } { below(Libc.getpid(), earlier) }
+
+/// The same for the process `top` in the group of `dev`.
+fn below(top: i32, earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } {
     let all = processes()
     let group = Libc.getpgrp()
-    let tree: Vec<i32> = [Libc.getpid()]
+    let tree: Vec<i32> = [top]
     let live: Vec<Proc> = []
     let next: u64 = 0
     while next < tree.len() {
@@ -308,14 +312,24 @@ pub fn parent_of(pid: i32) -> i32 needs { std.sys.Fs } { if read_proc(pid) is .S
 /// Makes orphans below this process its children, so that it finds what a command leaves running.
 pub fn adopt_orphans() needs { Libc } { let _ = Libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }
 
-/// Whether the signal ends `dev` for good if a step does not end by itself, and after which time.
-/// A step can itself run another `dev`, which gets `NESTED_NS`, and it gets the same on top.
-pub fn patience(deadline: Option<u64>, signal: i32) -> Option<u64> {
-    if signal == TERM && deadline.is_none() { .Some(std.perf.now_ns() + GRACE_NS + 2 * NESTED_NS) } else { deadline }
+/// When `dev` kills a step that did not end, now that `signal` arrived. A step can itself run another
+/// `dev`, which gets `NESTED_NS`, and it gets the same on top. A signal that the caller of `dev` blocks
+/// sets no limit, because the step can go on waiting for a slot.
+pub fn patience(signals: Signals, deadline: Option<u64>, signal: i32) -> Option<u64> {
+    if signal == TERM && deadline.is_none() && (unblocked(signals) & bit(TERM)) != 0 { .Some(std.perf.now_ns() + GRACE_NS + 2 * NESTED_NS) } else { deadline }
 }
 
-/// Kills the child `pid`, which did not end in time.
-pub fn kill_late(pid: i32) needs { std.sys.ProcSys } { send(pid, KILL) }
+/// How long the user can take to read the last output after SIGTERM ended every step.
+pub fn last_words() -> u64 { std.perf.now_ns() + GRACE_NS }
+
+/// Kills the child `pid`, which did not end in time, and what it left in the process group. As it adopts
+/// orphans, all of that is still below it.
+// @mara implements REQ-STOP-GROUP
+pub fn kill_tree(pid: i32) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+    let rest = below(pid, [])
+    send(pid, KILL)
+    for p in rest { send(p.pid, KILL) }
+}
 
 /// The errors after which `posix_spawnp` goes on to the next directory of the PATH, besides EACCES:
 /// ENOENT, ENODEV, ENOTDIR, ETIMEDOUT and ESTALE.
@@ -583,7 +597,7 @@ priv fn finish(signals: Signals, command: Start, ns: u64) -> Ending needs { std.
 
 /// Sends SIGTERM to what the command left in the group, and SIGKILL to what remains after the
 /// grace period.
-pub fn stop_rest(earlier: Vec<Proc>) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+fn stop_rest(earlier: Vec<Proc>) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
     let deadline = std.perf.now_ns() + GRACE_NS
     let asked: Vec<Proc> = []
     let empty: u64 = 0

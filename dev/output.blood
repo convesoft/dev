@@ -3,13 +3,18 @@
 /// - Each step writes into a pipe. A process of its own, the printer, moves that into a file without a
 ///   name, so the step never waits and the memory does not fill. A file as the output would not do: a
 ///   script that opens `/dev/stderr` for writing would empty it.
-/// - The process that runs the step says in the pipe `done` that the step ended. The printer then prints
-///   the block. If that process was killed instead, the commands go on, and the printer waits for them.
+/// - The process that runs the step tells the printer in the pipe `news` what happens, and at last that
+///   the step ended. The printer then prints the block. If that process was killed instead, the commands
+///   go on, and the printer waits for them.
+/// - Only printers write for the user, because that can take as long as a reader wants. A step can hold a
+///   slot for which that reader waits.
 /// - What a step leaves running can still hold the pipe. Without a reader, it would end at its next
 ///   message, so the printer leaves a process that reads on.
 namespace dev.output
 
 const LOCK_EX: i32 = 2
+const LOCK_NB: i32 = 4
+const LOCK_UN: i32 = 8
 const F_GETPIPE_SZ: i32 = 1032
 const F_SETFL: i32 = 4
 const EINTR: i32 = 4
@@ -18,11 +23,16 @@ const SIGPIPE: i32 = 13
 const SIGXFSZ: i32 = 25
 const IGNORE: u64 = 1
 const PART: u64 = 65_536
+/// The byte in `news` that ends the step.
+const END: u8 = 0
+/// Time between two looks at a lock or an output that is not free, in milliseconds.
+const LOOK_MS: i32 = 20
 
-/// What the processes of one call share: a file in memory. Whoever writes to the output of `dev` holds its
-/// lock, so that no line gets into a block. Each `Fact` has a byte in it.
+/// What the processes of one call share: two files in memory. The printer that writes to the output of
+/// `dev` holds the lock of `turn`, so that no line gets into a block. Each `Fact` has a byte in `facts`,
+/// whose lock lasts for a few system calls.
 @derive(Copy)
-pub struct Board { priv file: i32 }
+pub struct Board { priv turn: i32, priv facts: i32 }
 
 /// What only one step of a call says.
 @derive(Copy)
@@ -56,34 +66,35 @@ fn fill() needs { dev.process.Libc } fails { std.os.Errno } {
 
 pub fn Board.new() -> Board needs { dev.process.Libc } fails { std.os.Errno } {
     fill()?
-    Board { file: dev.process.Libc.memfd_create(c"dev", dev.process.MFD_CLOEXEC)? }
+    Board { turn: dev.process.Libc.memfd_create(c"dev", dev.process.MFD_CLOEXEC)?, facts: dev.process.Libc.memfd_create(c"dev", dev.process.MFD_CLOEXEC)? }
 }
 
-/// Waits for the lock. Closing the result gives it back, and so does the end of the process.
-fn Board.lock(b: Board) -> i32 needs { dev.process.Libc } {
-    // A lock belongs to an open file, and processes share those from before a fork.
-    let own: i32 = open("/proc/self/fd/${b.file}", std.os.O_RDWR) ?? -1
-    // Without a lock, a line can get into a block. That is better than no output.
+/// Opens `file` again to lock it: a lock belongs to an open file, and processes share those from before
+/// a fork. Closing the result gives the lock back, and so does the end of the process.
+fn reopen(file: i32) -> i32 needs { dev.process.Libc } { open("/proc/self/fd/$file", std.os.O_RDWR) ?? -1 }
+
+/// Waits for the lock of `own`. Without one, a line can get into a block. That is better than no output.
+fn lock(own: i32) needs { dev.process.Libc } {
     while own >= 0 {
         let locked = try dev.process.Libc.flock(own, LOCK_EX)
         let .Err(why) = locked else { break }
         if why.code != EINTR { break }
     }
-    own
 }
 
 /// Whether someone noted `fact`.
 pub fn Board.is_noted(b: Board, fact: Fact) -> bool needs { dev.process.Libc } {
     let byte: [u8; 1] = [0u8; 1]
-    let _: i64 = dev.process.Libc.pread(b.file, mut byte[0..1], position(fact)) ?? 0
+    let _: i64 = dev.process.Libc.pread(b.facts, mut byte[0..1], position(fact)) ?? 0
     byte[0] != 0
 }
 
 /// Notes `fact`. True if nobody did before.
 pub fn Board.note(b: Board, fact: Fact) -> bool needs { dev.process.Libc } {
-    let own = b.lock()
+    let own = reopen(b.facts)
+    lock(own)
     let first = !b.is_noted(fact)
-    let _: i64 = dev.process.Libc.pwrite(b.file, std.bytes.of_str("x"), position(fact)) ?? 0
+    let _: i64 = dev.process.Libc.pwrite(b.facts, std.bytes.of_str("x"), position(fact)) ?? 0
     dev.process.close(own)
     first
 }
@@ -94,46 +105,38 @@ fn write(fd: i32, bytes: [u8]) needs { dev.process.Libc } fails { std.os.Errno }
     while from < bytes.len() {
         let wrote: i64 = dev.process.Libc.write(fd, bytes[from..bytes.len()]) catch { std.os.Errno { code } => {
             if code != EAGAIN && code != EINTR { fail std.os.Errno { code } }
-            if code == EAGAIN { let _ = wait([std.os.PollFd { fd, events: std.os.POLLOUT, revents: 0 }]) }
+            if code == EAGAIN { let _ = wait([std.os.PollFd { fd, events: std.os.POLLOUT, revents: 0 }], -1) }
             0
         } }
         from += wrote.to_u64()
     }
 }
 
-/// Waits until one of `fds` is ready, and returns for each whether it is. A negative one never is.
-fn wait(fds: Vec<std.os.PollFd>) -> Vec<bool> needs { dev.process.Libc } {
+/// Waits until one of `fds` is ready, at most `ms` milliseconds unless that is negative, and returns for
+/// each whether it is. A negative one never is.
+fn wait(fds: Vec<std.os.PollFd>, ms: i32) -> Vec<bool> needs { dev.process.Libc } {
     let asked = fds.clone()
     let count = asked.len()
-    let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, count), count, -1) ?? 0
+    let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, count), count, ms) ?? 0
     [one.revents != 0 for one in asked]
 }
 
-/// Where one of several steps runs: the process `call` started it, `err` leads to the user, and `done` to
-/// the printer.
-pub struct Place { pub name: str, pub call: i32, priv board: Board, priv err: i32, priv done: i32 }
+/// Where one of several steps runs: the process `call` started it, and `news` leads to its printer.
+@derive(Copy)
+pub struct Place { pub call: i32, priv news: i32 }
 
-/// Tells the user at once what happens to the step.
-pub fn Place.say(p: Place, message: str) needs { dev.process.Libc } { p.board.say(p.err, "dev: ${p.name}: $message") }
+/// Lets the printer tell the user at once what happens to the step.
+pub fn Place.say(p: Place, message: str) needs { dev.process.Libc } { write(p.news, std.bytes.of_str("$message\n")) ?? () }
+
+/// Lets the printer print the block. Call it last.
+pub fn Place.finish(p: Place) needs { dev.process.Libc } { write(p.news, [END]) ?? () }
 
 /// Writes `line` for the user. If nobody can read it, nobody can be told either.
 fn say(err: i32, line: str) needs { dev.process.Libc } { write(err, std.bytes.of_str("$line\n")) ?? () }
 
-/// Lets the printer print the block. Call it last.
-pub fn Place.finish(p: Place) needs { dev.process.Libc } { let _: i64 = dev.process.Libc.write(p.done, std.bytes.of_str(".")) ?? 0 }
-
-fn Board.say(b: Board, err: i32, line: str) needs { dev.process.Libc } {
-    let own = b.lock()
-    say(err, line)
-    dev.process.close(own)
-}
-
-/// Tells the user something about the step `name`, from the process that started all steps.
-pub fn Board.tell(b: Board, name: str, message: str) needs { dev.process.Libc } { b.say(dev.process.STDERR, "dev: $name: $message") }
-
 /// The pipes of one step. With `together`, `err` is not used, and both outputs of the step go to `out`.
 @derive(Copy)
-pub struct Lane { priv out: std.sys.PipePair, priv err: std.sys.PipePair, priv done: std.sys.PipePair, priv together: bool }
+pub struct Lane { priv out: std.sys.PipePair, priv err: std.sys.PipePair, priv news: std.sys.PipePair, priv together: bool }
 
 const NO_PIPE: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
 
@@ -151,29 +154,30 @@ fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys, dev.process.Libc } fails 
 }
 
 pub fn Lane.new(together: bool) -> Lane needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
-    let lane = Lane { out: NO_PIPE, err: NO_PIPE, done: NO_PIPE, together }
+    let lane = Lane { out: NO_PIPE, err: NO_PIPE, news: NO_PIPE, together }
     errdefer { lane.close() }
     lane.out = pipe()?
     if !together { lane.err = pipe()? }
-    lane.done = pipe()?
+    lane.news = pipe()?
     lane
 }
 
 pub fn Lane.close(l: Lane) needs { dev.process.Libc } {
-    for pair in [l.out, l.err, l.done] {
+    for pair in [l.out, l.err, l.news] {
         dev.process.close(pair.read)
         dev.process.close(pair.write)
     }
 }
 
-/// In the process that runs the step `name`: gives it the pipes and an empty input.
-pub fn Lane.enter(l: Lane, board: Board, name: str, call: i32) -> Place needs { dev.process.Libc } fails { std.os.Errno } {
-    let err = dev.process.Libc.fcntl(dev.process.STDERR, dev.process.F_DUPFD_CLOEXEC, 3)?
+/// The place of the step that the process `call` started.
+pub fn Lane.place(l: Lane, call: i32) -> Place { Place { call, news: l.news.write } }
+
+/// In the process that runs the step: gives it the pipes and an empty input.
+pub fn Lane.enter(l: Lane) needs { dev.process.Libc } fails { std.os.Errno } {
     let _ = dev.process.Libc.dup2(open("/dev/null", std.os.O_RDONLY)?, 0)?
     let _ = dev.process.Libc.dup2(l.out.write, dev.process.STDOUT)?
     let _ = dev.process.Libc.dup2(if l.together { l.out.write } else { l.err.write }, dev.process.STDERR)?
-    for fd in [l.out.read, l.out.write, l.err.read, l.err.write, l.done.read] { dev.process.close(fd) }
-    Place { name: name.clone(), call, board, err, done: l.done.write }
+    for fd in [l.out.read, l.out.write, l.err.read, l.err.write, l.news.read] { dev.process.close(fd) }
 }
 
 /// One output of a step: `from` is its pipe until everyone closed it, and `file` holds `len` bytes.
@@ -238,7 +242,7 @@ fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Lib
 // @mara implements REQ-PARALLEL-STEPS
 // @mara implements ADR-STEP-PROCESS
 pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
-    for pair in [l.out, l.err, l.done] { dev.process.close(pair.write) }
+    for pair in [l.out, l.err, l.news] { dev.process.close(pair.write) }
     // The reader of the output can be gone, or a file too large. The printer reports that, and must not
     // end before the step.
     for sig in [SIGPIPE, SIGXFSZ] { let _ = std.sys.ProcSys.signal(sig, IGNORE) }
@@ -246,22 +250,40 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     let out = Kept { from: l.out.read, file: -1, len: 0, lost: 0 }
     let err = Kept { from: l.err.read, file: -1, len: 0, lost: 0 }
     let part: Vec<u8> = Vec.filled(PART, 0u8)
-    let done = l.done.read
-    while done >= 0 || out.from >= 0 || err.from >= 0 {
-        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in [out.from, err.from, done]])
+    let news = l.news.read
+    let _: i32 = dev.process.Libc.fcntl(news, F_SETFL, std.os.O_NONBLOCK) ?? 0
+    let own = reopen(board.turn)
+    // What the user does not know yet.
+    let lines = std.bytes.Bytes.new()
+    let has_ended = false
+    while !has_ended && (news >= 0 || out.from >= 0 || err.from >= 0) {
+        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in [out.from, err.from, news]], if lines.is_empty() { -1 } else { LOOK_MS })
         if ready[0] { let _ = out.take(mut part, PART) }
         if ready[1] { let _ = err.take(mut part, PART) }
-        if !ready[2] { continue }
-        let got: i64 = dev.process.Libc.read(done, mut part.slice_mut(0, 1)) ?? 0
-        if got == 1 { break }
-        done = -1
+        if ready[2] {
+            let got: i64 = dev.process.Libc.read(news, mut part.slice_mut(0, PART)) catch { std.os.Errno { code } => if code == EAGAIN || code == EINTR { continue } else { 0 } }
+            if got <= 0 {
+                dev.process.close(news)
+                news = -1
+            }
+            let from: u64 = 0
+            for i in 0..std.num.max(got, 0).to_u64() {
+                if part[i] == END { has_ended = true }
+                if part[i] != '\n' { continue }
+                lines.push_str("dev: $name: ")
+                lines.push_bytes(part.view_of()[from..i + 1])
+                from = i + 1
+            }
+        }
+        if !lines.is_empty() && !has_ended && tell(own, lines) { lines.clear() }
     }
     // Everything that the step wrote is in the pipes now. What it left running can write on for ever.
     out.take_rest(mut part)
     err.take_rest(mut part)
     let status: i32 = 0
-    let own = board.lock()
+    lock(own)
     try {
+        write(dev.process.STDERR, lines.view_of())?
         // On the way to a file or another program, the output stays without a word of `dev`.
         if (if l.together { out.len } else { err.len }) > 0 { write(dev.process.STDERR, std.bytes.of_str("dev: $name: output:\n"))? }
         let last = err.print(dev.process.STDERR, mut part)?
@@ -282,6 +304,16 @@ pub fn Lane.print(l: Lane, signals: dev.process.Signals, board: Board, name: str
     status
 }
 
+/// Writes `lines` if that is possible at once, because the step must not wait for a slow reader.
+fn tell(own: i32, lines: std.bytes.Bytes) -> bool needs { dev.process.Libc } {
+    if own >= 0 && (try dev.process.Libc.flock(own, LOCK_EX | LOCK_NB)) is .Err(_) { return false }
+    // A pipe that is ready has room for more than a few lines.
+    let ready = wait([std.os.PollFd { fd: dev.process.STDERR, events: std.os.POLLOUT, revents: 0 }], 0)[0]
+    if ready { write(dev.process.STDERR, lines.view_of()) ?? () }
+    if own >= 0 { let _: i32 = dev.process.Libc.flock(own, LOCK_UN) ?? 0 }
+    ready
+}
+
 fn Kept.take_rest(mut k: Kept, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
     if k.from < 0 { return }
     let left: u64 = (dev.process.Libc.fcntl(k.from, F_GETPIPE_SZ, 0) ?? 1_048_576).to_u64()
@@ -296,6 +328,8 @@ fn Kept.take_rest(mut k: Kept, mut part: Vec<u8>) needs { std.sys.Env, std.sys.F
 fn read_on(signals: dev.process.Signals, out: i32, err: i32) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
     let child: i32 = dev.process.Libc.fork() ?? -1
     if child != 0 { return }
+    // Ctrl-C and the end of the terminal can spare those that write, so they must spare this one too.
+    let _ = dev.process.Libc.setsid()
     dev.process.unwatch(signals)
     // It must keep nothing open for which the caller of `dev` waits, nor a directory.
     let open: Vec<i32> = [out, err]
@@ -306,7 +340,7 @@ fn read_on(signals: dev.process.Signals, out: i32, err: i32) needs { std.sys.Fs,
     }
     let part: Vec<u8> = Vec.filled(PART, 0u8)
     while open[0] >= 0 || open[1] >= 0 {
-        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in open])
+        let ready = wait([std.os.PollFd { fd: fd, events: std.os.POLLIN, revents: 0 } for fd in open], -1)
         for i in 0..2 {
             if !ready[i] { continue }
             let got: i64 = dev.process.Libc.read(open[i], mut part.slice_mut(0, PART)) catch { std.os.Errno { code } => if code == EAGAIN || code == EINTR { 1 } else { 0 } }

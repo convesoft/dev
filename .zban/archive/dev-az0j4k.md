@@ -54,3 +54,7 @@ This repository gains nothing worth naming: `test` takes 26.4 s of it, and the t
 Ruled out: one process for all steps, because it cannot tell which step an orphan belongs to. A file as the output of a step, because `echo x >/dev/stderr` would empty it.
 
 Items: REQ-PARALLEL-STEPS, ADR-PARALLEL-SLOTS, ADR-STEP-PROCESS, REQ-STREAMS, REQ-SIGNALS, REQ-QUEUE-FAILURE, REQ-VARIANT-SELECT, ADR-CALLER-GROUP.
+
+The review by another model found five defects, all fixed with tests: lost output could count as success, a step that held a slot could wait for a slow reader, a stuck printer led to the end of daemons of earlier steps, Ctrl-C ended the process that reads on for a detached daemon, and SIGTERM limited the time of a step also if the caller blocks it.
+
+Bash can miss Ctrl-C in a loop of short commands: 18 of 3000 runs without `dev`, and 4 of 3000 with `dev` before this change. So the test of Ctrl-C uses one long command.

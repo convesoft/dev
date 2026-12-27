@@ -1,0 +1,12 @@
+namespace dev.process
+
+// @mara verifies REQ-WAIT-SIGNALS
+// @mara verifies REQ-PARALLEL-STEPS
+test "only a SIGTERM that the caller lets through limits the time of a step" {
+    let open = Signals { stops: bit(TERM) | bit(INT), before: set_of(0) }
+    let blocked = Signals { stops: bit(TERM) | bit(INT), before: set_of(bit(TERM)) }
+    assert patience(open, .None, TERM).is_some()
+    assert patience(open, .None, INT).is_none()
+    assert patience(open, .Some(5), TERM) == .Some(5)
+    assert patience(blocked, .None, TERM).is_none()
+}

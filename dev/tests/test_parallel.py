@@ -386,7 +386,9 @@ needs = ["a", "b", "stubborn"]
         shown = self.terminal([self.dev, "all"], b"\x03", ready=ready, delay=0.1)[1]
         for name in (b"a", b"b"):
             self.assertIn(name + b" [(2, 1)]", shown)
-        self.prepare(group({"a": "light", "b": "light"}), None)
+        # Bash can miss Ctrl-C at the end of a short command, also without `dev`. So each step is one long command.
+        waits = "".join(f"[task.{name}]\nrun = \"sh -c 'echo {name} >>started; exec sleep 20'\"\nweight = \"light\"\n" for name in "ab")
+        self.prepare(f'format = 1\n{waits}[task.all]\nneeds = ["a", "b"]\n', None)
         shown = self.terminal(["bash", "-c", '"$DEV" all; echo CONTINUED'], b"\x03", ready=ready)[1]
         self.assertIn(b"dev: b: failed with status 130", shown)
         self.assertNotIn(b"CONTINUED", shown)
@@ -435,6 +437,82 @@ needs = ["a", "b", "stubborn"]
         self.assertEqual(self.names("ended"), [])
         pathlib.Path("go").touch()
         self.until(lambda: self.names("ended") == ["wrote"], "the process writes on")
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-TASK-SLOTS
+    def test_reader_that_waits_for_a_slot_gets_the_output(self):
+        # The output of `a` fills the pipe, and its reader starts only when `b` gives its slot back.
+        text = '[task.other]\nrun = "sh hold other"\n[task.a]\nrun = "sh -c \'until [ -e go ]; do sleep .02; done; head -c 1000000 /dev/zero; echo a >>ended\'"\nweight = "light"\n'
+        self.prepare(group({"b": "shared"}, needs=["a"], text=text), "slots = 1\nwait_shared_secs = 60\n")
+        other = self.begin("other")
+        self.until_started("other")
+        call = self.begin("all")
+        self.until(lambda: len(list(self.slots.glob("[0-9]*"))) == 2, "b waits")
+        pathlib.Path("go").touch()
+        self.until(lambda: "a" in self.names("ended"), "a ends")
+        reader = subprocess.Popen([self.dev, "exec", "wc", "-c"], stdin=call.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment, start_new_session=True, text=True)
+        self.addCleanup(reader.communicate)
+        self.addCleanup(self.stop, reader.pid)
+        self.until(lambda: len(list(self.slots.glob("[0-9]*"))) == 3, "the reader waits")
+        self.end("other", "b")
+        self.assertGreater(int(reader.communicate(timeout=20)[0]), 1_000_000)
+        self.assertEqual(call.wait(10), 0)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-STOP-GROUP
+    def test_blocked_output_ends_after_a_signal_and_spares_a_daemon(self):
+        self.prepare("""format = 1
+[task.daemon]
+run = "sh -c 'sleep 60 </dev/null >/dev/null 2>&1 & echo $! >>pids'"
+weight = "light"
+[task.b]
+run = "sh -c 'head -c 1000000 /dev/zero; echo $$ >>pids; exec sleep 60'"
+weight = "light"
+needs = ["daemon"]
+""")
+        # Nobody reads what `dev` prints.
+        call = self.begin("b", stderr=subprocess.DEVNULL)
+        self.until(lambda: len(self.names("pids")) == 2, "both run")
+        daemon, step = (int(pid) for pid in self.names("pids"))
+        self.addCleanup(lambda: alive(daemon) and os.kill(daemon, signal.SIGKILL))
+        call.send_signal(signal.SIGTERM)
+        self.assertEqual(call.wait(20), 143)
+        self.assertEqual((alive(daemon), alive(step)), (True, False))
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies ADR-STEP-PROCESS
+    def test_detached_process_can_write_after_ctrl_c(self):
+        self.prepare("""format = 1
+[task.a]
+run = "setsid -f sh later"
+weight = "light"
+[task.b]
+run = "sh hold b"
+weight = "light"
+needs = ["a"]
+""", None)
+        pathlib.Path("later").write_text("until [ -e go ]; do sleep .02; done; echo text && echo wrote >>ended")
+        script = '"$DEV" b; echo prompt; read x; touch go; until [ -e ended ] || [ $((i += 1)) = 100 ]; do sleep .05; done; cat ended; exit'
+        # The first key is Ctrl-C for `dev`. The line after it is for the shell.
+        shown = self.terminal(["bash", "--norc", "-ic", "trap : INT; " + script], b"\x03\n", ready=lambda: self.names("started") == ["b"], limit=20)[1]
+        self.assertIn(b"prompt", shown)
+        self.assertIn(b"wrote", shown)
+
+    # @mara verifies REQ-PARALLEL-STEPS
+    # @mara verifies REQ-WAIT-SIGNALS
+    def test_blocked_signal_does_not_end_the_wait(self):
+        self.prepare(group({"a": "shared", "b": "light"}, text='[task.other]\nrun = "sh hold other"\n'))
+        self.end("a", "b")
+        other = self.begin("other")
+        self.until_started("other")
+        call = self.begin("all", preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]))
+        self.until(lambda: "b" in self.names("ended") and len(list(self.slots.glob("[0-9]*"))) == 2, "a waits")
+        call.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
+        self.assertEqual(len(list(self.slots.glob("[0-9]*"))), 2)
+        self.end("other")
+        self.assertIn("dev: a: passed", self.said(call))
+        self.said(other)
 
     # @mara verifies REQ-PLAN
     # @mara verifies REQ-PARALLEL-STEPS
