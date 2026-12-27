@@ -24,8 +24,8 @@ run = "scripts/build.sh dist"
 [task.install]
 run = "scripts/install.sh"
 
-# The files that a release publishes, from the programs for both processors in dist/x86_64 and
-# dist/arm64. Only the workflow release.yml has both, so it runs `dev release publish`.
+# The files that a release publishes, from the programs for both processors in dist/linux-x64 and
+# dist/linux-arm64. Only the workflow release.yml has both, so it runs `dev release publish`.
 [task.pack]
 run = "scripts/pack-release.sh dist"
 

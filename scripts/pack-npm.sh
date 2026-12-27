@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Packs the six npm packages into DIRECTORY/npm. DIRECTORY/x86_64 and DIRECTORY/arm64 each hold
-# what scripts/build.sh writes, with its file VERSION. The version is what the programs for this
+# Packs the six npm packages into DIRECTORY/npm. DIRECTORY/linux-x64 and DIRECTORY/linux-arm64
+# each hold what scripts/build.sh writes, with its file VERSION. The version is what the programs for this
 # machine print. A VERSION that differs from it is an error.
 # Usage: scripts/pack-npm.sh DIRECTORY [VERSION]
 set -euo pipefail
@@ -17,10 +17,10 @@ install -m 644 README.md "$new/dev"
 install -m 644 npm/dev-npm.md "$new/dev-npm/README.md"
 for command in dev dev-npm; do
 	mkdir "$new/$command-linux-x64" "$new/$command-linux-arm64"
-	install -m 755 "$directory/x86_64/$command" "$new/$command-linux-x64.program"
-	install -m 755 "$directory/arm64/$command" "$new/$command-linux-arm64.program"
-	install -m 644 "$directory/x86_64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-x64"
-	install -m 644 "$directory/arm64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-arm64"
+	install -m 755 "$directory/linux-x64/$command" "$new/$command-linux-x64.program"
+	install -m 755 "$directory/linux-arm64/$command" "$new/$command-linux-arm64.program"
+	install -m 644 "$directory/linux-x64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-x64"
+	install -m 644 "$directory/linux-arm64/THIRD-PARTY-NOTICES.txt" "$new/$command-linux-arm64"
 done
 
 case "$(uname -m)" in
@@ -68,8 +68,8 @@ programs() {
 		mv "$package.program" "$package/$version/$command"
 	done
 }
-programs x64 x86_64 3e00
-programs arm64 arm64 b700
+programs x64 linux-x64 3e00
+programs arm64 linux-arm64 b700
 
 # launcher COMMAND OTHERWISE writes the launcher of COMMAND. OTHERWISE ends its advice for a missing program.
 launcher() {

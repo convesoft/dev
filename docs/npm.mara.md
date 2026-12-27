@@ -9,17 +9,19 @@
 | `@convesoft/dev` | `npm/dev.sh`, which finds the program and becomes it, and `docs/` |
 | `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
 | `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
-| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which sets up and publishes the packages of any repository |
+| `@convesoft/dev-npm` | The same launcher for `dev-npm`, which sets up, packs and publishes the packages of any repository |
 
 With `@convesoft/dev` or `@convesoft/dev-npm`, npm installs only the platform package that fits the machine.
 
 ```sh
-scripts/build.sh dist/x86_64                             # on x86-64, and dist/arm64 on ARM64
+scripts/build.sh dist/linux-x64                          # on x86-64, and dist/linux-arm64 on ARM64
 scripts/pack-npm.sh dist                                 # packs all six as dist/npm/*.tgz
 scripts/pack-release.sh dist                             # the same, and dist/release for GitHub
-dist/x86_64/dev-npm publish 0.3.0 dist/npm --dry-run     # shows what it would publish
-dist/x86_64/dev-npm publish 0.3.0 dist/npm               # publishes it
+dist/linux-x64/dev-npm publish 0.3.0 dist/npm --dry-run  # shows what it would publish
+dist/linux-x64/dev-npm publish 0.3.0 dist/npm            # publishes it
 ```
+
+Another repository needs none of these scripts. It declares its packages in `dev.toml`, and `dev npm pack` makes them. This one still packs with `scripts/pack-npm.sh`, because the `dev` that `.github/tools` pins refuses `[extension.npm]`.
 
 As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. The workflows run it with the version of `@convesoft/dev-npm` that `.github/tools` pins, because this repository cannot install its own unpublished version. [npm/dev-npm.md](../npm/dev-npm.md) shows the same for another repository.
 
@@ -82,7 +84,7 @@ For each of the commands `dev` and `dev-npm`, `scripts/pack-npm.sh` packs a prog
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-The program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
+With `launcher = "shell"` or `"direct"`, and for `dev` and `dev-npm` themselves, the program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
 
 ---
 
@@ -97,7 +99,7 @@ The program that npm installed runs in the process that the caller started. It g
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-Without the package for its platform in exactly its own version, or on a platform without one, the installed command prints what is wrong and what to do, and exits with 127.
+Without the package for its platform in exactly its own version, or on a platform without one, the installed command prints what is wrong and what to do, and exits with 127. With `launcher = "direct"`, the install script says it, and the installation fails.
 
 ---
 
@@ -165,9 +167,11 @@ With `"pnpm"`, every question and every upload of `publish` and `check` goes thr
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`[extension.npm]` can name the `workflow` that publishes, as a file name that ends in `.yml` or `.yaml`, and the `environment` of GitHub in which it runs. Each `[[extension.npm.package]]` has the `name` of a package, and can list `platforms`. A platform is `os-cpu` or `os-cpu-libc`: `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl`, which only Linux has. The platform package is called `NAME-PLATFORM`.
+`[extension.npm]` can name the `workflow` that publishes, as a file name that ends in `.yml` or `.yaml`, and the `environment` of GitHub in which it runs. `license` is the licence of the packages in the words of SPDX. Each `[[extension.npm.package]]` has the `name` of a package, and can list `platforms`. `launcher`, `program`, `files`, `platform_files`, `from` and `description` say how `pack` makes it. A platform is `os-cpu` or `os-cpu-libc`: `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl`, which only Linux has. The platform package is called `NAME-PLATFORM`.
 
-Two packages with the same name are an error, and so is any other key or value. The message names the place. `publish` and `check` work without these keys, and refuse wrong ones too.
+Every path starts at the folder of `dev.toml` and stays inside it. `{platform}` in `program` and `platform_files` is the name of the platform. The last part of `program` is the name of the command, also with `.exe` at its end, so it holds no `{platform}`.
+
+Two packages with the same name are an error, and so is any other key or value. `launcher`, `program` and `platform_files` need `platforms`, and `launcher` needs `program`. Only `launcher = "node"` can have a platform for Windows. The message names the place. `publish` and `check` work without these keys, and refuse wrong ones too.
 
 ---
 
@@ -207,6 +211,73 @@ The login of `dev-npm init` belongs to this one run. npm keeps it in a temporary
 
 Every question for a password, a code or a passkey comes from npm itself, on the terminal of the user. The program never asks for one, and prints none.
 
+---
+
+<a id="01MAW9CR7HG72Y6TBZBT3PD98Z"></a>
+
+### Pack the declared packages
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-PACK |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+`dev-npm pack VERSION DIRECTORY` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. `publish VERSION DIRECTORY` accepts them as they are. The same input with the same npm gives the same bytes. npm makes them, also with `client = "pnpm"`.
+
+- The package of a platform holds the `program` and the `platform_files`, and names its `os`, `cpu` and `libc`. The main package holds the `files`, and depends optionally on exactly this version of each platform package.
+- A file keeps its path from the folder of `dev.toml`. One of `platform_files` keeps only what follows the part with `{platform}`, or its name if nothing follows. A folder brings everything in it.
+- The program is `VERSION/COMMAND` in its package, where a launcher finds it. Without `launcher`, it is `bin/COMMAND`, for the code of the main package.
+- With `from`, the main package is what npm would pack from that folder. It keeps the fields of its `package.json` except the version, and gets the platform packages and the launcher in addition.
+- Each `LICENSE` file beside `dev.toml` goes into every package, and `README.md` into the main one, unless `from` has its own.
+- `description` and `license` come from `dev.toml`, or from `package.json` of `from`. `repository` comes from there too, or else from the remote `origin` if it leads to github.com. What nobody says stays out.
+
+---
+
+<a id="01MAW9CR7HZ5CQ6X0ERVJ0V0TY"></a>
+
+### Refuse to pack what would not work
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-PACK-CHECKS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
+
+`dev-npm pack` fails, names the reason and leaves DIRECTORY as it was, if
+
+- a program, or another program among `platform_files`, is for another processor or system than its package
+- the program for this machine does not print the version with `--version`, or one that this machine cannot start does not contain it as text
+- a declared file, a licence, the README or a file that `package.json` of `from` names is missing, or is a link that npm would leave out
+- a path leads out of the folder of `dev.toml`, or two files want the same place in a package
+- a package depends on something that only works in its own repository, such as `workspace:*`
+- a tarball lacks a file, has other content or has a program that is not executable
+- `publish` would refuse a tarball
+- DIRECTORY holds anything but tarballs
+
+---
+
+<a id="01MAW9CR7HDG2G4JTPK8PGYTPG"></a>
+
+### Start the program in the declared way
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-NPM-LAUNCHERS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`launcher` decides how the command of a package starts its program:
+
+- `"shell"`: a script for `/bin/sh` becomes the program. It needs no Node and no install script, and works on Linux and macOS.
+- `"node"`: Node starts the program and waits for it. The program gets the arguments, the streams and the signals, and Node ends with its exit status, or by the same signal. It also works on Windows.
+- `"direct"`: an install script puts the program in the place of the command. Until it ran, the command says how to allow it with npm and with pnpm, and exits with 127.
+
+Without `launcher`, `dev-npm` adds no command.
+
 ## Decisions
 
 ---
@@ -228,7 +299,7 @@ Rejected:
 
 - `process.execve` of Node: it needs Node 22.15 or later. Node also stops ignoring signals that the caller ignored, as `nohup` does, ignores SIGPIPE, raises the limit of open files and changes arguments that are not UTF-8. The program inherits all of that.
 - A child process of Node: a second process stands between the caller and `dev`, and has to imitate signals and job control.
-- An install script that replaces the launcher with the program: many people turn install scripts off.
+- An install script that replaces the launcher with the program: many people turn install scripts off. A repository can choose it with `launcher = "direct"`, see [ADR-NPM-LAUNCHER-CHOICE](#01MAW9CR7H7AVMFP51BNAZ7BSJ).
 
 ---
 
@@ -272,7 +343,7 @@ The program shares the version of `dev`, because a repository has one version un
 
 It leaves to other programs what they do already: npm or pnpm asks the registry and uploads, and `tar` reads the tarballs.
 
-Building and packing stay with each repository. `publish` does not build either: a release that is run again must send the same bytes, and the files come from several machines.
+Building stays with each repository, and `pack` is a command of its own. `publish` does neither: a release that is run again must send the same bytes, and the files come from several machines.
 
 Rejected:
 
@@ -325,6 +396,75 @@ Rejected:
 - The login in `~/.npmrc`: it stays on the machine with the right to publish every package.
 - A token that the user makes on the website: more steps, and `npm trust` accepts none that skips the second factor.
 
+---
+
+<a id="01MAW9CR7H7AVMFP51BNAZ7BSJ"></a>
+
+### Let the repository choose one of three launchers
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-LAUNCHER-CHOICE |
+| Status | Accepted |
+| Justifies | [REQ-NPM-LAUNCHERS](#01MAW9CR7HDG2G4JTPK8PGYTPG) |
+
+No launcher is best for everyone. `shell` hides best from the program and needs nothing else. `node` is the only one for Windows. `direct` costs no time at each start, but works only for people who allow install scripts. So there is no default, and each does one thing without falling back to another.
+
+`shell` and `node` look where Node looks for a package, and only for a path that holds the own version. The install script of `direct` is a shell script that looks in the same way. So it needs no Node, which pnpm can lack. It copies the program and renames the copy, because pnpm shares the files of a package between projects.
+
+A child of Node cannot be hidden. If one of its standard streams is a terminal, the launcher passes SIGINT and SIGQUIT on to nobody, because a terminal sends them to the program itself. Otherwise Ctrl-C would arrive twice. Node also stops ignoring the signals that `nohup` ignores, and changes arguments that are not UTF-8.
+
+If both `gnu` and `musl` are declared, a package manager that does not know `libc` installs both. The launcher then takes `gnu` only if the loader of glibc exists. On macOS, it takes the program for the other processor if only that is installed, as with a Node for Intel on Apple silicon. It uses `readlink -f`, which macOS has since version 12.3. macOS itself is untried, and the tests only let `uname` name it.
+
+Rejected:
+
+- `direct` that starts the program through Node or a shell until the script ran: nobody would notice that the script is blocked.
+- An installation with `direct` that succeeds on a platform without a program: the command would be there and never work.
+
+---
+
+<a id="01MAW9CR7HQD3KBHS1J54XETNW"></a>
+
+### Pack with npm from declared files
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-PACK |
+| Status | Accepted |
+| Justifies | [REQ-NPM-PACK](#01MAW9CR7HG72Y6TBZBT3PD98Z) |
+
+`pack` puts the files of each package into a folder and lets `npm pack` make the tarball. It then unpacks each one and compares it with that folder, because npm leaves out some files without a word.
+
+pnpm 12.30 writes `package.json` anew, with other spaces and another order. So its tarball has other bytes, and a release that packs with one client and is checked with the other would not match. So npm packs for both.
+
+For `from`, npm itself says which files belong to the package. So `files`, `.npmignore` and the other rules of npm hold.
+
+Tried on 2026-12-27: npm 10.9, 11.21 and 12.2 pass the same tests, and pnpm 12.30 installs and starts all three launchers.
+
+DIRECTORY is replaced as a whole. So it never holds the tarballs of two runs, and may hold nothing else.
+
+---
+
+<a id="01MAW9CR7HJ8ZED4DZH02PT7EN"></a>
+
+### Look for the version in a program that cannot run here
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-NPM-PACK-VERSION |
+| Status | Accepted |
+| Accepts | [RISK-NPM-FOREIGN-VERSION](#01MAW9CR7H5V339BJ78MPNHJKC) |
+| Justifies | [REQ-NPM-PACK-CHECKS](#01MAW9CR7HZ5CQ6X0ERVJ0V0TY) |
+
+A machine can start only the programs for its own processor and system. `pack` starts those with `--version`. In the others, it looks for the version as text. On 2026-12-27, this found the version in the published programs of `dev`, zban and mara for Linux and macOS, on both processors.
+
+A prerelease does not count for its release: `1.2.3-rc.1` in a program is not `1.2.3`.
+
+Rejected:
+
+- A file beside each program with its version and checksum, as `scripts/build.sh` writes: every repository would have to write one, and it proves only what the build wrote down.
+- No check: a program that is left from the last release would go unnoticed.
+
 ## Risks
 
 ---
@@ -341,3 +481,18 @@ Rejected:
 | Threatens | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
 
 Dash, which is `/bin/sh` on Debian and Ubuntu, does not pass on a variable whose name is not a shell name, such as `a.b` or a function that Bash exported. A shell can also set or correct `PWD`, `OLDPWD` and `SHLVL`, and drop `_`. The program from the GitHub release has no launcher and gets everything.
+
+---
+
+<a id="01MAW9CR7H5V339BJ78MPNHJKC"></a>
+
+### The version of a program for another machine is only likely
+
+| Type | Risk |
+| --- | --- |
+| ID | RISK-NPM-FOREIGN-VERSION |
+| Status | Accepted |
+| Kind | Verification-gap |
+| Threatens | [REQ-NPM-PACK-CHECKS](#01MAW9CR7HZ5CQ6X0ERVJ0V0TY) |
+
+A program can hold the text of the version for another reason, such as a library with the same version. `pack` then accepts an old one. A program that puts its version together only when it runs, or that is compressed, is refused although it is right. Starting each program after the release, on a machine of its kind, closes the gap.

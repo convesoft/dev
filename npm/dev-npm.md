@@ -1,9 +1,10 @@
 # dev-npm
 
-Sets up npm packages with one command, and publishes finished npm tarballs in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
+Sets up npm packages with one command, packs them from finished programs and files, and publishes them in the order of their dependencies. It is a static program for Linux on x86-64 and ARM64, and needs `tar` with gzip, and npm, or pnpm 12.1 or later.
 
 ```sh
 npx --yes @convesoft/dev-npm@VERSION init                              # creates the packages and names their publisher
+npx --yes @convesoft/dev-npm@VERSION pack 1.2.3 dist/npm               # makes the tarballs of the packages in dev.toml
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm --dry-run  # shows what it would publish
 npx --yes @convesoft/dev-npm@VERSION publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
 npx --yes @convesoft/dev-npm@VERSION check @me/tool @me/tool-linux-x64 # fails if npm lacks one of them
@@ -48,6 +49,59 @@ Then run `dev npm init`, or `dev npm init --dry-run` to only see the plan. It cr
 - It is safe to repeat, and continues after a stop.
 - The login is only for this run and ends with it. It does not touch your `.npmrc` and does not read it either. Behind a proxy, set `HTTPS_PROXY`.
 - A platform is `os-cpu` or `os-cpu-libc`, with `linux`, `darwin` or `win32`, then `x64` or `arm64`, then `gnu` or `musl` for Linux.
+
+## Pack the packages
+
+Say in `dev.toml` what is in each package. Every path starts at the folder of `dev.toml`:
+
+```toml
+[extension.npm]
+license = "MIT"
+
+[[extension.npm.package]]
+name = "@me/tool"
+description = "Does one thing well"
+platforms = ["linux-x64", "linux-arm64", "darwin-arm64"]
+program = "dist/{platform}/tool"                # the finished program for each platform
+launcher = "shell"
+files = ["docs"]                                # in the main package
+platform_files = ["dist/{platform}/NOTICES.txt"] # in the package of each platform
+```
+
+Build the programs, then run `dev npm pack 1.2.3 dist/npm`. It writes one tarball for each platform and one for `@me/tool`, ready for `publish`.
+
+`launcher` decides how the command starts the program, which has the name of the file in `program`:
+
+| Launcher | How it works |
+| --- | --- |
+| `"shell"` | A small script turns into the program. It needs no Node and no install script. For Linux and macOS 12.3 or later |
+| `"node"` | Node starts the program and passes everything on. For Windows too. Start-up takes a little longer |
+| `"direct"` | An install script puts the program in place, so nothing runs before it. For Linux and macOS. The user has to allow the script |
+
+Without `launcher`, there is no command, and the program is `bin/tool` in the package of its platform. Then your own code can start it.
+
+With `"direct"`, tell your users how to allow the script. Without it, the command only shows these two lines:
+
+```sh
+npm install -g --allow-scripts=@me/tool @me/tool
+pnpm add -g --allow-build=@me/tool @me/tool
+```
+
+A library, or any package with a `package.json` of its own, names its folder:
+
+```toml
+[[extension.npm.package]]
+name = "@me/library"
+from = "packages/library"
+```
+
+- `from` packs what npm would pack from that folder. `pack` sets the version, and adds the packages of the platforms and the launcher, if there are any. Build the library first.
+- The files `LICENSE*` beside `dev.toml` go into every package, and `README.md` into the main one. A folder in `from` can have its own.
+- `repository` in `package.json` comes from the remote `origin`, if that is on github.com.
+- `pack` checks that each program is for its platform and has the version. It starts those for this machine with `--version`, and looks for the version as text in the others. It also checks that every file is in its tarball.
+- If something is wrong or missing, it says what, and the tarballs in the folder stay as they were. Otherwise it replaces them all. So the folder may hold nothing else.
+- On Windows, the file of the program ends in `.exe`. Leave that out in `program`.
+- `pack` needs npm, also with `client = "pnpm"`.
 
 ## Publish with pnpm
 

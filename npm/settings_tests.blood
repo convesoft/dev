@@ -33,7 +33,7 @@ test "any other setting is an error that names it" {
         let at = "/repo/dev.toml: extension.npm"
         assert client_in("format = 1\n[extension.npm]\nclient = \"yarn\"")? == "$at.client is \"yarn\", but must be \"npm\" or \"pnpm\"."
         assert client_in("format = 1\n[extension.npm]\nclient = true")? == "$at.client must be \"npm\" or \"pnpm\"."
-        assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client, workflow, environment, package."
+        assert client_in("format = 1\n[extension.npm]\nacess = \"public\"")? == "$at has the unknown key \"acess\". This version of dev-npm knows: client, workflow, environment, license, package."
         assert client_in("format = 1\nextension.npm = \"pnpm\"")?.contains("extension.npm must be a table")
         assert client_in("format = 1\nextension = 1")?.contains("extension must be a table")
         assert client_in("format = 2")?.contains("reads only format 1")
@@ -82,9 +82,53 @@ test "a wrong setting for the packages is an error that names it" {
         for list in ["package = 1", "package = [1]", "package = { name = \"a\" }"] { assert packages_in(list)?.starts_with("$at.package must be a list of tables.") }
         assert packages_in("package = [{}]")?.starts_with("$at.package has an entry without a name.")
         for name in ["\"--yes\"", "\"a b\"", "\"\"", "1"] { assert packages_in("package = [{ name = $name }]")?.starts_with("$at.package.name must be the name of a package") }
-        assert packages_in("package = [{ name = \"a\", launcher = \"shell\" }]")? == "$at.package has the unknown key \"launcher\". This version of dev-npm knows: name, platforms."
+        assert packages_in("package = [{ name = \"a\", luncher = \"shell\" }]")? == "$at.package has the unknown key \"luncher\". This version of dev-npm knows: name, description, platforms, launcher, program, files, platform_files, from."
         for platform in ["linux", "linux-x86_64", "x64-linux", "linux-x64-glibc", "darwin-x64-gnu", "win32-x64-musl", "linux-x64-gnu-1", "Linux-x64", "freebsd-x64", ""] { assert packages_in("package = [{ name = \"a\", platforms = [\"$platform\"] }]")?.starts_with("$at.package.platforms has \"$platform\". A platform is os-cpu or os-cpu-libc") }
         for platforms in ["1", "[1]"] { assert packages_in("package = [{ name = \"a\", platforms = $platforms }]")?.starts_with("$at.package.platforms must") }
         for twice in ["{ name = \"a\", platforms = [\"linux-x64\"] }, { name = \"a-linux-x64\" }", "{ name = \"a-linux-x64\", platforms = [\"linux-x64\", \"linux-x64\"] }, { name = \"b\" }"] { assert packages_in("package = [$twice]")?.ends_with("twice.") }
+    }
+}
+
+// @mara verifies REQ-NPM-SETTINGS
+test "dev.toml says how a package is made" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let text = r#"
+            license = "MIT"
+            package = [{ name = "a", description = "Does it", launcher = "node", program = "./dist/{platform}/a.exe", platforms = ["linux-x64", "win32-x64"], files = ["docs/", "x.md"], platform_files = ["dist/{platform}/"] }, { name = "b", from = "packages//b/" }]
+            "#
+        assert packages_in(text)? == "a-linux-x64 a-win32-x64 a b"
+        let settings = settings_of("/repo/a")?
+        assert settings.license == .Some("MIT")
+        assert settings.declared == [
+            Declared { name: "a", description: .Some("Does it"), platforms: ["linux-x64", "win32-x64"], launcher: .Some(.Node), program: .Some(r"dist/{platform}/a"), files: ["docs", "x.md"], platform_files: [r"dist/{platform}"], from: .None },
+            Declared { name: "b", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .Some("packages/b") },
+        ]
+    }
+}
+
+fn package_in(keys: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { packages_in("package = [{ name = \"a\", $keys }]")? }
+
+// @mara verifies REQ-NPM-SETTINGS
+test "a wrong setting for pack is an error that names it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/a")?
+        let at = "/repo/dev.toml: extension.npm.package"
+        for path in ["", ".", "/etc", "..", "docs/../..", "a\\nb"] {
+            for key in ["files = [\"$path\"]", "from = \"$path\"", "program = \"$path\"", "platform_files = [\"$path\"]"] { assert package_in(key)?.contains("must name something inside the folder of dev.toml") }
+        }
+        for key in [r#"files = ["a/{platform}"]"#, r#"from = "{x}""#] { assert package_in(key)?.contains("no braces can stand here") }
+        assert package_in(r#"program = "{arch}/a""#)?.ends_with(r"knows only {platform} in braces.")
+        for program in [r"dist/a-{platform}", "dist/-a", "dist/.a", "dist/a b", "dist/a$(x)", "dist/.exe"] { assert package_in("program = '$program'")?.contains("must end in the name of the command") || package_in("program = '$program'")?.contains("braces") }
+        for launcher in ["\"bash\"", "true"] { assert package_in("launcher = $launcher")?.starts_with("$at.launcher must be \"shell\", \"node\" or \"direct\".") }
+        for key in ["launcher = \"shell\"", "program = \"a\"", "platform_files = [\"a\"]"] { assert package_in(key)?.contains("but no platforms") }
+        assert package_in("launcher = \"shell\", platforms = [\"linux-x64\"]")?.contains("(a) has a launcher, but no program")
+        for launcher in ["shell", "direct"] { assert package_in("launcher = \"$launcher\", program = \"a\", platforms = [\"win32-x64\"]")?.contains("which only launcher = \"node\" supports") }
+        assert package_in("description = \"d\", from = \"b\"")?.contains("belongs in its package.json")
+        for text in ["1", "\"\"", "\"a\\nb\""] {
+            assert packages_in("license = $text")?.contains("extension.npm.license must be a text in one line")
+            assert package_in("description = $text")?.contains("$at.description must be a text in one line")
+        }
+        for files in ["1", "\"docs\""] { assert package_in("files = $files")? == "$at.files must be a list of paths." }
     }
 }

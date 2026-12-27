@@ -7,4 +7,7 @@ test "options stand anywhere before --" {
     assert parse(["--version"])? == .Version
     assert (try parse(["publish", "1.2.3", "a", "-n"])) == .Err(usage("Not an option: -n"))
     for version in ["1.2", "v1.2.3", "1.2.3+build", "01.2.3", "1.2.3-", "99999999999999999999.0.0"] { assert (try parse(["publish", version.clone(), "a"])) == .Err(usage("Not a version: $version")) }
+    assert parse(["pack", "1.2.3", "out"])? == Request.Pack { version: "1.2.3", directory: "out" }
+    assert (try parse(["pack", "1.2.3"])) == .Err(usage("pack needs VERSION and DIRECTORY."))
+    assert (try parse(["pack", "1.2.3", "out", "--dry-run"])) == .Err(usage("pack has no --dry-run. It publishes nothing."))
 }
