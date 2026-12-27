@@ -47,6 +47,10 @@ shellcheck="$tools/shellcheck-v$shellcheck/shellcheck"
 
 # This also stops if shellcheck cannot start, which actionlint would pass over in silence.
 "$shellcheck" scripts/*.sh npm/*.sh
-# Without the names, actionlint needs a Git checkout and can take one further up. No workflow holds
-# Python, so the result does not depend on a pyflakes on PATH.
-"$tools/actionlint" -shellcheck "$shellcheck" -pyflakes= .github/workflows/*.yml
+# actionlint takes the next folder upwards with `.git` for the repository. That could be another one, or
+# none in a copy without Git. So it gets a folder of its own. No workflow holds Python, so the result
+# does not depend on a pyflakes on PATH.
+mkdir "$tools/repository" "$tools/repository/.git"
+cp -R .github "$tools/repository"
+cd "$tools/repository"
+"$tools/actionlint" -shellcheck "$shellcheck" -pyflakes=
