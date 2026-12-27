@@ -82,13 +82,18 @@ test "only a limit that differs is set" {
 // @mara verifies REQ-SLICE-LIMITS
 test "a checkout belongs to the project of its main repository" {
     provide { std.sys.MemFs } {
-        for dir in ["/src/app/.git/worktrees/one", "/src/web/.git", "/trees/one/deep", "/src/app/module", "/bare/lib.git/worktrees/two", "/trees/two", "/plain"] { std.sys.Fs.make_dir_all(dir)? }
+        for dir in ["/src/app/.git/worktrees/one", "/src/web/.git", "/trees/one/deep", "/src/app/module", "/bare/lib.git/worktrees/two", "/trees/two", "/plain", "/src/app/.git/modules/module/worktrees/three", "/trees/three", "/src/demo.git/.git"] { std.sys.Fs.make_dir_all(dir)? }
         std.sys.write_text("/trees/one/.git", "gitdir: /src/app/.git/worktrees/one\n")?
         std.sys.write_text("/src/app/.git/worktrees/one/commondir", "../..\n")?
         std.sys.write_text("/src/app/module/.git", "gitdir: ../.git/modules/module\n")?
         std.sys.write_text("/trees/two/.git", "gitdir: /bare/lib.git/worktrees/two\n")?
         std.sys.write_text("/bare/lib.git/worktrees/two/commondir", "../..\n")?
-        for (dir, project) in [("/src/app", "app"), ("/trees/one/deep", "app"), ("/src/app/module", "module"), ("/trees/two", "lib"), ("/src/web", "site"), ("/plain", "misc")] {
+        // Git writes this configuration for a submodule.
+        std.sys.write_text("/src/app/.git/modules/module/config", "[core]\n\tbare = false\n\tworktree = ../../../module\n[remote \"origin\"]\n\turl = /r\n")?
+        std.sys.write_text("/src/app/.git/modules/module/worktrees/three/commondir", "../..\n")?
+        std.sys.write_text("/trees/three/.git", "gitdir: /src/app/.git/modules/module/worktrees/three\n")?
+        assert repository_of("/trees/three") == .Some("/src/app/module")
+        for (dir, project) in [("/src/demo.git", "demo.git"), ("/trees/three", "module"), ("/src/app", "app"), ("/trees/one/deep", "app"), ("/src/app/module", "module"), ("/trees/two", "lib"), ("/src/web", "site"), ("/plain", "misc")] {
             std.test.assert_eq(dir, project_of(settings(), dir), project)
         }
     }

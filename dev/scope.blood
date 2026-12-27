@@ -149,7 +149,27 @@ fn main_of(dir: str, text: str) -> str needs { std.sys.Fs } {
     let shared = std.sys.Fs.read_text(std.path.join(own, "commondir")) ?? ""
     if shared.is_empty() { return dir.clone() }
     let common = std.path.normalize(std.path.join(own, shared.trim()))
-    if common.ends_with("/.git") { std.path.parent(common) ?? common } else { common }
+    if common.ends_with("/.git") { return std.path.parent(common) ?? common }
+    // The Git directory of a submodule names its checkout.
+    let named = worktree_in(std.sys.Fs.read_text(std.path.join(common, "config")) ?? "")
+    if named.is_empty() { common } else { std.path.normalize(std.path.join(common, named)) }
+}
+
+/// The value of `core.worktree` in the text of a Git configuration, as `git submodule` writes it. An
+/// empty text if there is none, or if it is quoted.
+fn worktree_in(config: str) -> str {
+    let core = false
+    let found = ""
+    for line in config.lines() {
+        let text = line.trim()
+        if text.starts_with("[") {
+            core = text == "[core]"
+        } else if core && text.starts_with("worktree") {
+            let value = text[8..text.len()].trim()
+            if value.starts_with("=") { found = value[1..value.len()].trim().clone() }
+        }
+    }
+    if found.contains("\"") || found.contains("\\") { "" } else { found }
 }
 
 /// The project of the directory `root`: the one whose `paths` name its repository, else the name of the
@@ -162,8 +182,9 @@ fn project_of(settings: dev.machine.Settings, root: str) -> str needs { std.sys.
     }
     let parts = repository.split("/")
     let name = parts[parts.len() - 1].clone()
-    // Such as `app.git`, a repository without a main checkout.
-    if name.ends_with(".git") && name.len() > 4 { name = name[0..name.len() - 4].clone() }
+    // Such as `app.git`, a repository without a main checkout. A checkout keeps its whole name.
+    let bare = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(repository, ".git")))) is .Err(_)
+    if bare && name.ends_with(".git") && name.len() > 4 { name = name[0..name.len() - 4].clone() }
     if name.is_empty() { "misc" } else { name }
 }
 
