@@ -1,12 +1,13 @@
 ---
 title: "Version 0.2: use dev in every repository"
-status: todo
+status: done
 type: epic
 priority: high
 created_at: 2026-12-26T21:57:15Z
+closed_at: 2026-12-27T10:24:31Z
 ---
 
-Goal: mara, ripple, nx-rust and berth use `dev` too, agent skills read commands from `dev`, and `t3.json` holds only worktree hooks.
+Goal: mara, nx-rust and berth use `dev` too, agent skills read commands from `dev`, and `t3.json` holds only worktree hooks.
 
 Items: REQ-AFFECTED-CHANGES, REQ-AFFECTED-COMMAND, REQ-AFFECTED-REPOSITORY, REQ-PLAN, REQ-LONG-RUNNING, REQ-CLEANUP, REQ-DOCTOR, ADR-HOOKS-ONLY.
 
@@ -30,3 +31,7 @@ What to know when these repositories get their `dev.toml`:
 - **nx-rust:** `test` is `pnpm nx test nx-rust --output-style=static -- {args}`, so arguments reach Vitest. Options of Nx have no place there and need a variant. 26 tests fail there without `dev` too.
 - **mara:** `build`, `test` and `check` need `NX_DAEMON=false` and `NX_USE_LOCAL=true`. `test:affected` ignores `--projects`. An interrupted test leaves daemons behind.
 - Steps for reports with `>` or `$(...)` need a script, because `dev` starts no shell.
+
+## Summary of Changes
+
+Released as 0.2.0 and 0.2.1. ripple is left for later: dev-mzw8fr.
