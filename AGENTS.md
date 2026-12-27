@@ -49,7 +49,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 ## The first release on npm
 
-npm accepts a Trusted Publisher only for a package that exists. The three packages have theirs since 0.3.0. A further package needs a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
+npm accepts a Trusted Publisher only for a package that exists. `@convesoft/dev` and its two platform packages have theirs since 0.3.0. `@convesoft/dev-npm` and any further package need a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
 
 ## Delegation
 

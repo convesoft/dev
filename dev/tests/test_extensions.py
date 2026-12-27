@@ -150,7 +150,7 @@ class Extensions(DevTest):
     # @mara verifies REQ-EXTENSION
     def test_missing_npm_extension_says_how_to_install_it(self):
         for folder in (".", self.outside):
-            ran = self.extension("npm", "publish", cwd=folder)
+            ran = self.extension("npm", "publish", cwd=folder, env={**self.path, "PATH": self.programs})
             self.assertEqual((ran.returncode, ran.stdout), (2, ""))
             self.assertIn("npm install --global @convesoft/dev-npm", ran.stderr)
         self.repository(os.path.join(self.root, "named"), 'format = 1\n[task]\nnpm = "echo the task"\n')
