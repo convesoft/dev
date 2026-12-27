@@ -49,36 +49,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 ## The first release on npm
 
-npm accepts a Trusted Publisher only for a package that exists. While one of the three packages is missing, `release.yml` stops before it builds anything, and a dry run only warns. There is no npm token anywhere. The operator does this once, after the repository is public and a dry run on `main` passed:
-
-1. Create the GitHub environment `release`, which only `main` can use and the operator approves. Without this step, GitHub creates it without any protection.
-
-   ```sh
-   gh api -X PUT repos/convesoft/dev/environments/release --input - <<END
-   {"reviewers": [{"type": "User", "id": $(gh api user --jq .id)}],
-    "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-   END
-   gh api -X POST repos/convesoft/dev/environments/release/deployment-branch-policies -f name=main -f type=branch
-   ```
-
-2. Publish a placeholder of each package and name the workflow as its publisher. This needs npm 11.15 or later and two-factor authentication.
-
-   ```sh
-   npm login
-   bash -e <<'END'
-   for name in dev-linux-x64 dev-linux-arm64 dev; do
-     folder="$(mktemp -d)"
-     echo "{\"name\": \"@convesoft/$name\", \"version\": \"0.0.0-bootstrap.0\", \"description\": \"Placeholder\", \"license\": \"MIT OR Apache-2.0\", \"os\": [\"none\"]}" >"$folder/package.json"
-     npm publish "$folder" --access public --tag bootstrap </dev/tty
-     npm trust github "@convesoft/$name" --repo convesoft/dev --file release.yml --env release --allow-publish </dev/tty
-   done
-   END
-   ```
-
-   Nobody can install a placeholder by accident, because it fits no system. The commands stop at the first failure. Then run only the ones that are missing.
-
-3. Check that `npm trust list PACKAGE` names `release.yml` for each of the three packages. `release.yml` cannot check this, and would stop after the tag.
-4. Finish the release within two days. After that, npm drops a publisher that has not published yet. Then find it with `npm trust list PACKAGE`, remove it with `npm trust revoke --id ID PACKAGE` and add it again.
+npm accepts a Trusted Publisher only for a package that exists. The three packages have theirs since 0.3.0. A further package needs a placeholder and `npm trust` first, with the login of the operator: [the steps](https://github.com/convesoft/dev/blob/v0.3.0/AGENTS.md#the-first-release-on-npm).
 
 ## Delegation
 
