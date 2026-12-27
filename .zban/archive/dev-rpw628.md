@@ -27,7 +27,7 @@ The operator deferred this earlier on 2026-12-27. Later that day they asked for 
 ## Summary of Changes
 
 - `[guard] refuse` in `dev.toml`, and `hook` as a reserved name for tasks. `dev` 0.4.0 and older refuse a file with `[guard]`. So this repository cannot use it before its CI pins a later version.
-- `dev hook claude|codex|antigravity` refuses a listed command and names the closest task. It always names `dev exec` for a command that no task fits. Whatever fails, it exits with 0 and prints nothing.
+- `dev hook claude|codex|antigravity` refuses a listed command. It names a task only if that task surely runs the same command, and otherwise points to `dev list`. It always names `dev exec` for a command that no task fits. Whatever fails, it exits with 0 and prints nothing.
 - `dev hook install` and `uninstall`, with `--dry-run` (REQ-GUARD-INSTALL).
 
 New since the version of pull request 7:
