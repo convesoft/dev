@@ -139,10 +139,13 @@ fn is_staged(folder: str, name: str) -> bool needs { Machine } fails { Failure, 
 
 /// Waits until npm shows the package `name`, because it accepts no publisher before.
 // @mara implements REQ-NPM-INIT
-fn wait_until_there(name: str) needs { std.sys.Clock, Machine } fails { Failure, Stopped } {
+fn wait_until_there(name: str) needs { std.sys.Clock, std.sys.Stdio, Machine } fails { Failure, Stopped } {
     let start = std.sys.Clock.now()
+    let is_first = true
     while ask(.Npm, name, "latest", "version")? is .NoPackage {
         if std.sys.Clock.now() - start >= LONGEST_WAIT { fail failure("npm does not show $name yet. Run this again later. It continues with what is left.") }
+        if is_first { print("waiting until npm shows $name. This can take several minutes. If you stop here, run this again later")? }
+        is_first = false
         Machine.pause(BETWEEN)?
     }
 }
