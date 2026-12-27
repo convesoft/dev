@@ -46,6 +46,26 @@ class Install(DevTest):
         self.assertNotEqual(self.install(env={**os.environ, "HOME": os.getcwd()}).returncode, 0)
         self.assertEqual((os.listdir("bin"), installed.read_bytes()), (["dev"], before))
 
+    def test_version_script_reads_and_writes_the_version(self):
+        folder = pathlib.Path(self.dir.name) / "source"
+        shutil.copytree(SCRIPTS, folder / "scripts")
+        (folder / "dev").mkdir()
+        file = folder / "dev/help.blood"
+        shutil.copy(SCRIPTS.parent / "dev/help.blood", file)
+
+        def version(*words):
+            return subprocess.run([folder / "scripts/version.sh", *words], capture_output=True, text=True)
+
+        old = version().stdout.strip()
+        self.assertEqual(f"dev {old}\n", subprocess.check_output([self.dev, "--version"], text=True))
+        before = file.read_text()
+        for new in ("9.10.11", "10.0.0-rc.1"):
+            self.assertEqual((version(new).returncode, version().stdout), (0, f"{new}\n"))
+            self.assertEqual(file.read_text().replace(f'"{new}"', f'"{old}"'), before)
+        self.assertEqual((version("1.2").returncode, version().stdout), (2, "10.0.0-rc.1\n"))
+        file.write_text("")
+        self.assertEqual((version().returncode, version().stdout), (1, ""))
+
     def test_scripts_run_in_their_own_repository(self):
         """CDPATH must not lead `cd` elsewhere. test_npm.py checks the scripts for npm."""
         folder = pathlib.Path(self.dir.name).resolve()

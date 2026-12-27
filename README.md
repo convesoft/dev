@@ -53,7 +53,15 @@ dev release publish            # after the merge: the tag, your publish command 
 
 ## Install
 
-`dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine. With access to this repository, download the latest release:
+`dev` runs on Linux with an x86-64 or ARM64 processor and needs nothing else. If [Berth](https://github.com/convesoft/berth) is installed, the tasks of all terminals and agents share its queue, so that they do not overload the machine.
+
+Install `dev` with npm:
+
+```sh
+npm install -g @convesoft/dev
+```
+
+Or download the latest release from GitHub, which needs curl:
 
 ```sh
 (
@@ -62,25 +70,41 @@ dev release publish            # after the merge: the tag, your publish command 
     aarch64) platform=linux-arm64 ;;
     *) echo "There is no dev for $(uname -m)." >&2; exit 1 ;;
   esac
+  url=https://github.com/convesoft/dev/releases
   cd "$(mktemp -d)" &&
-    gh release download -R convesoft/dev -p "dev-*-$platform.tar.gz" -p SHA256SUMS &&
+    curl -fsSLO "$url/latest/download/SHA256SUMS" &&
+    archive="$(grep -o "dev-[^ ]*-$platform\.tar\.gz" SHA256SUMS)" &&
+    version="${archive#dev-}" &&
+    curl -fsSLO "$url/download/v${version%"-$platform.tar.gz"}/$archive" &&
     sha256sum --ignore-missing -c SHA256SUMS &&
-    tar -xzf dev-*-"$platform".tar.gz &&
+    tar -xzf "$archive" &&
     mkdir -p ~/.local/bin &&
     cp dev ~/.local/bin/.dev.new &&
     mv ~/.local/bin/.dev.new ~/.local/bin/dev
 )
 ```
 
-Run it again to update. Releases have a program for ARM64 from 0.3.0 on. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+Run the same command again to update. Install `dev` in only one of these ways, so that a machine has one version. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
 
 ## Release
 
-Raise `VERSION` in `dev/help.blood` and merge it. Then start the workflow `Release` on `main`. It tests the programs that it publishes, one for x86-64 and one for ARM64. Without `dry_run=false`, it publishes nothing.
+1. On a new branch from `main`, look at the plan and write the version. Without `--version`, the commits decide it. This needs `dev` 0.3.0 or later. Before 0.3.0 is released, build it with `scripts/install.sh`.
 
-```sh
-gh workflow run release.yml -R convesoft/dev -f dry_run=false
-```
+   ```sh
+   dev release plan --version 0.3.0
+   dev release apply --version 0.3.0
+   ```
+
+2. Open a pull request with that change and merge it.
+3. Start the workflow `Release` on `main`. It builds, tests and packs `dev` for both processors, installs the npm packages and shows what it would publish. This publishes nothing:
+
+   ```sh
+   gh workflow run release.yml -R convesoft/dev --ref main
+   ```
+
+4. Start it again with `-f dry_run=false`. After the same steps, it runs `dev release publish`, which creates the tag, publishes to npm and then creates the GitHub release.
+
+If the last job stops, use "Re-run failed jobs" on that run within 30 days. It continues with the same files, which GitHub deletes after that. A new run builds new ones, and the release stops if npm has other content for that version. Then raise the version. The first release on npm needs [some preparation](https://github.com/convesoft/dev/blob/main/AGENTS.md#the-first-release-on-npm).
 
 ## License
 

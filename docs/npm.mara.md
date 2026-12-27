@@ -13,13 +13,14 @@ npm installs only the platform package that fits the machine.
 ```sh
 scripts/build.sh dist/x86_64                             # on x86-64, and dist/arm64 on ARM64
 scripts/pack-npm.sh dist                                 # both become dist/npm/*.tgz
+scripts/pack-release.sh dist                             # the same, and dist/release for GitHub
 scripts/publish-npm.sh 0.3.0 dist/npm --dry-run          # shows what it would publish
 scripts/publish-npm.sh 0.3.0 dist/npm                    # publishes it
 ```
 
 As the `publish` command of `[release]`, this is `scripts/publish-npm.sh {version} dist/npm`. Both scripts start npm through `scripts/npm.sh`, which drops the settings in the environment that change what a command does, such as `npm_config_tag`. What the registry has is asked with curl, because a file with settings of npm can change the answer. Behind a proxy, set `HTTPS_PROXY`. Pack once and publish those files. Another version of npm can compress the same content differently, and the script then refuses it.
 
-npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login.
+npm accepts a Trusted Publisher only for a package that exists. So the first version of each package, a placeholder, needs a login. `scripts/check-npm.sh` fails until all three exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
 

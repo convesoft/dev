@@ -47,6 +47,39 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 - Review: every change to code gets an independent review of the pushed commit before it is merged to `main`. Exempt: changes to `.zban/` only. Sensitive paths, where any change gets `thermo-nuclear-review`: code that starts or signals processes, and code that tags or publishes releases.
 - Temporary files: never hardcode `/tmp`; use writable disk-backed `$TMPDIR` (otherwise `mkdir -p -m 700 "$HOME/.tmp"` and export `TMPDIR="$HOME/.tmp"`), create scratch dirs with `mktemp -d "$TMPDIR/agent.XXXXXXXX"`, prefer `$XDG_RUNTIME_DIR` for Unix sockets, and remove your own temp files when done.
 
+## The first release on npm
+
+npm accepts a Trusted Publisher only for a package that exists. While one of the three packages is missing, `release.yml` stops before it builds anything, and a dry run only warns. There is no npm token anywhere. The operator does this once, after the repository is public and a dry run on `main` passed:
+
+1. Create the GitHub environment `release`, which only `main` can use and the operator approves. Without this step, GitHub creates it without any protection.
+
+   ```sh
+   gh api -X PUT repos/convesoft/dev/environments/release --input - <<END
+   {"reviewers": [{"type": "User", "id": $(gh api user --jq .id)}],
+    "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+   END
+   gh api -X POST repos/convesoft/dev/environments/release/deployment-branch-policies -f name=main -f type=branch
+   ```
+
+2. Publish a placeholder of each package and name the workflow as its publisher. This needs npm 11.15 or later and two-factor authentication.
+
+   ```sh
+   npm login
+   bash -e <<'END'
+   for name in dev-linux-x64 dev-linux-arm64 dev; do
+     folder="$(mktemp -d)"
+     echo "{\"name\": \"@convesoft/$name\", \"version\": \"0.0.0-bootstrap.0\", \"description\": \"Placeholder\", \"license\": \"MIT OR Apache-2.0\", \"os\": [\"none\"]}" >"$folder/package.json"
+     npm publish "$folder" --access public --tag bootstrap </dev/tty
+     npm trust github "@convesoft/$name" --repo convesoft/dev --file release.yml --env release --allow-publish </dev/tty
+   done
+   END
+   ```
+
+   Nobody can install a placeholder by accident, because it fits no system. The commands stop at the first failure. Then run only the ones that are missing.
+
+3. Check that `npm trust list PACKAGE` names `release.yml` for each of the three packages. `release.yml` cannot check this, and would stop after the tag.
+4. Finish the release within two days. After that, npm drops a publisher that has not published yet. Then find it with `npm trust list PACKAGE`, remove it with `npm trust revoke --id ID PACKAGE` and add it again.
+
 ## Delegation
 
 Defaults for the children that this project's threads start, under the names `orchestrator_capabilities` lists. A model or reasoning level named in the request overrides them. Keep three different models in the reviewer, second opinion and fallback rows, and different vendors in the first two.

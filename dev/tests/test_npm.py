@@ -16,7 +16,9 @@ from support import DevTest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACK = ROOT / "scripts/pack-npm.sh"
+PACK_RELEASE = ROOT / "scripts/pack-release.sh"
 PUBLISH = ROOT / "scripts/publish-npm.sh"
+CHECK = ROOT / "scripts/check-npm.sh"
 # What `clang` calls the processors.
 TARGETS = {"x64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 OWN, OTHER = ("arm64", "x64") if platform.machine() == "aarch64" else ("x64", "arm64")
@@ -240,6 +242,32 @@ class Packages(NpmTest):
         shutil.copy(other, self.folder / FOLDERS[OTHER] / "dev")
         refuses(f"{FOLDERS[OTHER]}/VERSION does not say that the program beside it has the version 1.2.3")
 
+    def test_release_has_the_archives_and_their_checksums(self):
+        version = subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
+        for cpu in TARGETS:
+            self.build(cpu, self.program(cpu, version), version)
+        ran = self.run_script(PACK_RELEASE, self.folder, env={**self.environment, "CDPATH": self.misleading_cdpath()})
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(len(list((self.folder / "npm").iterdir())), 3)
+        release = self.folder / "release"
+        names = [f"dev-{version}-linux-{cpu}.tar.gz" for cpu in ("arm64", "x86_64")]
+        self.assertEqual(sorted(os.listdir(release)), ["SHA256SUMS", *names])
+        sums = [f"{hashlib.sha256((release / name).read_bytes()).hexdigest()}  {name}\n" for name in names]
+        self.assertEqual((release / "SHA256SUMS").read_text(), "".join(sums))
+        for cpu, name in zip(("arm64", "x64"), names):
+            with tarfile.open(release / name) as tar:
+                modes = {member.name: member.mode for member in tar}
+                self.assertEqual(modes, {"dev": 0o755, "THIRD-PARTY-NOTICES.txt": 0o644, "LICENSE-APACHE": 0o644, "LICENSE-MIT": 0o644})
+                self.assertEqual(tar.extractfile("dev").read(), self.program(cpu, version).read_bytes())
+
+        # Programs of another version than this checkout are refused, and the earlier files stay.
+        for cpu in TARGETS:
+            self.build(cpu, self.program(cpu, "99.0.0"), "99.0.0")
+        ran = self.run_script(PACK_RELEASE, self.folder)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(f"The program has the version 99.0.0, not {version}", ran.stderr)
+        self.assertEqual(sorted(os.listdir(release)), ["SHA256SUMS", *names])
+
     # @mara verifies REQ-NPM-TRANSPARENT
     def test_program_gets_what_the_caller_gave(self):
         installed, program = self.install_probe()
@@ -413,6 +441,19 @@ class Publish(NpmTest):
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                     # The fake refuses a second publish, and a dictionary keeps the order.
                     self.assertEqual(list(self.packages().items()), list(everything.items()))
+
+    def test_check_names_the_packages_that_npm_lacks(self):
+        ran = self.run_script(CHECK)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(f"npm does not have {' '.join(NAMES)} yet", ran.stderr)
+        for name in NAMES:
+            self.put(name, "0.0.0", "bootstrap")
+        ran = self.run_script(CHECK)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        (self.folder / "offline").write_text(NAMES[1])
+        ran = self.run_script(CHECK)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(f"Cannot read {NAMES[1]} on npm: it answered with 503", ran.stderr)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_publish_refuses_content_that_is_not_the_same(self):

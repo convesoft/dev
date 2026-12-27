@@ -1,11 +1,11 @@
 name: Release
 
-# Version 0.3 replaces this with `dev release publish`.
+# Publishes the version in dev/help.blood with `dev release publish`. README.md says how to release.
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Build and test the release without publishing it
+        description: Do everything except publish
         type: boolean
         default: true
 
@@ -17,109 +17,160 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    uses: ./.github/workflows/ci.yml
-
-  # Runs the program, so it has no right to publish.
-  pack:
-    needs: build
-    strategy:
-      matrix:
-        include:
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+  # Refuses before the long jobs what cannot work.
+  start:
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
         run: |
           echo "::error::Publish only from main."
           exit 1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: dev-${{ matrix.platform }}
-          path: dist
-      - name: Pack the tested program
-        working-directory: dist
+          persist-credentials: false
+      - name: Check that npm has the packages
         env:
-          PLATFORM: ${{ matrix.platform }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          # An artifact does not keep the mode of a file.
-          chmod 755 dev
-          version="$(./dev --version)"
-          version="${version#dev }"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Not a version: $version"
+          if problem="$(scripts/check-npm.sh 2>&1)"; then exit; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::This could not be published. $problem"
+          else
+            echo "::error::$problem"
             exit 1
           fi
-          mkdir archive
-          tar -czf "archive/dev-$version-$PLATFORM.tar.gz" dev THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT
+
+  build:
+    needs: start
+    uses: ./.github/workflows/ci.yml
+
+  # Packs the tested programs once. The later jobs test and publish these files.
+  pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-linux-x86_64
+          path: dist/x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-linux-arm64
+          path: dist/arm64
+      - run: scripts/pack-release.sh dist
+      - run: cat dist/release/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-${{ matrix.platform }}
-          path: dist/archive
+          name: release
+          path: |
+            dist/release
+            dist/npm
+          retention-days: 30 # As long as GitHub allows a job of this run to run again.
           if-no-files-found: error
 
-  package:
+  install:
+    name: Install from npm packages (${{ matrix.platform }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Install without a network
+        run: |
+          version="$(scripts/version.sh)"
+          npm install --global --offline --no-audit --no-fund --prefix "$RUNNER_TEMP/npm" \
+            "dist/npm/convesoft-dev-$version.tgz" "dist/npm/convesoft-dev-$PLATFORM-$version.tgz"
+          [ "$("$RUNNER_TEMP/npm/bin/dev" --version)" = "dev $version" ]
+      - run: DEV="$RUNNER_TEMP/npm/bin/dev" scripts/test.sh test_processes
+
+  # The steps of the job publish, without the right to publish.
+  rehearse:
     needs: pack
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.package.outputs.version }}
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The notes need every commit and tag.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: archive-*
-          path: release
-          merge-multiple: true
-      - id: package
-        name: Check that both programs have one version
-        working-directory: release
-        run: |
-          version="$(echo dev-*-linux-x86_64.tar.gz)"
-          version="${version#dev-}"
-          version="${version%-linux-x86_64.tar.gz}"
-          expected="$(printf '%s\n' "dev-$version-linux-arm64.tar.gz" "dev-$version-linux-x86_64.tar.gz")"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$(LC_ALL=C ls -A)" != "$expected" ]; then
-            echo "::error::Not one archive of the same version for each platform: $(echo *)"
-            exit 1
-          fi
-          sha256sum dev-*.tar.gz | tee SHA256SUMS
-          echo "version=$version" >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
           name: release
-          path: release
-          if-no-files-found: error
+          path: dist
+      - name: Unpack the tested program
+        run: |
+          (cd dist/release && sha256sum -c SHA256SUMS)
+          mkdir dist/program
+          tar -xzf dist/release/dev-*-linux-x86_64.tar.gz -C dist/program
+      - run: scripts/publish-npm.sh "$(scripts/version.sh)" dist/npm --dry-run
+      - if: ${{ github.ref == 'refs/heads/main' }}
+        run: dist/program/dev release publish --dry-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: ${{ github.ref != 'refs/heads/main' }}
+        run: echo "::notice::Skipped dev release publish --dry-run, because dev releases only commits on main."
 
+  # The only job that can write. It runs only programs and scripts of main.
   publish:
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
-    needs: package
+    needs: [install, rehearse]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30 # npm can take minutes to show each package.
+    environment: release
     permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: v${{ needs.package.outputs.version }}
+      contents: write # The tag and the GitHub release
+      id-token: write # Trusted Publishing of npm
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The notes need every commit and tag. The credentials stay, to push the tag.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26 # Trusted Publishing needs npm 11.5.1 or later.
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
-          path: release
-      # The tag reserves the version for the tested commit before anything is public. GitHub refuses
-      # a second tag with that name. If this job failed later, a rerun finds its own tag.
-      - name: Tag the tested commit
+          path: dist
+      - name: Unpack the tested program
         run: |
-          if ! gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent; then
-            tagged="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)"
-            if [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "::error::$TAG names the commit $tagged. Raise the version in dev/help.blood."
-              exit 1
-            fi
-          fi
-      - name: Publish the release
-        run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes release/*
+          (cd dist/release && sha256sum -c SHA256SUMS)
+          mkdir dist/program
+          tar -xzf dist/release/dev-*-linux-x86_64.tar.gz -C dist/program
+      - run: dist/program/dev release publish
+        env:
+          GH_TOKEN: ${{ github.token }}

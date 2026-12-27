@@ -23,3 +23,12 @@ run = "scripts/build.sh dist"
 
 [task.install]
 run = "scripts/install.sh"
+
+# scripts/pack-release.sh writes the files in dist/ from the programs for both processors. Only the
+# workflow release.yml has them, so it runs `dev release publish`.
+[release]
+tag = "v{version}"
+read_version = "scripts/version.sh"
+set_version = "scripts/version.sh {version}"
+publish = "scripts/publish-npm.sh {version} dist/npm"
+assets = ["dist/release/dev-*-linux-x86_64.tar.gz", "dist/release/dev-*-linux-arm64.tar.gz", "dist/release/SHA256SUMS"]

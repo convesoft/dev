@@ -6,7 +6,8 @@ CDPATH='' cd -- "$(dirname -- "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
 rm -rf reports
 mkdir reports
-blood pkg fetch
+# A named test of a built program needs no Blood, such as in the workflow of a release.
+[ $# -gt 0 ] && [ -n "${DEV:-}" ] || blood pkg fetch
 [ $# -eq 0 ] || exec python3 dev/tests/run.py "$@"
 if ! blood test --json >reports/blood.json; then
 	# The report is hard to read, so this shows the failure again as text.
