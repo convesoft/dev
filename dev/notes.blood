@@ -323,12 +323,23 @@ fn marker_of(text: str) -> Option<str> {
     if fits { .Some(text[0..end + 1].clone()) } else { .None }
 }
 
-/// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>`.
+/// Whether `line` names a person with an address, such as `Signed-off-by: Name <address>` or
+/// `Cc: Name <address>, Name <address>`.
 fn names_person(line: str) -> bool {
     let end = line.find(":") catch { NotFound { .. } => return false }
     for c in line[0..end].chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
-    let address = line.split("<")
-    std.text.ascii_lower_str(line[0..end].clone()).ends_with("-by") && address.len() == 2 && address[1].contains("@") && address[1].trim().ends_with(">")
+    let parts = line.split("<")
+    for part in parts.slice(1, parts.len()) { if part.split(">")[0].contains("@") && part.contains(">") { return true } }
+    false
+}
+
+/// Whether the line `at`, which starts a paragraph, is a heading because the next one underlines it.
+fn is_underlined(lines: Vec<str>, at: u64) -> bool {
+    if at + 1 >= lines.len() || column(lines[at]) > 3 || column(lines[at + 1]) > 3 { return false }
+    let text = plain(lines[at])
+    let below = plain(lines[at + 1])
+    if text.is_empty() || marker_of(text).is_some() || fence_of(text).is_some() || !(below.starts_with("===") || below.starts_with("---")) { return false }
+    run_at(below, 0) == below.len()
 }
 
 /// The end of the code without a fence that goes on in the line `at`. Its lines start at the column `from`
@@ -363,7 +374,7 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
     let open = false
     let gap = !out.is_empty()
     let at = first
-    while at < lines.len() && (at == first || !ends_explanation(lines[at])) {
+    while at < lines.len() && (at == first || !(ends_explanation(lines[at]) || (!open && is_underlined(lines, at)))) {
         let line = if at == first { lines[at][BREAKING[0].len()..lines[at].len()].trim() } else { lines[at].clone() }
         let text = plain(line)
         at += 1
@@ -438,7 +449,7 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
 /// What the message of a breaking change says after the words for it, as lines below its item.
 // @mara implements REQ-RELEASE-NOTES
 fn explanation(message: str) -> str {
-    let lines = message.trim().lines()
+    let lines = std.text.trim_start(message).lines()
     let out: Vec<str> = []
     let at: u64 = 1
     while at < lines.len() { at = if names_breaking(lines[at].replace("\r", "")) { push_explanation(mut out, lines, at) } else { at + 1 } }

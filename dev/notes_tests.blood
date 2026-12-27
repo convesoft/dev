@@ -159,8 +159,12 @@ test "the text of a breaking change ends where its explanation ends" {
         assert below("BREAKING CHANGE: b\n\n$end\n\nd") == "\n\n  b"
         assert below("BREAKING CHANGE: b\r\n$end\r\nd") == "\n\n  b"
     }
-    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>", "Signed-Off-By:\tC <c@x.y>  "] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
-    for (line, shown) in [("Stand-by: c", "Stand-by: c"), ("group-by: @c", "group-by: @&#8203;c"), ("a by: C <c@x.y>", "a by: C \\<c@&#8203;x.y\\>"), ("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
+    for end in ["Signed-off-by: C <c@x.y>", "reviewed-by: C <c@x.y>", "Signed-Off-By:\tC <c@x.y>  ", "Cc: C <c@x.y>", "Reviewed-by: C <c@x.y> (d)", "Reviewed-by: C <c@x.y>, D <d@x.y>"] { assert below("BREAKING CHANGE: b\n$end\nd") == "\n\n  b" }
+    for line in ["===", "-----"] {
+        assert below("BREAKING CHANGE: b\n\nc\n$line\n\nd") == "\n\n  b"
+        assert below("BREAKING CHANGE: b\n\n- c\n\nd\n$line\n\ne") == "\n\n  b\n\n  - c"
+    }
+    for (line, shown) in [("Stand-by: c", "Stand-by: c"), ("group-by: @c", "group-by: @&#8203;c"), ("Usage: c <d>", "Usage: c \\<d\\>"), ("a by: C <c@x.y>", "a by: C \\<c@&#8203;x.y\\>"), ("#12 c", "#12 c"), ("####### c", "\\#\\#\\#\\#\\#\\#\\# c"), ("--", "\\--"), ("--- c", "\\--- c"), ("Refs: c", "Refs: c")] {
         assert below("BREAKING CHANGE: b\n$line\nd") == "\n\n  b\n  $shown\n  d"
     }
 }
@@ -214,6 +218,8 @@ test "code in an explanation keeps its indentation" {
         ("b\tc `d\te`", "b c `d\te`"),
         // A heading ends the item, and with it the block that nothing closes.
         ("b\n\n- c\n  ```\n  d\n\n## e\n\n```\nf\n```", "b\n\n  - c\n    \\`\\`\\`\n    d"),
+        // Also at the end of the message.
+        ("b\n\n    c \n", "b\n\n  ```\n  c \n  ```"),
         // Four blanks are only a wide gap.
         ("b\n\n-    c\n     d", "b\n\n  - c\n    d"),
         // Invisible characters before the sign.
