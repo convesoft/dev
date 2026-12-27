@@ -18,7 +18,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 `dev checks` runs all three. `dev doctor` names the programs that are missing, except Blood, because the scripts also find it in `~/.blood/bin`.
 
-They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `~/.cache/dev-lint`.
+They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `mara code add blood` and `mara code add python` once per machine to fetch the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `dev-lint` below `$XDG_CACHE_HOME`, or `~/.cache` without it.
 
 `dev build` builds the static program of a release in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests it, as CI does.
 
