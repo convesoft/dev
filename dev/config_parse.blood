@@ -299,7 +299,7 @@ fn check_extensions(value: toml.Value) fails { Invalid } {
         check_name("extension", "[extension]", entry.key)?
         let at = "extension.${entry.key}"
         if entry.key.contains("/") || is_own_command(entry.key) { fail invalid(at, "cannot be the name of an extension. It is a command of dev or has a \"/\".") }
-        if !(entry.value is .Table(_)) { fail invalid(at, "must be a table, such as [$at].") }
+        if !(entry.value is .Table(_)) { fail invalid(at, "must be a table, such as { key = \"value\" }.") }
     }
 }
 
