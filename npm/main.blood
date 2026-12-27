@@ -6,7 +6,7 @@ const HELP: str = """
       dev-npm init [--dry-run]
       dev-npm pack VERSION DIRECTORY
       dev-npm publish VERSION DIRECTORY [--dry-run]
-      dev-npm check NAME...
+      dev-npm check [NAME...]
       dev-npm verify VERSION [NAME...]
 
     init     Creates the packages in dev.toml that npm lacks, and lets the workflow of the repository
@@ -18,7 +18,8 @@ const HELP: str = """
              goes up after npm shows those of the others that it depends on. It is safe to repeat: it
              skips a package that npm already has, and stops if npm has it with other content.
              With --dry-run, it only shows what it would publish.
-    check    Fails and names the packages that npm does not have.
+    check    Fails and names the packages that npm does not have. Without a NAME, it checks each package in
+             dev.toml, also those for each platform.
     verify   Installs VERSION of each package from npm into an empty folder, and starts its commands with
              --version. Node loads a package without a command. Without a NAME, it checks each package
              in dev.toml. It waits up to 30 minutes until npm shows VERSION.
@@ -27,7 +28,7 @@ const HELP: str = """
       --help     Shows this text
       --version  Shows the version
 
-    Settings in dev.toml. publish, check, and verify with a NAME need none:
+    Settings in dev.toml. publish, and check and verify with a NAME, need none:
       [extension.npm]
       client = "pnpm"          # what publish, check and verify use. The default is npm
       workflow = "release.yml" # the file in .github/workflows that publishes
@@ -98,7 +99,6 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         }
         "check" => {
             if dry_run { fail usage("check has no --dry-run.") }
-            if given.is_empty() { fail usage("check needs the name of a package.") }
             check_names(given)?
             .Check { names: given }
         }
@@ -132,7 +132,7 @@ fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process,
         .Init { dry_run } => init(settings_of(cwd)?, dry_run)?,
         .Pack { version, directory } => pack(settings_of(cwd)?, version, place_on_disk(std.path.join(cwd, directory))?)?,
         .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,
-        .Check { names } => check(settings_of(cwd)?.client, names)?,
+        .Check { names } => check(settings_of(cwd)?, names)?,
         .Verify { version, names } => verify(settings_of(cwd)?, version, names)?,
     }
 }

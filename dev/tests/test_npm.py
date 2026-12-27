@@ -696,6 +696,25 @@ class Publish(NpmTest):
         self.assertIn(f"Cannot read {NAMES[1]} on npm: it answered with 503", ran.stderr)
 
     # @mara verifies REQ-NPM-ASK
+    def test_check_without_a_name_takes_the_packages_in_dev_toml(self):
+        ran = self.run_program("check")
+        self.assertEqual((ran.returncode, self.calls()), (1, []))
+        self.assertIn("dev.toml names no package. Name them after check", ran.stderr)
+        package = '[[extension.npm.package]]\nname = "{}"\n'
+        platforms = 'platforms = ["linux-x64", "linux-arm64"]\nprogram = "dist/{platform}/tool"\n'
+        (self.repository / "dev.toml").write_text("format = 1\n" + package.format("@me/tool") + platforms + package.format("library"))
+        names = ["@me/tool-linux-x64", "@me/tool-linux-arm64", "@me/tool", "library"]
+        ran = self.run_program("check")
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn(f"npm does not have {' '.join(names)} yet", ran.stderr)
+        # Names replace those in dev.toml.
+        self.assertIn("npm does not have other yet", self.run_program("check", "other").stderr)
+        for name in names:
+            self.put(name, "0.0.0", "bootstrap")
+        ran = self.run_program("check")
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+
+    # @mara verifies REQ-NPM-ASK
     # @mara verifies REQ-NPM-PUBLISH
     def test_old_answer_of_the_client_does_not_count(self):
         """npm has an answer in its cache for each question, and the registry fails from then on."""
@@ -777,7 +796,6 @@ class Publish(NpmTest):
         cases = [
             ((), "A command is missing."),
             (("upload",), "Not a command: upload"),
-            (("check",), "check needs the name of a package."),
             (("check", "a", "b/c"), "Not the name of a package: b/c"),
             (("check", "a", "--dry-run"), "check has no --dry-run."),
             (("publish", "1.2.3"), "publish needs VERSION and DIRECTORY."),

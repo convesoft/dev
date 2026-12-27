@@ -38,7 +38,7 @@ pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 
 
 Tried on 2026-12-27 against a registry on the same machine: pnpm 12.1 and 12.31 publish a tarball with these options, also from a workspace whose settings name another registry. `pnpm publish` with Trusted Publishing is untried.
 
-`dev-npm verify` installs a published version and tries it. The job `verify` of `release.yml` runs it for both processors after publishing, with the program of the same release. The tag and the GitHub release exist by then and stay, also if it fails.
+`dev-npm verify` installs a published version and tries it. The job `verify` of `release.yml` runs it for both processors after publishing, with the programs that `.github/tools` pins. The tag and the GitHub release exist by then and stay, also if it fails.
 
 npm 10 and 11 run every install script. So `verify` installs with `--ignore-scripts`, and `npm rebuild NAME@VERSION` then runs those of the checked package. npm 12 also needs the package in `allowScripts` of `package.json`. pnpm takes the same from `allowBuilds`, and refuses a version of the last day without `minimumReleaseAge: 0`. A pnpm that does not know `PNPM_CONFIG_HOME`, such as 12.1, can still send a login that `pnpm login` saved.
 
@@ -57,7 +57,7 @@ With `ignore-scripts=true` in `.npmrc`, `--allow-scripts` alone changes nothing.
 
 `npx` of npm 10 and 11 runs the script. That of npm 12 needs `--allow-scripts`, and keeps a blocked installation in its cache, where the option no longer helps. `pnpm dlx` allows the script of the package that it starts.
 
-npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check NAME...` fails until all of them exist, and the workflow `release.yml` runs it first.
+npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` creates the missing packages of a repository and names its workflow as their publisher, with one login. `dev-npm check` fails until all of them exist, and the workflow `release.yml` runs it first.
 
 ## Requirements
 
@@ -142,6 +142,8 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 
 `dev-npm` asks `registry.npmjs.org` through the `view` and `dist-tag ls` of npm or pnpm. No file with settings and no variable changes the registry that it asks, and no answer from a cache counts, also not while the registry cannot be reached. Only the answer that the registry does not have a package counts as a missing one, so a package without the dist-tag `latest` is not missing. A dist-tag counts also while the registry does not show its version. A package that was unpublished, a refusal, an answer that is not readable, an error that the registry sends with success, and a failed connection are errors. An error that can pass is tried again, four times in all, with pauses of 1, 2 and 4 seconds.
 
+`dev-npm check [NAME...]` fails if the registry lacks one of the named packages, and names those that it lacks. Without a name, it checks every package that `dev.toml` declares, also those for each platform. It is an error if there is none.
+
 ---
 
 <a id="01MAW6EWG88VDQYRBEVFAAMTP1"></a>
@@ -176,7 +178,7 @@ With `"pnpm"`, every question and every upload of `publish` and `check` goes thr
 
 Every path starts at the folder of `dev.toml` and names something inside it. Only `from` can also be `.`, the folder itself. `{platform}` in `program` and `platform_files` is the name of the platform. The last part of `program` is the name of the command, also with `.exe` at its end, so it holds no `{platform}`.
 
-Two packages with the same name are an error, and so is any other key or value. `launcher`, `program` and `platform_files` need `platforms`, and `launcher` needs `program`. Only `launcher = "node"` can have a platform for Windows. The message names the place. `publish` and `check` work without these keys, and refuse wrong ones too.
+Two packages with the same name are an error, and so is any other key or value. `launcher`, `program` and `platform_files` need `platforms`, and `launcher` needs `program`. Only `launcher = "node"` can have a platform for Windows. The message names the place. `publish`, and `check` with names, work without these keys, and refuse wrong ones too.
 
 ---
 
