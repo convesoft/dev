@@ -4,12 +4,13 @@ namespace dev.execute
 /// The exit status of an exclusive task that cannot run alone now: `EX_TEMPFAIL`.
 const BUSY: u8 = 75
 
-/// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`.
+/// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
+/// directory of the caller, `PWD` stays, because it can name that directory through a link.
 // @mara implements REQ-TASK-ENV
 fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
     for variable in declared { own.insert(variable.name.clone(), variable.value.clone()) }
-    own.insert("PWD", cwd.clone())
+    if cwd != "." { own.insert("PWD", cwd.clone()) }
     let out: Vec<std.bytes.Bytes> = []
     for entry in dev.process.inherited() {
         let replaced = false

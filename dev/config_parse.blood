@@ -184,7 +184,7 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     check_name("task", "[task]", name)?
     let at = "task.$name"
     // @mara implements REQ-RESERVED-NAMES
-    if name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" {
+    if name is "init" | "setup" | "cleanup" | "doctor" | "exec" | "list" | "status" | "release" {
         fail invalid(at, "has the name of a command of dev. Rename the task.")
     }
     let settings = no_settings()

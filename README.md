@@ -42,6 +42,7 @@ dev checks                     # everything it needs, with a list of results
 dev checks --plan              # what that would run
 dev test --affected            # only if something changed since the remote's default branch
 dev test --affected --base main  # the same for another branch, or without a remote
+dev exec cargo test slots      # any command, in the queue of this machine
 dev status                     # what runs and waits on this machine
 dev setup                      # prepares a new checkout
 dev doctor                     # names the programs of [doctor] that are missing
@@ -97,6 +98,15 @@ slots = 4  # tasks that run at once
 ```
 
 A task with `weight = "exclusive"`, such as a benchmark, waits until it is alone. One with `weight = "light"` never waits. The other settings are in [docs/queue.mara.md](docs/queue.mara.md).
+
+`dev exec` puts any other command in the same queue, also in a repository without `dev.toml`. Use the task if the repository has one:
+
+```sh
+dev exec cargo test slots
+dev exec --exclusive cargo bench
+```
+
+`dev exec npm test` runs npm in the queue, while `dev npm` starts the [extension](docs/adapters.mara.md) `dev-npm`.
 
 `dev status` shows what runs and waits. Without a settings file, there is no queue and every task runs at once.
 

@@ -13,6 +13,7 @@ pub fn general() -> str {
       dev TASK [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
       dev TASK --plan [--json] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
       dev TASK --affected [--base REVISION] [--plan [--json]] [--variant NAME[,NAME...]] [ARGUMENT...]
+      dev exec [--exclusive] COMMAND [ARGUMENT...]
       dev list [--json]
       dev status [--json]
       dev setup
@@ -24,6 +25,9 @@ pub fn general() -> str {
       dev --version
 
     A task that runs only as a variant takes the name without the flag: dev TASK NAME[,NAME...]
+
+    dev exec runs any command in the queue of this machine. Use the task if the repository has one.
+    dev exec npm test runs npm in the queue, while dev npm starts the extension dev-npm.
 
     Everything after -- goes to the task unchanged. Every command accepts --help.
 
@@ -41,6 +45,7 @@ pub fn general() -> str {
       dev build --variant release --plan
       dev test --affected --base main
       dev test -- --verbose
+      dev exec cargo test slots
     """
 }
 
@@ -56,11 +61,32 @@ pub fn list() -> str {
 }
 
 // @mara implements REQ-HELP
+pub fn exec() -> str {
+    """
+    Run any command in the queue of this machine, in this directory and also without a dev.toml.
+
+    Use the task if the repository has one, because it has the right weight and variables.
+    dev exec npm test runs npm in the queue, while dev npm starts the extension dev-npm.
+
+    The command takes a shared slot. Without the settings file ~/.config/dev/config.toml, there is no
+    queue and it runs at once. Every word from the command on is passed unchanged.
+
+    Usage: dev exec [--exclusive] [--] COMMAND [ARGUMENT...]
+
+      --exclusive  Wait until no other queued command runs, for example for a benchmark
+
+    Examples:
+      dev exec cargo test slots
+      dev exec --exclusive cargo bench
+    """
+}
+
+// @mara implements REQ-HELP
 pub fn status() -> str {
     """
     Show the commands that run in the queue of this machine or wait for a slot, from every checkout.
 
-    Tasks of weight shared and exclusive use this queue if the machine has a settings file,
+    Tasks of weight shared and exclusive and dev exec use this queue if the machine has a settings file,
     ~/.config/dev/config.toml. The waiting commands are in the order in which they start.
 
     Usage: dev status [--json]

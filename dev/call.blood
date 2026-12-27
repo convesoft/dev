@@ -13,7 +13,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -60,6 +60,8 @@ pub fn read(raw: Vec<std.bytes.Bytes>) -> Vec<str> fails { Usage } {
 pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if words.is_empty() || words[0] == "--help" { return .Help { topic: .None } }
     if words.len() == 1 && words[0] == "--version" { return .Version }
+    // Before the search for --help, which can belong to the command.
+    if words[0] == "exec" { return parse_exec(words)? }
     for word in words[1..words.len()] {
         if word == "--" { break }
         if word == "--help" { return .Help { topic: .Some(words[0].clone()) } }
@@ -82,6 +84,26 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if words.len() == 1 { return .List { json: false } }
     if words.len() == 2 && words[1] == "--json" { return .List { json: true } }
     fail Usage { message: "list accepts only --json. Call: dev list --json" }
+}
+
+/// Reads the words of `dev exec`. The first word that is no flag, or the one after `--`, starts the
+/// command, and `dev` reads nothing from there on.
+// @mara implements REQ-EXEC
+fn parse_exec(words: Vec<str>) -> Request fails { Usage } {
+    let exclusive = false
+    let first: u64 = 1
+    while first < words.len() && words[first].starts_with("-") {
+        let flag = words[first].clone()
+        first += 1
+        match flag {
+            "--" => break,
+            "--help" => return .Help { topic: .Some("exec") },
+            "--exclusive" => exclusive = true,
+            _ => fail Usage { message: "exec does not accept ${to_shell([flag])}. It accepts --exclusive before the command, for example: dev exec --exclusive cargo bench" },
+        }
+    }
+    if first == words.len() || words[first].is_empty() { fail Usage { message: "exec needs a command, for example: dev exec cargo test" } }
+    .Exec { words: words.slice(first, words.len()), exclusive }
 }
 
 /// Reads the words of `dev release`.

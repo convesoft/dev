@@ -44,6 +44,7 @@ pub fn main() -> u8 {
                 // Help about `dev` itself also works outside a repository.
                 .Help { topic: .None } => show(dev.help.general()),
                 .Help { topic: .Some("list") } => show(dev.help.list()),
+                .Help { topic: .Some("exec") } => show(dev.help.exec()),
                 .Help { topic: .Some("status") } => show(dev.help.status()),
                 .Help { topic: .Some("setup") } => show(dev.help.setup()),
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
@@ -53,6 +54,7 @@ pub fn main() -> u8 {
                 .Version => show("dev ${dev.help.VERSION}"),
                 .List { json } => show(if json { dev.list.json(declared()?) } else { dev.list.text(declared()?) }),
                 .Status { json } => show(dev.status.show(json)?),
+                .Exec { words, exclusive } => dev.execute.run(dev.plan.exec(std.sys.cwd()?, words, exclusive))?,
                 .Setup { undo } => {
                     let config = declared()?
                     // @mara implements REQ-SETUP
