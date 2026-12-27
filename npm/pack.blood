@@ -396,10 +396,33 @@ fn has_pattern(path: str) -> bool {
     false
 }
 
+/// Whether the package has what `one` in the field `key` names. For a pattern, at least something must be where it
+/// begins.
+// @mara implements REQ-NPM-PACK-CHECKS
+fn holds_named(stage: Stage, key: str, one: str) -> bool {
+    if has_pattern(one) {
+        let start = start_of(one)
+        if start.is_empty() { return true }
+        for known in stage.files.keys_view() { if known.starts_with(start) { return true } }
+        return false
+    }
+    let path = std.text.join([part.clone() for part in one.split("/") if !part.is_empty() && part != "."], "/")
+    if path is "" | "package.json" || stage.files.contains(path) { return true }
+    if key is "main" | "module" { for end in [".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { if stage.files.contains("$path$end") { return true } } }
+    // Only bundlers, unpkg.com and TypeScript read these fields, and they add an ending such as `.jsx` or `.d.ts`.
+    let is_open = key is "browser" | "unpkg" | "typesVersions" | "es2015" | "esnext" | "umd:main"
+    if is_open || key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { if known.starts_with("$path/") || (is_open && known.starts_with("$path.")) { return true } } }
+    false
+}
+
+fn not_held(stage: Stage, file: str, key: str, one: str) -> Failure {
+    if has_pattern(one) { failure("${stage.name} has nothing for $one, which \"$key\" in $file names. Was it built?") } else { failure("${stage.name} lacks $one, which \"$key\" in $file names. Was it built?") }
+}
+
 /// Refuses a package whose `package.json` names a file that it lacks, such as one that nobody built.
 // @mara implements REQ-NPM-PACK-CHECKS
 fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failure } {
-    for key in ["files", "main", "module", "types", "typings", "bin", "exports", "imports", "browser", "unpkg"] {
+    for key in ["files", "main", "module", "types", "typings", "bin", "exports", "imports", "browser", "unpkg", "es2015", "esnext", "umd:main"] {
         let named: Vec<str> = []
         let value = manifest.get(key) ?? .Null
         texts_in(value, mut named)
@@ -408,19 +431,17 @@ fn check_named(stage: Stage, manifest: std.json.Value, file: str) fails { Failur
         for one in named {
             // An export can also lead to another package, and can write a letter as `%20`.
             if one.starts_with("!") || one.contains("%") || (is_mixed && !one.starts_with("./")) { continue }
-            if has_pattern(one) {
-                // At least something must be where the pattern begins.
-                let start = start_of(one)
-                let found = start.is_empty()
-                for known in stage.files.keys_view() { found = found || known.starts_with(start) }
-                if !found { fail failure("${stage.name} has nothing for $one, which \"$key\" in $file names. Was it built?") }
-                continue
-            }
-            let path = std.text.join([part.clone() for part in one.split("/") if !part.is_empty() && part != "."], "/")
-            let found = path is "" | "package.json"
-            for end in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] { found = found || (stage.files.contains("$path$end") && (end.is_empty() || key is "main" | "module" | "browser")) }
-            if key is "files" | "exports" | "imports" { for known in stage.files.keys_view() { found = found || known.starts_with("$path/") } }
-            if !found { fail failure("${stage.name} lacks $one, which \"$key\" in $file names. Was it built?") }
+            if !holds_named(stage, key, one) { fail not_held(stage, file, key, one) }
+        }
+    }
+    // TypeScript tries the places of each entry in turn, so one of them is enough.
+    for range in members_in(manifest.get("typesVersions") ?? .Null) {
+        for entry in members_in(range.value) {
+            let named: Vec<str> = []
+            texts_in(entry.value, mut named)
+            let found = named.is_empty()
+            for one in named { found = found || holds_named(stage, "typesVersions", one) }
+            if !found { fail not_held(stage, file, "typesVersions", named[0]) }
         }
     }
 }

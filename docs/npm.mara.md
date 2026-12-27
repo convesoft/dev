@@ -570,7 +570,7 @@ Rejected:
 
 `pack` puts the files of each package into a folder and lets the client make the tarball. It then unpacks each one and compares it with that folder, because npm leaves out some files without a word. How this works with pnpm is in [ADR-NPM-PACK-PNPM](#01MAWN3H0FGF4XQSXQW6T9FCXS).
 
-For `from`, npm itself says which files belong to the package. So `files`, `.npmignore` and the other rules of npm hold.
+For `from`, the client itself says which files belong to the package. So `files`, `.npmignore` and its other rules hold.
 
 Tried on 2026-12-27: npm 10.9, 11.21 and 12.2 pass the same tests, and pnpm 12.30 installs and starts all three launchers.
 

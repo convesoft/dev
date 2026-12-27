@@ -124,7 +124,7 @@ fn is_same_repository(before: std.json.Value, after: std.json.Value) -> bool {
     for i in 1..parts.len() {
         let left = parts[i - 1]
         let right = parts[i]
-        if (left.is_empty() || left.ends_with("/") || left.ends_with(":")) && (right.is_empty() || right.starts_with("/") || right.starts_with("#") || right.starts_with(".git")) { return true }
+        if (left.is_empty() || left.ends_with("/") || left.ends_with(":")) && (right.is_empty() || right.starts_with("/") || right.starts_with("#") || right.starts_with("?") || right.starts_with(".git")) { return true }
     }
     false
 }

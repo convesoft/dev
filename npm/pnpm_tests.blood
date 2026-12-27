@@ -34,6 +34,7 @@ test "pnpm may only make the changes that it makes for publishing" {
         (r#"{"repository": "me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#),
         (r#"{"repository": {"type": "git", "url": "https://github.com/me/tool/tree/main/a", "directory": "a"}}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git#main", "directory": "a"}}"#),
         (r#"{"repository": {"type": "git", "url": "git@github.com:me/tool.git"}}"#, r#"{"repository": {"type": "git", "url": "git+ssh://git@github.com/me/tool.git"}}"#),
+        (r#"{"repository": "https://github.com/me/tool?tab=readme-ov-file"}"#, r#"{"repository": {"type": "git", "url": "git+https://github.com/me/tool.git"}}"#),
         (r#"{"repository": "gist:abc"}"#, r#"{"repository": {"type": "git", "url": "git+https://gist.github.com/abc.git"}}"#),
         (r#"{"repository": "bitbucket:me/tool#semver:^1"}"#, r#"{"repository": {"type": "git", "url": "git+https://bitbucket.org/me/tool.git#semver:^1"}}"#),
         (r#"{"repository": "git+https://user@github.com/me/tool"}"#, r#"{"repository": {"type": "git", "url": "git+https://user@github.com/me/tool.git"}}"#),

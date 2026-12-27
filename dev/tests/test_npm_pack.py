@@ -238,6 +238,9 @@ class Pack(PackTest):
             ({"files": ["dist", "lib/**/*.js"]}, '@me/tool has nothing for lib/**/*.js, which "files"'),
             ({"exports": {"./*": "./lib/*.js"}}, '@me/tool has nothing for ./lib/*.js, which "exports"'),
             ({"imports": {"#help": "./dist/help.js"}}, '@me/tool lacks ./dist/help.js, which "imports"'),
+            ({"browser": {"./dist/index.js": "./dist/web"}}, '@me/tool lacks ./dist/web, which "browser"'),
+            ({"esnext": "dist/next.js"}, '@me/tool lacks dist/next.js, which "esnext"'),
+            ({"typesVersions": {"<5.0": {"*": ["ts4/*"]}}}, '@me/tool has nothing for ts4/*, which "typesVersions"'),
             ({"dependencies": {"near": "../near"}}, '@me/tool depends on near as "../near"'),
             ({"dependencies": {"near": "near-1.0.0.tgz"}}, '@me/tool depends on near as "near-1.0.0.tgz"'),
             ({"publishConfig": {"tag": "beta"}}, '@me/tool names the dist-tag "beta" in its package.json'),
@@ -249,7 +252,9 @@ class Pack(PackTest):
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(message, ran.stderr)
                 self.assertFalse(self.tarballs.exists())
-        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}}):
+        for fields in ({"main": "dist/index", "types": "dist/index.d.ts"}, {"main": "./dist", "exports": {"./x/*": "./dist/*.js", "./": "./dist/", "./y": "other", "./package.json": "./package.json"}, "imports": {"#one": "./dist/index.js", "#other": "other", "#folder": "./dist"}, "files": ["dist/@(index|cli).*", "!dist/**/*.map"], "dependencies": {"far": "https://example.org/far-1.0.0.tgz"}, "publishConfig": {"tag": "old"}},
+            {"browser": {"./dist/index.js": "./dist/index", "util": False, "fs": "other"}, "unpkg": "dist/index.js", "typesVersions": {"<5.0": {"*": ["ts4/*", "dist/*"], "one": ["dist/index"]}, "*": {}}},
+        ):
             with self.subTest(fields):
                 self.library(**fields)
                 self.packed()
