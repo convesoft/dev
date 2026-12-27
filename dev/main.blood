@@ -61,7 +61,7 @@ pub fn main() -> u8 {
                 .Exec { words, exclusive } => dev.execute.run(dev.plan.exec(std.sys.cwd()?, words, exclusive))?,
                 .Setup { undo } => {
                     let cwd = std.sys.cwd()?
-                    let ws = dev.projects.load(cwd) catch {
+                    let ws = dev.projects.load_scope(cwd, true) catch {
                         dev.checkout.Unknown { message } => {
                             let _ = dev.checkout.main_checkout(cwd)?
                             fail dev.checkout.Unknown { message }

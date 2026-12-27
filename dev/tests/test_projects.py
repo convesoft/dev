@@ -229,23 +229,48 @@ run = """sh -c 'trap "exit 27" TERM; : >../ready2; while :; do sleep 0.05; done'
 
     # @mara verifies REQ-PROJECT-FOUND
     def test_unreadable_directory_fails_discovery(self):
-        self.write("dev.toml", "format = 1\n")
+        self.write("dev.toml", 'format = 1\nexclude = ["ignored_closed/**"]\n[task]\nt = "echo ok"\n')
         self.write("closed/dev.toml", 'format = 1\n[doctor]\nprograms = ["no-such-program"]\n')
         os.chmod("closed", 0o000)
-        self.addCleanup(os.chmod, os.path.join(self.root, "closed"), 0o755)
-        ran = self.call("doctor")
-        self.assertEqual(ran.returncode, 2)
-        self.assertIn("cannot find projects", ran.stderr)
+        try:
+            ran = self.call("doctor")
+            self.assertEqual(ran.returncode, 2)
+            self.assertIn("cannot find projects", ran.stderr)
+        finally:
+            os.chmod("closed", 0o755)
+        shutil.rmtree("closed")
+
+        # An unreadable directory inside exclude and GIT_TRACE diagnostics must not break commands.
+        self.write("ignored_closed/dev.toml", "format = 1\n")
+        os.chmod("ignored_closed", 0o000)
+        self.addCleanup(os.chmod, os.path.join(self.root, "ignored_closed"), 0o755)
+        traced = {**os.environ, "GIT_TRACE": "1", "GIT_TRACE2": "1", "GIT_TRACE_PERFORMANCE": "1"}
+        self.assertEqual(self.ok("t", env=traced), "ok\n")
 
     # @mara verifies REQ-EXTENSION
     # @mara verifies REQ-PROJECT-FOUND
     def test_extension_dispatch_matches_excluded_fixture_and_ignores_unrelated_broken_project(self):
         self.write("dev.toml", 'format = 1\nexclude = ["fixtures/**"]\n[task]\nnpm = "echo root-npm"\n')
         self.write("fixtures/a/dev.toml", "format = 1\n")
-        self.write("web/dev.toml", 'format = 1\n[task]\nt = "echo web"\n')
+        self.write("web/dev.toml", 'format = 1\n[task]\nt = "echo web"\n[setup]\nrun = "true"\ncleanup = "true"\n')
         self.write("broken/dev.toml", "not valid toml =\n")
         self.assertEqual(self.ok("npm", cwd="fixtures/a"), "root-npm\n")
         self.assertEqual(self.ok("t", cwd="web"), "web\n")
+        self.ok("setup", cwd="web")
+        self.ok("cleanup", cwd="web")
+
+        # Extension must keep inherited SIGCHLD = SIG_IGN.
+        tools = os.path.join(self.base, "ext-tools")
+        os.makedirs(tools, exist_ok=True)
+        ext = pathlib.Path(tools, "dev-sigcheck")
+        ext.write_text("#!/usr/bin/env python3\nimport signal, sys\nprint(signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN)\n")
+        ext.chmod(0o755)
+        before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            ran = self.call("sigcheck", env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+        finally:
+            signal.signal(signal.SIGCHLD, before)
+        self.assertEqual((ran.returncode, ran.stdout.strip(), ran.stderr), (0, "True", ""))
 
     # @mara verifies REQ-PROJECT-SETTINGS
     def test_release_plan_in_project_uses_root_release_settings(self):

@@ -75,8 +75,10 @@ fn has_real_git(start: str) -> bool needs { std.sys.Fs } {
 /// The top directory of the Git working tree containing `here`, or `None` outside a Git working tree.
 fn git_top(here: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.checkout.Unknown } {
     if !has_real_git(here) { return .None }
-    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
-    let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`. Restore it on exit
+    // so extensions keep the caller's signal disposition.
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
     let inside = dev.checkout.ask(here, ["rev-parse", "--is-inside-work-tree"]) catch {
         dev.checkout.Refused { message } => fail dev.checkout.Unknown { message: "cannot find projects: $message" }
     }
@@ -92,6 +94,22 @@ fn git_top(here: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         std.sys.IoError { path, kind } => fail dev.checkout.Unknown { message: "cannot find projects: $path: $kind." }
     }
     .Some(resolved)
+}
+
+/// Checks stderr of `git ls-files` (run under `LC_ALL=C`) for unreadable directory warnings outside
+/// `excluded`. Tracing lines such as `GIT_TRACE=1` are ignored.
+fn check_unreadable(said: Vec<u8>, excluded: Vec<str>) fails { dev.checkout.Unknown } {
+    let prefix = "warning: could not open directory '"
+    for line in std.text.from_utf8_lossy(said).lines() {
+        let trimmed = line.trim()
+        if !trimmed.starts_with(prefix) { continue }
+        let rest = trimmed[prefix.len()..trimmed.len()].clone()
+        let end = rest.find("'") catch { NotFound { .. } => rest.len() }
+        let dir = rest[0..end].clone()
+        if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+        if !dir.is_empty() && dev.glob.excludes(excluded, dir) { continue }
+        fail dev.checkout.Unknown { message: "cannot find projects: $trimmed" }
+    }
 }
 
 /// Whether `raw_folder` has a valid UTF-8 ancestor prefix that is already excluded by `excluded`.
@@ -112,14 +130,14 @@ fn has_excluded_prefix(raw_folder: Vec<u8>, excluded: Vec<str>) -> bool {
 }
 
 /// Finds all non-ignored, non-submodule, non-excluded project folders below the Git root `top`.
-fn git_projects(top: str, excluded: Vec<str>) -> Vec<Project> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.config.Invalid, dev.checkout.Unknown } {
-    let got = dev.checkout.answer(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/dev.toml"]) catch {
+fn git_projects(top: str, excluded: Vec<str>) -> Vec<Project> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    let got = dev.checkout.answer_with(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(glob)**/dev.toml"], [("LC_ALL", "C")]) catch {
         dev.checkout.Refused { message } => fail dev.checkout.Unknown { message: "cannot find projects: $message" }
     }
     // Git warns on stderr and still exits 0 when a directory cannot be read, which could hide a project.
-    if !got.said.is_empty() {
-        fail dev.checkout.Unknown { message: "cannot find projects: ${std.text.from_utf8_lossy(got.said).trim()}" }
-    }
+    if !got.said.is_empty() { check_unreadable(got.said, excluded)? }
     let suffix = std.bytes.of_str("/dev.toml")
     let names: Vec<str> = []
     for raw in dev.checkout.fields(got.out) {
@@ -186,19 +204,31 @@ fn missing_config(start: str) -> dev.config.Invalid needs { std.sys.Env, std.sys
     dev.config.Invalid { message: "no dev.toml in $start or in a directory above it, up to $top. Create ${std.path.join(top, "dev.toml")}." }
 }
 
-/// Discovers and validates the root `dev.toml` and every project `dev.toml` in the repository of
-/// `start`. Root `[env]` variables are inherited by every project (with project `[env]` winning).
+/// Discovers and validates the root `dev.toml` and projects in the repository of `start`.
+/// When `only_current` is true and `start` is inside a project folder, only that project and the
+/// root are parsed, avoiding unrelated broken siblings.
 // @mara implements REQ-PROJECT-FOUND
 // @mara implements REQ-PROJECT-SETTINGS
-pub fn load(start: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+pub fn load_scope(start: str, only_current: bool) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = discover(start)? else { fail missing_config(start)? }
     let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
     let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
     let projects: Vec<Loaded> = []
     for project in found.projects {
+        if only_current {
+            if found.current is .Some(cur) && cur.name != project.name { continue }
+        }
         projects.push(Loaded { name: project.name.clone(), config: dev.config.load_project(project.root, shared)? })
     }
     Workspace { root: found.root, root_config, projects, current: found.current }
+}
+
+/// Discovers and validates the root `dev.toml` and every project `dev.toml` in the repository of
+/// `start`. Root `[env]` variables are inherited by every project (with project `[env]` winning).
+// @mara implements REQ-PROJECT-FOUND
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn load(start: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    load_scope(start, false)?
 }
 
 /// Loads only the root configuration (for `[env]`) and the active configuration for `start` (the
