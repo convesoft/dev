@@ -262,10 +262,27 @@ publish = ["company-internal"]
         self.assertEqual(self.registry.requests, [])
         self.assertEqual([c for c in self.read_calls() if c["argv"][0] == "publish"], [])
 
-        # Invalid DEV_VERSION fails cleanly even when explicit VERSION is given.
+        # Invalid, empty, or non-UTF-8 DEV_VERSION fails cleanly even when explicit VERSION is given.
         bad_fmt = self.run_publish("0.2.0", cwd=root, extra_env={"DEV_VERSION": "not-a-version"})
         self.assertNotEqual(bad_fmt.returncode, 0)
         self.assertIn("DEV_VERSION is not a valid version", bad_fmt.stderr)
+
+        empty_env = self.run_publish("0.2.0", cwd=root, extra_env={"DEV_VERSION": ""})
+        self.assertNotEqual(empty_env.returncode, 0)
+        self.assertIn("DEV_VERSION is empty", empty_env.stderr)
+
+        non_utf8_env = {os.fsencode(k): os.fsencode(v) for k, v in self.env.items()}
+        non_utf8_env[b"DEV_VERSION"] = b"\xff"
+        bad_utf8 = subprocess.run(
+            [os.environ["DEV_CARGO"], "publish", "0.2.0"],
+            cwd=root,
+            env=non_utf8_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(bad_utf8.returncode, 0)
+        self.assertIn("DEV_VERSION is not valid UTF-8", bad_utf8.stderr)
 
     # @mara verifies REQ-CARGO-PUBLISH
     def test_retries_transient_index_errors_and_refuses_malformed_or_403(self):
