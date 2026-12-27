@@ -13,6 +13,17 @@ An extension is something else: a program that the operator calls through `dev`.
 client = "pnpm"
 ```
 
+Later, a task can call an extension in place of a command. This version of `dev` refuses that:
+
+```toml
+[task.pack]
+extension = "npm"
+
+[task.publish]
+extension = "npm"
+needs = ["pack"]
+```
+
 ## Requirements
 
 ---
@@ -67,6 +78,23 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 
 `dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. `dev-npm` knows the keys in [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1) and [REQ-NPM-SETTINGS](npm.mara.md#01MAW7TN401KXABD6BEKPTWPAT). No such table changes what `dev` does, and it needs no installed program.
 
+---
+
+<a id="01MAWH1DHDDYXGGK5QWWBW564W"></a>
+
+### Call an extension from a task
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-EXTENSION-TASK |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
+
+A task can have `extension = "NAME"` in place of `run`. It runs the program `dev-NAME` with the name of the task as the first word, so `[task.pack]` with `extension = "npm"` runs `dev-npm pack`. In all else it is a task like any other: it can have `needs`, other tasks can need it, it waits in the queue, and `dev list` shows it.
+
+An installed program alone adds no task. If the program is missing, `dev doctor` names it, and the task fails before any step starts.
+
 ## Decisions
 
 ---
@@ -111,3 +139,17 @@ Rejected:
 - Extensions declared in `dev.toml`: a declared command is already a task, and an extension must also work outside a repository.
 - A settings file for each extension: the root of a repository would get one more file for each.
 - `dev` passing the settings to the program: it would have to do so in a format of its own, and a direct call of `dev-npm` would lack them.
+
+---
+
+<a id="01MAWH1DHDM229BZ6BKBRNDPGY"></a>
+
+### Name the extension in the task
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-EXTENSION-TASK |
+| Status | Draft |
+| Justifies | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
+
+`dev.toml` still shows everything that a repository can do, and no task in it has to call `dev` again. Rejected: tasks that appear because a program is installed, because they would differ between machines. Rejected: a list of extensions for the whole repository, and names such as `npm.publish` in `needs`, because both hide which task runs.
