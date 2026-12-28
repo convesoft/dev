@@ -1,6 +1,10 @@
 /// Plans a release of the whole repository.
 namespace dev.release
 
+/// One file whose version `dev release apply` updates directly.
+@derive(std.Eq, std.Show, std.Json)
+pub struct FileUpdate { pub file: str, pub from: str, pub to: str }
+
 /// The next release, and what makes it. `since` is the tag at which the notes start. `apply` and
 /// `publish` hold the steps that `dev release apply` and `dev release publish` run.
 pub struct Release {
@@ -9,6 +13,7 @@ pub struct Release {
     pub since: Option<str>,
     pub notes: str,
     pub apply: Vec<dev.plan.Step>,
+    pub file_updates: Vec<FileUpdate>,
     pub publish: Vec<dev.plan.Step>,
 }
 
@@ -23,7 +28,7 @@ fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message:
 
 /// The `[release]` section of `config`.
 pub fn section(config: dev.config.Config) -> dev.config.Release fails { dev.version.Refused } {
-    let .Some(found) = config.release else { fail refused("dev.toml declares no release. Add [release] with tag and read_version") }
+    let .Some(found) = config.release else { fail refused("dev.toml declares no release. Add [release] with tag and version or read_version") }
     found.clone()
 }
 
@@ -38,29 +43,115 @@ fn with_version(commands: Vec<dev.config.Command>, version: semver.Version) -> V
     [dev.config.Command { words: [word.replace(dev.version.PLACE, text) for word in command.words] } for command in commands]
 }
 
-fn reading(config: dev.config.Config, declared: dev.config.Release) -> dev.plan.Step {
-    dev.plan.own(config.root, "read_version", declared.read_version, config.env)
+fn ext_read_step(config: dev.config.Config, name: str) -> dev.plan.Step {
+    dev.plan.own(config.root, "read_version", [dev.config.Command { words: ["dev-$name", "version"] }], config.env)
 }
 
-/// The version that `read_version` prints.
-fn version_in(output: Vec<u8>) -> semver.Version fails { dev.version.Refused } {
+fn ext_write_step(config: dev.config.Config, name: str, version: semver.Version) -> dev.plan.Step {
+    dev.plan.own(config.root, "set_version", [dev.config.Command { words: ["dev-$name", "version", version.to_str()] }], config.env)
+}
+
+/// The version that `source` prints.
+fn version_in(source: str, output: Vec<u8>) -> semver.Version fails { dev.version.Refused } {
     let text = std.text.from_utf8_lossy(output).trim()
-    let found = dev.version.read(text) catch { dev.version.TooHigh {} => fail refused("the version $text from read_version ${dev.version.TOO_HIGH}") }
-    let .Some(version) = found else { fail refused("read_version must print only a semantic version such as 1.2.3, but it printed ${dev.call.to_shell([dev.notes.plain(text)])}") }
+    let found = dev.version.read(text) catch { dev.version.TooHigh {} => fail refused("the version $text from $source ${dev.version.TOO_HIGH}") }
+    let .Some(version) = found else { fail refused("$source must print only a semantic version such as 1.2.3, but it printed ${dev.call.to_shell([dev.notes.plain(text)])}") }
     version
 }
 
-/// The steps that write `version` into the manifest and read it again. There are none without `set_version`.
+/// The steps that write `version` into the manifest and read it again. There are none without
+/// `set_version` or an extension version source.
+// @mara implements REQ-RELEASE-VERSION
 fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version: semver.Version) -> Vec<dev.plan.Step> {
-    if declared.set_version.is_empty() { return [] }
-    let check = reading(config, declared)
-    check.after = [0]
-    [dev.plan.own(config.root, "set_version", with_version(declared.set_version, version), config.env), check]
+    match declared.version {
+        .Commands { read, set } => {
+            if set.is_empty() { return [] }
+            let check = dev.plan.own(config.root, "read_version", read, config.env)
+            check.after = [0]
+            [dev.plan.own(config.root, "set_version", with_version(set, version), config.env), check]
+        }
+        .Sources { items } => {
+            let writes: Vec<dev.config.Command> = []
+            let reads: Vec<dev.plan.Step> = []
+            for item in items {
+                let .Extension { name } = item else { continue }
+                writes.push(dev.config.Command { words: ["dev-$name", "version", version.to_str()] })
+                reads.push(ext_read_step(config, name))
+            }
+            if writes.is_empty() { return [] }
+            let steps: Vec<dev.plan.Step> = [dev.plan.own(config.root, "set_version", writes, config.env)]
+            for r in reads {
+                let step = r.clone()
+                step.after = [0]
+                steps.push(step)
+            }
+            steps
+        }
+    }
+}
+
+/// The files that `dev release apply` updates directly for `declared`.
+fn file_updates_of(declared: dev.config.Release, current: semver.Version, next: semver.Version) -> Vec<FileUpdate> {
+    let .Sources { items } = declared.version else { return [] }
+    let updates: Vec<FileUpdate> = []
+    let seen: Set<str> = Set.new()
+    for item in items {
+        let .FileLine { file, .. } = item else { continue }
+        if seen.contains(file) { continue }
+        let _ = seen.insert(file.clone())
+        updates.push(FileUpdate { file: file.clone(), from: current.to_str(), to: next.to_str() })
+    }
+    updates
+}
+
+/// Human-readable label for a `VersionSource`.
+fn source_label(source: dev.config.VersionSource) -> str {
+    match source {
+        .Extension { name } => "extension $name",
+        .FileLine { file, .. } => file.clone(),
+    }
+}
+
+/// Reads the version from all sources in `declared` using `signals`, checking that they agree.
+// @mara implements REQ-RELEASE-VERSION
+fn read_current(signals: dev.process.Signals, config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
+    match declared.version {
+        .Commands { read, .. } => version_in("read_version", dev.execute.output(signals, dev.plan.own(config.root, "read_version", read, config.env))?)?,
+        .Sources { items } => {
+            // Validate all file-line rules up front (including non-overlapping spans on the same file).
+            let file_versions = dev.version_file.check_file_versions(config.root, items)?
+            let file_idx: u64 = 0
+            let first: Option<(str, semver.Version)> = .None
+            for item in items {
+                let label = source_label(item)
+                let version = match item {
+                    .Extension { name } => version_in("dev-$name version", dev.execute.output(signals, ext_read_step(config, name))?)?,
+                    .FileLine { .. } => {
+                        let (_, v) = file_versions[file_idx].clone()
+                        file_idx += 1
+                        v
+                    }
+                }
+                if first is .Some((first_label, first_ver)) {
+                    if version != first_ver {
+                        fail refused("versions in [release].version disagree: $first_label has $first_ver, $label has $version")
+                    }
+                } else {
+                    first = .Some((label, version))
+                }
+            }
+            let .Some((_, chosen)) = first else { fail refused("[release].version has no sources") }
+            chosen
+        }
+    }
 }
 
 /// The version in the manifest.
+// @mara implements REQ-RELEASE-VERSION
 pub fn current(config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
-    version_in(dev.execute.output_of(reading(config, declared))?)?
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    read_current(signals, config, declared)?
 }
 
 /// The tag at which the notes of `version` start, if there is one. `known` is without `version`.
@@ -89,7 +180,11 @@ pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> 
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
         return Plan { current, outcome: .Never }
     }
-    if writes && declared.set_version.is_empty() { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
+    let can_write = match declared.version {
+        .Commands { set, .. } => !set.is_empty(),
+        .Sources { .. } => true,
+    }
+    if writes && !can_write { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
     let known = dev.history.read(config.root, declared.tag, .None)?
     let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
     let commits = dev.history.commits(config.root, known.head, last)?
@@ -100,6 +195,7 @@ pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> 
     let notes = notes(config.root, declared.tag, known, version)?
     let tag = tag_of(declared.tag, version)?
     let apply = apply_steps(config, declared, version)
+    let file_updates = file_updates_of(declared, current, version)
     let remote = known.remote ?? "origin"
     // `plan` also works before the repository has a remote on GitHub.
     let repo = dev.publish.repository(config.root, remote) ?? dev.github.Repo { host: "github.com", owner: "OWNER", name: "REPO" }
@@ -110,15 +206,49 @@ pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> 
         version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: remote.clone(), repo, notes: notes.clone(),
         latest: dev.publish.is_latest(version, known.there), files, args: [], tagged: false, here: .None, public: .None,
     })?
-    Plan { current, outcome: .Next { release: Release { version, tag, since, notes, apply, publish } } }
+    Plan { current, outcome: .Next { release: Release { version, tag, since, notes, apply, file_updates, publish } } }
 }
 
-/// Runs the steps of `release` that write its version, and checks that the manifest has it.
+/// Runs the steps of `release` that write its version, and checks that every version source has it.
 // @mara implements REQ-RELEASE-APPLY
-pub fn apply(release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
-    let found = version_in(dev.execute.output_after(release.apply[0], release.apply[1])?)?
-    if found == release.version { return }
-    fail refused("set_version did not write version ${release.version}: read_version still prints $found")
+// @mara implements REQ-RELEASE-VERSION
+pub fn apply(config: dev.config.Config, declared: dev.config.Release, release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    match declared.version {
+        .Commands { .. } => {
+            let found = version_in("read_version", dev.execute.output_after(release.apply[0], release.apply[1])?)?
+            if found == release.version { return }
+            fail refused("set_version did not write version ${release.version}: read_version still prints $found")
+        }
+        .Sources { items } => {
+            let signals = dev.process.watch()?
+            defer { dev.process.unwatch(signals) }
+            // Run extension writers first, stopping immediately on a signal or failure.
+            for item in items {
+                let .Extension { name } = item else { continue }
+                dev.execute.pass(signals, ext_write_step(config, name, release.version))?
+            }
+            if dev.process.arrived(signals) is .Some(received) {
+                if dev.process.is_interrupt(received.signal) { dev.process.interrupt(signals) }
+                fail dev.execute.Stopped { status: 128 + received.signal.to_u8() }
+            }
+            // Write all declared file-line updates atomically.
+            dev.version_file.apply_file_versions(config.root, items, release.version)?
+            // Confirm every source now reads back the planned version.
+            let found = read_current(signals, config, declared)?
+            if found == release.version { return }
+            fail refused("version update did not write version ${release.version}: manifest still has $found")
+        }
+    }
+}
+
+/// What `dev release apply` runs or writes, formatted for a person.
+pub fn show_apply(release: Release) -> str {
+    let parts: Vec<str> = []
+    if !release.apply.is_empty() { parts.push(dev.preview.text(release.apply)) }
+    for update in release.file_updates {
+        parts.push("write ${dev.call.to_shell([update.file.clone()])}: ${update.from} -> ${update.to}")
+    }
+    if parts.is_empty() { "nothing to run, because [release] has no set_version" } else { std.text.join(parts, "\n") }
 }
 
 /// What a release command says about a repository with the version 0.0.0.
@@ -154,7 +284,7 @@ pub fn text(plan: Plan) -> str {
     if idle(plan) is .Some(why) { return why }
     let .Next { release } = plan.outcome else { return "" }
     let start = if release.since is .Some(tag) { "since $tag" } else { "of the first release" }
-    let apply = if release.apply.is_empty() { "nothing to run, because [release] has no set_version" } else { dev.preview.text(release.apply) }
+    let apply = show_apply(release)
     """
     current version: ${plan.current}
     next version: ${release.version}
@@ -175,11 +305,22 @@ pub fn text(plan: Plan) -> str {
 
 /// The facts of `text`. Without a next release, `next` and `tag` are missing and the lists are empty.
 @derive(std.Json)
-struct Shown { current: str, next: Option<str>, tag: Option<str>, prerelease: bool, since: Option<str>, notes: str, apply: Vec<dev.preview.Step>, publish: Vec<dev.preview.Step> }
+struct Shown {
+    current: str,
+    next: Option<str>,
+    tag: Option<str>,
+    prerelease: bool,
+    since: Option<str>,
+    notes: str,
+    apply: Vec<dev.preview.Step>,
+    @std.Json(omit_empty)
+    write_files: Vec<FileUpdate>,
+    publish: Vec<dev.preview.Step>,
+}
 
 // @mara implements REQ-RELEASE-PLAN
 pub fn json(plan: Plan) -> str {
-    let shown = Shown { current: plan.current.to_str(), next: .None, tag: .None, prerelease: false, since: .None, notes: "", apply: [], publish: [] }
+    let shown = Shown { current: plan.current.to_str(), next: .None, tag: .None, prerelease: false, since: .None, notes: "", apply: [], write_files: [], publish: [] }
     match plan.outcome {
         .Never => {}
         .Nothing { last } => shown.since = .Some(last.clone()),
@@ -190,6 +331,7 @@ pub fn json(plan: Plan) -> str {
             shown.since = release.since.clone()
             shown.notes = release.notes.clone()
             shown.apply = [dev.preview.describe(step) for step in release.apply]
+            shown.write_files = release.file_updates.clone()
             shown.publish = [dev.preview.describe(step) for step in release.publish]
         }
     }

@@ -314,12 +314,12 @@ test "affected is refused with the variant to write instead" {
 test "the release section needs a tag and read_version" {
     let least = "[release]\ntag = \"v{version}\"\nread_version = \"a\"\n"
     let tag = dev.version.Pattern { before: "v", after: "" }
-    assert read(least)?.release == .Some(Release { tag, read_version: [command(["a"])], set_version: [], publish: [], assets: [] })
+    assert read(least)?.release == .Some(Release { tag, version: .Commands { read: [command(["a"])], set: [] }, publish: [], assets: [] })
     let full = read("${least}set_version = [\"b {version}\", \"c\"]\npublish = \"d 'e f'\"\nassets = [\"g/*\"]")?
-    assert full.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, read_version: [command(["a"])], set_version: [command(["b", "{version}"]), command(["c"])], publish: [command(["d", "e f"])], assets: ["g/*"] })
+    assert full.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, version: .Commands { read: [command(["a"])], set: [command(["b", "{version}"]), command(["c"])] }, publish: [command(["d", "e f"])], assets: ["g/*"] })
     refuses("release = 1", "release", "must be a table")
     refuses("[release]\nread_version = \"a\"", "release", "has no tag")
-    refuses("[release]\ntag = \"v{version}\"", "release", "has no read_version")
+    refuses("[release]\ntag = \"v{version}\"", "release", "has no version or read_version")
     refuses("[release]\ntag = \"v\"", "release.tag", "exactly once")
     refuses("[release]\ntag = \"-{version}\"", "release.tag", "for an option")
     refuses("${least}set_version = \"b\"", "release.set_version", "has no {version}")
@@ -327,6 +327,48 @@ test "the release section needs a tag and read_version" {
     refuses("${least}assets = [\"\"]", "release.assets", "empty entry")
     refuses("${least}files = []", "release", "\"files\"")
     refuses("$least[release.group.a]\nprojects = []", "release", "has the unknown key \"group\". This version of dev releases a repository as a whole")
+}
+
+// @mara verifies REQ-RELEASE-SECTION
+// @mara verifies REQ-RELEASE-VERSION
+test "the release section accepts version sources" {
+    let least = "[release]\ntag = \"v{version}\"\nread_version = \"a\"\n"
+    let ext = read("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\n")?
+    assert ext.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, version: .Sources { items: [.Extension { name: "cargo" }] }, publish: [], assets: [] })
+    let list = read("""
+        [release]
+        tag = "v{version}"
+        version = [
+            { file = "src/package.blood", line = 'version: "{version}"' },
+            { file = "src/command.blood", line = 'VERSION: str = "{version}"' },
+            { extension = "npm" },
+        ]
+    """)?
+    assert list.release == .Some(Release {
+        tag: dev.version.Pattern { before: "v", after: "" },
+        version: .Sources { items: [
+            .FileLine { file: "src/package.blood", before: "version: \"", after: "\"" },
+            .FileLine { file: "src/command.blood", before: "VERSION: str = \"", after: "\"" },
+            .Extension { name: "npm" },
+        ] },
+        publish: [],
+        assets: [],
+    })
+    refuses("${least}version = { extension = \"cargo\" }", "release.version", "cannot be combined with read_version or set_version")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\nset_version = \"b {version}\"", "release.version", "cannot be combined with read_version or set_version")
+    refuses("[release]\ntag = \"v{version}\"\nversion = []", "release.version", "is an empty list")
+    refuses("[release]\ntag = \"v{version}\"\nversion = {}", "release.version", "must be { extension =")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\", file = \"a\" }", "release.version", "cannot combine extension")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { extension = \"release\" }", "release.version.extension", "cannot be the name of an extension")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { extension = \"a/b\" }", "release.version.extension", "cannot be the name of an extension")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"a\" }", "release.version", "has file but no line")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { line = \"{version}\" }", "release.version", "has line but no file")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"../a\", line = \"{version}\" }", "release.version.file", "inside the directory")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"/etc/passwd\", line = \"{version}\" }", "release.version.file", "inside the directory")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"a\", line = \"no placeholder\" }", "release.version.line", "exactly once")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"a\", line = \"{version} {version}\" }", "release.version.line", "exactly once")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { file = \"a\", line = \"a\\n{version}\" }", "release.version.line", "single line")
+    refuses("[release]\ntag = \"v{version}\"\nversion = { unknown = \"x\" }", "release.version", "\"unknown\"")
 }
 
 // @mara verifies REQ-PROJECT-FOUND

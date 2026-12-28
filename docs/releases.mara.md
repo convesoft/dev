@@ -69,7 +69,16 @@ steps:
 
 Add the files that the job builds or downloads to `.gitignore`. Git ignores them then, and they do not count as changes. If a later push fixes the job of an unfinished release, that release still belongs to its own commit. So run the old job again, or check out the commit that `dev` prints. For a server with GitHub Enterprise, set `GH_HOST` to its name.
 
-Later, `publish` can name a task that each project declares for itself, and `version` replaces the two scripts. This version of `dev` refuses both forms:
+`version` in `[release]` replaces `read_version` and `set_version`:
+
+```toml
+# dev.toml at the root
+[release]
+tag = "v{version}"
+version = { extension = "cargo" }
+```
+
+Later, `publish` can also name a task that each project declares for itself. This version of `dev` still refuses `publish = { task = ... }`:
 
 ```toml
 # dev.toml at the root
@@ -140,7 +149,7 @@ dev release publish                       # every version that is not published 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`[release]` accepts `tag`, `read_version`, `set_version`, `publish` and `assets`, and needs the first two. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
+`[release]` accepts `tag`, `version`, `read_version`, `set_version`, `publish` and `assets`, and needs `tag` and either `version` or `read_version`, not both. `version` cannot be combined with `set_version` either. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
 
 ---
 
@@ -498,7 +507,7 @@ All projects with the same `tag` are one release, and a project without a `tag` 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-VERSION |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 

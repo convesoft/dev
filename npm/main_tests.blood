@@ -4,7 +4,12 @@ test "options stand anywhere before --" {
     let wanted = Request.Publish { version: "1.2.3", directory: "-out", dry_run: true }
     assert parse(["--dry-run", "publish", "1.2.3", "--", "-out"])? == wanted
     assert parse(["publish", "--help", "wrong"])? == .Help
-    assert parse(["--version"])? == .Version
+    assert parse(["--version"])? == .SelfVersion
+    assert parse(["version"])? == .Version { set: .None }
+    assert parse(["version", "1.2.3-rc.1"])? == .Version { set: .Some("1.2.3-rc.1") }
+    assert (try parse(["version", "--dry-run"])) == .Err(usage("version has no --dry-run."))
+    assert (try parse(["version", "1.2.3", "extra"])) == .Err(usage("version takes at most one VERSION."))
+    assert (try parse(["version", "not-a-ver"])) == .Err(usage("Not a version: not-a-ver"))
     assert (try parse(["publish", "1.2.3", "a", "-n"])) == .Err(usage("Not an option: -n"))
     for version in ["1.2", "v1.2.3", "1.2.3+build", "01.2.3", "1.2.3-", "99999999999999999999.0.0"] { assert (try parse(["publish", version.clone(), "a"])) == .Err(usage("Not a version: $version")) }
     assert parse(["pack", "1.2.3", "out"])? == Request.Pack { version: "1.2.3", directory: "out" }

@@ -41,9 +41,25 @@ pub struct Task { pub name: str, pub settings: Settings, pub variants: Vec<Varia
 @derive(std.Eq, std.Show)
 pub struct Setup { pub run: Vec<Command>, pub cleanup: Vec<Command>, pub env: Vec<Variable> }
 
+/// One source that reads and writes the release version.
+@derive(std.Eq, std.Show)
+pub enum VersionSource {
+    /// Runs `dev-NAME version` to read and `dev-NAME version <version>` to write.
+    Extension { name: str },
+    /// Finds `before + <version> + after` in one line of `file` and replaces only `<version>`.
+    FileLine { file: str, before: str, after: str },
+}
+
+/// How `[release]` reads and writes the version.
+@derive(std.Eq, std.Show)
+pub enum VersionSpec {
+    Commands { read: Vec<Command>, set: Vec<Command> },
+    Sources { items: Vec<VersionSource> },
+}
+
 /// The `[release]` section. A command that the file does not declare is empty.
 @derive(std.Eq, std.Show)
-pub struct Release { pub tag: dev.version.Pattern, pub read_version: Vec<Command>, pub set_version: Vec<Command>, pub publish: Vec<Command>, pub assets: Vec<str> }
+pub struct Release { pub tag: dev.version.Pattern, pub version: VersionSpec, pub publish: Vec<Command>, pub assets: Vec<str> }
 
 /// `root` is the absolute path of the directory that holds `dev.toml`. `setup` and `release` are
 /// `None` without their sections. Tasks are in the order of the file. `env` of each task and of `setup` starts

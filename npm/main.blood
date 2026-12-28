@@ -3,12 +3,15 @@ namespace npm
 
 const HELP: str = """
     Usage:
+      dev-npm version [VERSION]
       dev-npm init [--dry-run]
       dev-npm pack VERSION DIRECTORY
       dev-npm publish VERSION DIRECTORY [--dry-run]
       dev-npm check [NAME...]
       dev-npm verify VERSION [NAME...]
 
+    version  Prints the version in package.json of the current folder, or writes VERSION to
+             package.json and any npm lockfile in the same folder.
     init     Creates the packages in dev.toml that npm lacks, and lets the workflow of the repository
              publish all of them. npm asks you to log in and to confirm. It is safe to repeat.
              With --dry-run, it only shows what it would do.
@@ -51,7 +54,7 @@ const HELP: str = """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, Version, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
+pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -80,10 +83,19 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         }
     }
     if help { return .Help }
-    if version { return .Version }
+    if version { return .SelfVersion }
     if rest.is_empty() { fail usage("A command is missing.") }
     let given = rest.slice(1, rest.len())
     match rest[0] {
+        "version" => {
+            if dry_run { fail usage("version has no --dry-run.") }
+            if given.len() > 1 { fail usage("version takes at most one VERSION.") }
+            if given.len() == 1 {
+                if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+                return .Version { set: .Some(given[0].clone()) }
+            }
+            .Version { set: .None }
+        }
         "init" => {
             if !given.is_empty() { fail usage("init takes no names. They are in dev.toml.") }
             .Init { dry_run }
@@ -128,7 +140,14 @@ fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process,
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,
-        .Version => print("dev-npm ${dev.help.VERSION}")?,
+        .SelfVersion => print("dev-npm ${dev.help.VERSION}")?,
+        .Version { set } => {
+            let _ = settings_of(cwd)?
+            match set {
+                .None => print(read_version(cwd)?)?,
+                .Some(version) => write_version(cwd, version)?,
+            }
+        }
         .Init { dry_run } => init(settings_of(cwd)?, dry_run)?,
         .Pack { version, directory } => pack(settings_of(cwd)?, version, place_on_disk(std.path.join(cwd, directory))?)?,
         .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,

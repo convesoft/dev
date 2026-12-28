@@ -305,7 +305,7 @@ pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs 
 }
 
 /// Runs `step`, after which more follows only if it passed and no signal arrived.
-fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+pub fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
     let told = dev.scope.Told.nothing()
     let ended = run_step(signals, step, mut told)
     if ended.stopped_by is .Some(signal) { fail Stopped { status: if ended.status == 0 { 128 + signal.to_u8() } else { ended.status } } }
@@ -315,7 +315,7 @@ fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, 
 }
 
 /// What the commands of `step` write to standard output.
-fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+pub fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
     try {
         let diverted = dev.process.divert(dev.process.STDOUT)?
         let ended = try pass(signals, step)

@@ -98,9 +98,18 @@ pub fn main() -> u8 {
                     let has_programs = false
                     let failed = machine.is_err()
                     for (project_name, cfg) in dev.projects.configs(ws, false) {
-                        has_programs = has_programs || !cfg.programs.is_empty()
+                        let programs = cfg.programs.clone()
+                        if cfg.release is .Some(rel) && rel.version is .Sources { items } {
+                            for item in items {
+                                if item is .Extension { name } {
+                                    let ext = "dev-$name"
+                                    if !programs.contains(ext) { programs.push(ext) }
+                                }
+                            }
+                        }
+                        has_programs = has_programs || !programs.is_empty()
                         let prefix = if project_name is .Some(name) { "$name: " } else { "" }
-                        for program in dev.execute.missing(cfg.programs, cfg.env, added, cfg.root) {
+                        for program in dev.execute.missing(programs, cfg.env, added, cfg.root) {
                             failed = true
                             std.sys.Stdio.eprintln("dev: ${prefix}cannot find the program $program")
                         }
@@ -122,14 +131,16 @@ pub fn main() -> u8 {
                     show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
                 },
                 .ReleaseApply { want, dry_run } => {
-                    let plan = dev.release.plan(release_config()?, want, true)?
+                    let config = release_config()?
+                    let plan = dev.release.plan(config, want, true)?
                     let .Next { release } = plan.outcome else {
                         std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
                         return 0
                     }
                     // @mara implements REQ-RELEASE-DRY-RUN
-                    if dry_run { return show(dev.preview.text(release.apply)) }
-                    dev.release.apply(release)?
+                    if dry_run { return show(dev.release.show_apply(release)) }
+                    let section = dev.release.section(config)?
+                    dev.release.apply(config, section, release)?
                     show("wrote version ${release.version}")
                 },
                 .ReleasePublish { args, dry_run } => {
