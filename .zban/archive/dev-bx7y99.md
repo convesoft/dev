@@ -1,10 +1,11 @@
 ---
 title: "Version 0.5: run the projects of a monorepo"
-status: draft
+status: done
 type: epic
 blocked_by:
   - dev-hk4ag9
 created_at: 2026-12-26T21:57:15Z
+closed_at: 2026-12-28T06:31:42Z
 ---
 
 Goal: a repository with several projects, also in several languages, runs its tasks with one command.
@@ -72,3 +73,11 @@ Checked on 2026-12-27 in 24 popular repositories of apps and services, and in th
 `--changed` keeps `--base`, for a pull request that builds on another branch. The operator decided this on 2026-12-27. No question about the behaviour is open.
 
 The operator put versions for each project (dev-ttdw0d) into this version on 2026-12-27, as its last part.
+
+## Summary of Changes
+
+Version 0.5.0 runs the tasks of all projects of a repository side by side, chooses the changed ones, publishes with tasks and extensions, brings `dev-cargo`, and gives projects versions of their own.
+
+Proof: each part has a review of its merged commit and passed CI on both processors. 0.5.0-rc.1 was published to npm and verified there, and this repository releases 0.5.0 with it. A review of all parts together found two gaps in `dev-cargo` and outdated pages, fixed in #107 and #108. Local release trials with several projects, npm and Cargo packages, own versions, a failure and a resume gave the same results with rc.1 and with the final code.
+
+Moved out: the matrix for CI (dev-rc6hf3), and mara without Nx (dev-5e2vdh, dev-922h16), which the operator put off.
