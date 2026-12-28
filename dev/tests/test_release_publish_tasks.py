@@ -1237,8 +1237,24 @@ extension = "cargo"
         )
         write(
             root2 / "Cargo.toml",
-            '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n\n[workspace.dependencies]\nshared-a = { path = "a", version = "1.0.0" }\n',
+            """[package]
+name = "root-other"
+version = "0.5.0"
+edition = "2021"
+
+[dependencies]
+shared-a = { path = "a", version = "1.0.0" }
+
+[workspace]
+resolver = "2"
+members = ["a", "b"]
+
+[workspace.dependencies]
+shared-a = { path = "a", version = "1.0.0" }
+other-alias = { package = "shared-a", path = "a", version = "1.0.0" }
+""",
         )
+        write(root2 / "src/lib.rs", "pub fn r() -> u32 { shared_a::a() }\n")
         write(root2 / "a/Cargo.toml", '[package]\nname = "shared-a"\nversion = "1.0.0"\nedition = "2021"\n')
         write(root2 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
         write(
@@ -1258,7 +1274,10 @@ extension = "cargo"
         self.assertEqual(applied_shared.returncode, 0, applied_shared.stdout + applied_shared.stderr)
         self.assertIn('version = "1.1.0"', (root2 / "a/Cargo.toml").read_text())
         self.assertIn('version = "1.1.0"', (root2 / "b/Cargo.toml").read_text())
-        self.assertIn('shared-a = { path = "a", version = "1.1.0" }', (root2 / "Cargo.toml").read_text())
+        root2_manifest = (root2 / "Cargo.toml").read_text()
+        self.assertIn('[dependencies]\nshared-a = { path = "a", version = "1.0.0" }', root2_manifest)
+        self.assertIn('shared-a = { path = "a", version = "1.1.0" }', root2_manifest)
+        self.assertIn('other-alias = { package = "shared-a", path = "a", version = "1.0.0" }', root2_manifest)
         self.assertIn('shared-a = { path = "../a", version = "1.1.0" }', (root2 / "b/Cargo.toml").read_text())
         locked_shared = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root2, env=env2, capture_output=True, text=True)
         self.assertEqual(locked_shared.returncode, 0, locked_shared.stderr)

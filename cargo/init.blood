@@ -466,14 +466,14 @@ fn validate_github_names(owner: str, name: str) fails { Failure } {
 // @mara implements REQ-CARGO-INIT
 // @mara implements REQ-CARGO-TOKEN
 fn publisher_of(settings: Settings) -> Publisher needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
-    let .Some(workflow) = settings.workflow else {
-        fail failure("The root dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.cargo] in ${std.path.join(settings.folder, "dev.toml")}, with the name of a file in .github/workflows.")
-    }
     let root = settings.folder.clone()
     while !(std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
         let parent = std.path.parent(root) ?? root
         if parent == root { fail failure("${settings.folder} is in no Git repository.") }
         root = parent
+    }
+    let .Some(workflow) = settings.workflow else {
+        fail failure("The root dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.cargo] in ${std.path.join(root, "dev.toml")}, with the name of a file in .github/workflows.")
     }
     let file = std.path.join(root, ".github/workflows/$workflow")
     let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
