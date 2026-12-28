@@ -15,13 +15,8 @@ dev cargo version                     # prints the version of the package or wor
 dev cargo version 0.5.0               # writes it to Cargo.toml, workspace deps and Cargo.lock
 dev cargo publish --dry-run           # checks what would go up to crates.io
 dev cargo publish                     # publishes the crates that crates.io does not have yet
-```
-
-This version of `dev-cargo` implements `version`, `publish` and `[extension.cargo]` settings. `init` is planned next and its requirements below are drafts:
-
-```sh
-dev cargo init --dry-run              # planned: shows the crates to create and the workflow to connect
-dev cargo init                        # planned: creates missing crates and connects Trusted Publishing
+dev cargo init --dry-run              # shows the crates to create and the workflow to connect
+dev cargo init                        # creates missing crates and connects Trusted Publishing
 ```
 
 Known limits of `version`: dependencies replaced by `[patch]` when `Cargo.lock` resolved a newer registry version, `[patch.<git-url>]` or index-URL keys, and bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock` are tracked as follow-up issues (`dev-h51jk8`, `dev-q74vex`, `dev-50gqbb`).
@@ -108,7 +103,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-CARGO-INIT |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -123,7 +118,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-CARGO-TOKEN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -188,7 +183,7 @@ The npm package `@convesoft/dev-cargo` installs the static Blood program `dev-ca
 | Type | Decision |
 | --- | --- |
 | ID | ADR-CARGO-INIT-PLACEHOLDER |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-CARGO-INIT](#01MAWT83YSVP0C4RY180G0JKKS) |
 | Justifies | [REQ-CARGO-TOKEN](#01MAWT8447XGCZMT2AMTTBR6ED) |
 

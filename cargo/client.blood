@@ -2,6 +2,9 @@
 namespace cargo
 
 pub const SECOND: u64 = 1_000_000_000
+const STDIN: i32 = 0
+const MFD_CLOEXEC: u32 = 1
+const F_DUPFD_CLOEXEC: i32 = 1030
 
 /// What stops the program. `message` says why, ready to print after the name of the program.
 @derive(std.Eq, std.Show)
@@ -20,6 +23,11 @@ pub struct Answer { pub status: u8, pub out: Vec<u8>, pub err: str }
 pub service Machine {
     /// Runs `words` without Cargo registry tokens and captures stdout and stderr.
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// Runs `words` keeping Cargo's own login environment and captures stdout and stderr.
+    fn ask_with_token(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// Runs `words` without Cargo registry tokens, passing `input` on standard input via an in-memory file,
+    /// and captures stdout and stderr.
+    fn ask_with_stdin(words: Vec<str>, input: Vec<u8>) -> Answer fails { Failure, Stopped };
     /// Runs `words` with the caller's streams and returns the exit status.
     /// Cargo registry tokens are stripped unless `allow_token` is true.
     fn show(words: Vec<str>, allow_token: bool) -> u8 fails { Failure, Stopped };
@@ -27,6 +35,10 @@ pub service Machine {
     fn pause(ns: u64) fails { Stopped };
     /// Fails with `Stopped` if a termination signal is pending.
     fn check_stopped() fails { Stopped };
+    /// Whether standard input and output are both a terminal.
+    fn has_terminal() -> bool;
+    /// Reads one line from the terminal, or `""` at EOF. A signal ends this program here.
+    fn read_line() -> str;
 }
 
 fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
@@ -35,8 +47,9 @@ fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
 
 /// Whether an inherited environment entry `NAME=value` stays when starting a child process.
 /// Cargo registry tokens are kept only for commands that legitimately authenticate with crates.io
-/// (such as a real `cargo publish`), never for `curl` index queries, `cargo metadata`, or `--dry-run`.
+/// (such as `cargo publish`), never for `curl`, `cargo metadata`, or `--dry-run`.
 // @mara implements REQ-CARGO-PUBLISH
+// @mara implements REQ-CARGO-TOKEN
 priv fn stays(entry: std.bytes.Bytes, allow_token: bool) -> bool {
     if allow_token { return true }
     let end: u64 = 0
@@ -63,22 +76,86 @@ fn run_words(signals: dev.process.Signals, words: Vec<str>, allow_token: bool) -
 
 enum Ran { Done { status: u8 }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
 
-/// Runs `words` without Cargo registry tokens and captures stdout and stderr in files in memory.
-fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+/// Writes every byte of `data` to `fd`.
+fn write_all_fd(fd: i32, data: Vec<u8>) needs { dev.process.Libc } fails { std.os.Errno } {
+    let offset: u64 = 0
+    let slice = data.view_of()
+    while offset < slice.len {
+        let wrote = dev.process.Libc.write(fd, slice[offset..slice.len])?
+        if wrote <= 0 { fail std.os.Errno { code: std.os.EIO } }
+        offset += wrote.to_u64()
+    }
+}
+
+/// Temporarily replaces `STDIN` with an in-memory file containing `input`, never touching disk.
+// @mara implements REQ-CARGO-TOKEN
+// @mara implements ADR-CARGO-INIT-PLACEHOLDER
+@derive(Copy)
+struct StdinDiverted { usual: i32 }
+
+fn divert_stdin(input: Vec<u8>) -> StdinDiverted needs { std.sys.Fs, dev.process.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let wfd = dev.process.Libc.memfd_create(c"dev-cargo-in", MFD_CLOEXEC)?
+    let written = try { write_all_fd(wfd, input)? } catch {
+        std.os.Errno { code } => {
+            let _: i32 = dev.process.Libc.close(wfd) ?? 0
+            fail std.os.Errno { code }
+        }
+    }
+    let _ = written
+    // Opening `/proc/self/fd/<wfd>` read-only gives a fresh open file description at offset 0.
+    let rfd = std.sys.Fs.open("/proc/self/fd/$wfd", .Read) catch {
+        std.sys.IoError { path, kind } => {
+            let _: i32 = dev.process.Libc.close(wfd) ?? 0
+            fail std.sys.IoError { path, kind }
+        }
+    }
+    let _: i32 = dev.process.Libc.close(wfd) ?? 0
+    let usual = dev.process.Libc.fcntl(STDIN, F_DUPFD_CLOEXEC, 3) catch {
+        std.os.Errno { code } => {
+            std.sys.Fs.close_quiet(move rfd)
+            fail std.os.Errno { code }
+        }
+    }
+    let _ = dev.process.Libc.dup2(rfd.borrow().raw_fd(), STDIN) catch {
+        std.os.Errno { code } => {
+            std.sys.Fs.close_quiet(move rfd)
+            let _: i32 = dev.process.Libc.close(usual) ?? 0
+            fail std.os.Errno { code }
+        }
+    }
+    std.sys.Fs.close_quiet(move rfd)
+    StdinDiverted { usual }
+}
+
+fn StdinDiverted.end(d: StdinDiverted) needs { dev.process.Libc } fails { std.os.Errno } {
+    let _ = dev.process.Libc.dup2(d.usual, STDIN)?
+    let _ = dev.process.Libc.close(d.usual)?
+}
+
+/// Runs `words`, optionally passing `input` via an in-memory stdin file, and captures stdout and stderr.
+fn run_quiet_full(signals: dev.process.Signals, words: Vec<str>, allow_token: bool, input: Option<Vec<u8>>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
     try {
-        let out = dev.process.divert(dev.process.STDOUT)?
-        let err = dev.process.divert(dev.process.STDERR) catch {
+        let stdin_div: Option<StdinDiverted> = if input is .Some(bytes) { .Some(divert_stdin(bytes)?) } else { .None }
+        let out = dev.process.divert(dev.process.STDOUT) catch {
             std.os.Errno { code } => {
-                let _ = out.end()?
+                if stdin_div is .Some(d) { d.end() ?? () }
                 fail std.os.Errno { code }
             }
         }
-        let ran = try { Ran.Done { status: run_words(signals, words, false)? } } catch {
+        let err = dev.process.divert(dev.process.STDERR) catch {
+            std.os.Errno { code } => {
+                let _ = out.end()?
+                if stdin_div is .Some(d) { d.end() ?? () }
+                fail std.os.Errno { code }
+            }
+        }
+        let ran = try { Ran.Done { status: run_words(signals, words, allow_token)? } } catch {
             Failure { message } => Ran.Failed { message },
             Stopped { ended } => Ran.Stopped { ended },
         }
         let said = err.end()?
         let written = out.end()?
+        if stdin_div is .Some(d) { d.end()? }
         match ran {
             .Done { status } => Answer { status, out: written, err: std.text.from_utf8_lossy(said).trim() },
             .Failed { message } => fail failure(message),
@@ -94,12 +171,24 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
 
 /// The machine itself. `signals` come from `dev.process.watch`.
 pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
-    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet_full(signals, words, false, .None)? }
+    fn ask_with_token(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet_full(signals, words, true, .None)? }
+    fn ask_with_stdin(words: Vec<str>, input: Vec<u8>) -> Answer fails { Failure, Stopped } { run_quiet_full(signals, words, false, .Some(input.clone()))? }
     fn show(words: Vec<str>, allow_token: bool) -> u8 fails { Failure, Stopped } { run_words(signals, words, allow_token)? }
     fn pause(ns: u64) fails { Stopped } {
         if dev.process.pause(signals, ns) is .Some(signal) { fail stopped(signal) }
     }
     fn check_stopped() fails { Stopped } {
         if dev.process.pause(signals, 0) is .Some(signal) { fail stopped(signal) }
+    }
+    fn has_terminal() -> bool { dev.process.Libc.isatty(STDIN) == 1 && dev.process.Libc.isatty(dev.process.STDOUT) == 1 }
+    fn read_line() -> str {
+        // While signals wait, Ctrl-C would not end this.
+        dev.process.unwatch(signals)
+        let line = std.bytes.Bytes.new()
+        let _: u64 = std.sys.Stdio.read_in(mut line) ?? 0
+        // `signals` stays valid, because this collects the same ones as at the start.
+        let _ = dev.process.watch() catch { dev.process.NoProcfs {} => return "" }
+        std.text.from_utf8_lossy(line).trim()
     }
 }

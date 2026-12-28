@@ -4,6 +4,9 @@ namespace cargo
 /// The crates.io sparse index base URL.
 pub const SPARSE_INDEX: str = "https://index.crates.io/"
 
+/// The crates.io API base URL.
+pub const CRATES_IO_API: str = "https://crates.io/"
+
 /// User-Agent header sent to crates.io services per crates.io crawler policy.
 pub fn user_agent() -> str { "dev-cargo/${dev.help.VERSION} (+https://github.com/convesoft/dev)" }
 

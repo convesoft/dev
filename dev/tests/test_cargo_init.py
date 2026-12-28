@@ -1,0 +1,327 @@
+"""Checks `dev-cargo init` in a real terminal against a local crates.io stand-in, real curl, and Cargo."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from cargo_registry import CargoRegistry
+from support import DevTest, git
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+SECRET_TOKEN = "cio_SUPER_SECRET_TEST_TOKEN_999"
+
+# Runs real `curl`, rewriting `https://index.crates.io/` and `https://crates.io/` to our local server,
+# while asserting the secret token never appears in argv or environment variables.
+CURL_WRAPPER = """#!{python} -IS
+import json, os, sys
+leaked_argv = [w for w in sys.argv[1:] if {secret!r} in w]
+leaked_env = [k for k, v in os.environ.items() if {secret!r} in v or k.upper() == "CARGO_REGISTRY_TOKEN"]
+with open({log!r}, "a") as f:
+    print(json.dumps({{"cmd": "curl", "argv": sys.argv[1:], "leaked_argv": leaked_argv, "leaked_env": leaked_env}}), file=f)
+args = [w.replace("https://index.crates.io/", {url!r}).replace("https://crates.io/", {url!r}) for w in sys.argv[1:]]
+os.execv({real_curl!r}, [{real_curl!r}, *args])
+"""
+
+# Passes `cargo metadata` through to real cargo, and handles `cargo publish` for 0.0.0 placeholders
+# by recording the staged manifest and adding the crate to a sidecar state file synced with the test.
+CARGO_WRAPPER = """#!{python} -IS
+import json, os, pathlib, sys, tomllib, urllib.request
+with open({log!r}, "a") as f:
+    print(json.dumps({{"cmd": "cargo", "argv": sys.argv[1:]}}), file=f)
+if len(sys.argv) > 1 and sys.argv[1] == "metadata":
+    os.execv({real_cargo!r}, [{real_cargo!r}, *sys.argv[1:]])
+if len(sys.argv) > 1 and sys.argv[1] == "publish":
+    manifest_idx = sys.argv.index("--manifest-path") + 1
+    manifest_path = pathlib.Path(sys.argv[manifest_idx])
+    staging_parent = manifest_path.parent.parent
+    mode = staging_parent.stat().st_mode & 0o777
+    parsed = tomllib.loads(manifest_path.read_text())
+    name = parsed["package"]["name"]
+    version = parsed["package"]["version"]
+    with open({pub_log!r}, "a") as pf:
+        print(json.dumps({{"name": name, "version": version, "package": parsed["package"], "staging_mode": mode, "has_license_file": (manifest_path.parent / "LICENSE").exists()}}), file=pf)
+    rate_limit_on = os.environ.get("RATE_LIMIT_CRATE", "")
+    if rate_limit_on and name == rate_limit_on:
+        print("error: the remote server responded with an error (status 429 Too Many Requests): You have published too many new crates in a short period of time.", file=sys.stderr)
+        sys.exit(101)
+    # Register the newly created 0.0.0 crate in the local test registry via a test-only state file.
+    created_file = pathlib.Path({created_file!r})
+    items = json.loads(created_file.read_text()) if created_file.exists() else []
+    items.append(name)
+    created_file.write_text(json.dumps(items))
+    sys.exit(0)
+os.execv({real_cargo!r}, [{real_cargo!r}, *sys.argv[1:]])
+"""
+
+
+class CargoInitTest(DevTest):
+    def setUp(self):
+        self.folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.registry = CargoRegistry()
+        self.registry.valid_tokens.add(SECRET_TOKEN)
+        self.registry.forbidden_tokens.add("cio_NO_SCOPE_TOKEN")
+        self.addCleanup(self.registry.close)
+
+        self.bin = self.folder / "bin"
+        self.bin.mkdir()
+        self.log = self.folder / "calls.jsonl"
+        self.pub_log = self.folder / "published.jsonl"
+        self.created_file = self.folder / "created.json"
+        self.home = self.folder / "home"
+        self.cargo_home = self.folder / "cargo-home"
+        self.home.mkdir()
+        self.cargo_home.mkdir()
+
+        # Hook registry's crate_names lookup to also see crates created by CARGO_WRAPPER.
+        orig_get = self.registry.handle_get
+        orig_post = self.registry.handle_post
+        created_file = self.created_file
+
+        def sync_created():
+            if created_file.exists():
+                for name in json.loads(created_file.read_text()):
+                    if name not in self.registry.crate_names:
+                        self.registry.add_version(name, "0.0.0")
+
+        def wrapped_get(req):
+            sync_created()
+            return orig_get(req)
+
+        def wrapped_post(req):
+            sync_created()
+            return orig_post(req)
+
+        self.registry.handle_get = wrapped_get
+        self.registry.handle_post = wrapped_post
+
+        real_curl = shutil.which("curl")
+        real_cargo = shutil.which("cargo")
+        self.assertIsNotNone(real_curl)
+        self.assertIsNotNone(real_cargo)
+
+        curl_shim = self.bin / "curl"
+        curl_shim.write_text(CURL_WRAPPER.format(python=sys.executable, secret=SECRET_TOKEN, log=str(self.log), url=self.registry.url, real_curl=real_curl))
+        curl_shim.chmod(0o755)
+
+        cargo_shim = self.bin / "cargo"
+        cargo_shim.write_text(CARGO_WRAPPER.format(python=sys.executable, log=str(self.log), pub_log=str(self.pub_log), created_file=str(self.created_file), real_cargo=real_cargo))
+        cargo_shim.chmod(0o755)
+
+        self.env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "CURL_HOME": str(self.home),
+            "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            "CARGO_HOME": str(self.cargo_home),
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+        }
+        self.env.pop("CARGO_REGISTRY_TOKEN", None)
+
+    def make_repo(self, name, workflow="release.yml", env_line='environment = "release"\n'):
+        repo = self.folder / name
+        repo.mkdir(parents=True)
+        git("init", "-q", cwd=repo)
+        git("remote", "add", "origin", "git@github.com:me/tool.git", cwd=repo)
+        write(repo / f".github/workflows/{workflow}", "name: Release\n")
+        write(repo / "dev.toml", f'format = 1\n[extension.cargo]\nworkflow = "{workflow}"\n{env_line}')
+        write(
+            repo / "Cargo.toml",
+            """[workspace]
+resolver = "2"
+members = ["crates/a", "crates/b", "crates/priv"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+""",
+        )
+        write(repo / "crates/a/Cargo.toml", '[package]\nname = "init-a"\nversion.workspace = true\nedition.workspace = true\nlicense.workspace = true\n')
+        write(repo / "crates/a/src/lib.rs", "pub fn a() {}\n")
+        write(repo / "crates/b/Cargo.toml", '[package]\nname = "init-b"\nversion.workspace = true\nedition.workspace = true\nlicense-file = "MY_LICENSE"\n')
+        write(repo / "crates/b/MY_LICENSE", "Custom license text\n")
+        write(repo / "crates/b/src/lib.rs", "pub fn b() {}\n")
+        write(repo / "crates/priv/Cargo.toml", '[package]\nname = "init-priv"\nversion.workspace = true\nedition.workspace = true\npublish = false\n')
+        write(repo / "crates/priv/src/lib.rs", "pub fn p() {}\n")
+        return repo
+
+    def read_calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+
+    def read_published(self):
+        if not self.pub_log.exists():
+            return []
+        return [json.loads(line) for line in self.pub_log.read_text().splitlines() if line.strip()]
+
+    def run_pty(self, *words, cwd, keys=b"y\n", extra_env=None):
+        env = {**self.env, **(extra_env or {})}
+        orig_cwd = os.getcwd()
+        orig_env = os.environ.copy()
+        try:
+            os.chdir(cwd)
+            os.environ.clear()
+            os.environ.update(env)
+            status, shown = self.terminal([os.environ["DEV_CARGO"], "init", *words], keys, when=b"Continue? [y/N] ")
+            return status, shown.decode("utf-8", errors="replace")
+        finally:
+            os.chdir(orig_cwd)
+            os.environ.clear()
+            os.environ.update(orig_env)
+
+    # @mara verifies REQ-CARGO-INIT
+    # @mara verifies REQ-CARGO-TOKEN
+    def test_dry_run_terminal_check_and_full_init_with_credentials_file(self):
+        repo = self.make_repo("repo-full")
+        self.registry.add_version("init-a", "0.1.0")
+
+        # 1. --dry-run works without a terminal and makes no writes.
+        dry = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("exists   init-a", dry.stdout)
+        self.assertIn("create   init-b", dry.stdout)
+        self.assertNotIn("init-priv", dry.stdout)
+        self.assertEqual(self.read_published(), [])
+
+        # 2. Without a terminal (and no --dry-run), init refuses immediately.
+        notty = subprocess.run([os.environ["DEV_CARGO"], "init"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(notty.returncode, 0)
+        self.assertIn("needs a terminal", notty.stderr)
+
+        # 3. Declining confirmation changes nothing.
+        status_no, out_no = self.run_pty(cwd=repo, keys=b"n\n")
+        self.assertEqual(status_no, 1)
+        self.assertIn("Nothing changed.", out_no)
+        self.assertEqual(self.read_published(), [])
+
+        # 4. Real init with token in $CARGO_HOME/credentials.toml creates missing crate, connects both, and never leaks token.
+        write(self.cargo_home / "credentials.toml", f'[registry]\ntoken = "{SECRET_TOKEN}"\n')
+        self.log.unlink()
+        status, out = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(status, 0, out)
+        self.assertIn("created init-b 0.0.0", out)
+        self.assertIn("connected release.yml to init-a", out)
+        self.assertIn("connected release.yml to init-b", out)
+        self.assertIn("https://crates.io/settings/tokens", out)
+        self.assertNotIn(SECRET_TOKEN, out)
+
+        # Verify placeholder manifest, private 0700 staging directory, and license-file copy.
+        pubs = self.read_published()
+        self.assertEqual(len(pubs), 1)
+        self.assertEqual(pubs[0]["name"], "init-b")
+        self.assertEqual(pubs[0]["version"], "0.0.0")
+        self.assertEqual(pubs[0]["package"]["repository"], "https://github.com/me/tool")
+        self.assertEqual(pubs[0]["package"]["license-file"], "LICENSE")
+        self.assertTrue(pubs[0]["has_license_file"])
+        self.assertEqual(pubs[0]["staging_mode"], 0o700)
+
+        # Verify token NEVER appeared in curl argv or env.
+        curl_calls = [c for c in self.read_calls() if c["cmd"] == "curl"]
+        self.assertGreaterEqual(len(curl_calls), 4)
+        for c in curl_calls:
+            self.assertEqual(c["leaked_argv"], [], f"token leaked in argv: {c}")
+            self.assertEqual(c["leaked_env"], [], f"token leaked in env: {c}")
+
+        # Verify Trusted Publishing state on the fake crates.io server.
+        self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        self.assertEqual(len(self.registry.trusted["init-b"]), 1)
+        self.assertEqual(self.registry.trusted["init-b"][0]["workflow_filename"], "release.yml")
+        self.assertEqual(self.registry.trusted["init-b"][0]["environment"], "release")
+
+        # 5. Repeating init is idempotent: creates nothing and adds no duplicate publisher.
+        self.pub_log.unlink()
+        status2, out2 = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(status2, 0, out2)
+        self.assertIn("release.yml may already publish init-a", out2)
+        self.assertIn("release.yml may already publish init-b", out2)
+        self.assertEqual(self.read_published(), [])
+        self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        self.assertEqual(len(self.registry.trusted["init-b"]), 1)
+
+    # @mara verifies REQ-CARGO-TOKEN
+    # @mara verifies REQ-CARGO-INIT
+    def test_missing_or_unscoped_token_prints_manual_settings_links_and_conflict_is_preserved(self):
+        repo = self.make_repo("repo-manual")
+        self.registry.add_version("init-a", "0.1.0")
+        self.registry.add_version("init-b", "0.1.0")
+
+        # 1. No token anywhere (e.g. OS keychain) prints settings links and exact values.
+        status, out = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(status, 1)
+        self.assertIn("https://crates.io/crates/init-a/settings", out)
+        self.assertIn("https://crates.io/crates/init-b/settings", out)
+        self.assertIn("Repository owner:  me", out)
+        self.assertIn("Repository name:   tool", out)
+        self.assertIn("Workflow filename: release.yml", out)
+        self.assertIn("Environment:       release", out)
+
+        # 2. Token lacking trusted-publishing scope (403) also prints manual instructions without leaking token.
+        status403, out403 = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": "cio_NO_SCOPE_TOKEN"})
+        self.assertEqual(status403, 1)
+        self.assertIn("https://crates.io/crates/init-a/settings", out403)
+        self.assertNotIn("cio_NO_SCOPE_TOKEN", out403)
+
+        # 3. Existing conflicting publisher on init-a is NOT overwritten while init-b still gets connected.
+        self.registry.add_trusted("init-a", "other", "repo", "other.yml", None)
+        status_conf, out_conf = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+        self.assertEqual(status_conf, 1)
+        self.assertIn("init-a already has another Trusted Publisher", out_conf)
+        self.assertIn("connected release.yml to init-b", out_conf)
+        self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        self.assertEqual(len(self.registry.trusted["init-b"]), 1)
+
+    # @mara verifies REQ-CARGO-INIT
+    def test_rate_limit_stops_creating_connects_ready_crates_and_resumes_cleanly(self):
+        repo = self.make_repo("repo-rate")
+
+        # Rate-limited on init-b: init-a is created and connected, init-b is reported to retry after cooldown.
+        status, out = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN, "RATE_LIMIT_CRATE": "init-b"})
+        self.assertEqual(status, 1)
+        self.assertIn("created init-a 0.0.0", out)
+        self.assertIn("connected release.yml to init-a", out)
+        self.assertIn("rate-limited new crate creation: init-b", out)
+        self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        self.assertNotIn("init-b", self.registry.trusted)
+
+        # Second run after cooldown creates only init-b and finishes cleanly.
+        self.pub_log.unlink()
+        status2, out2 = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+        self.assertEqual(status2, 0, out2)
+        self.assertIn("release.yml may already publish init-a", out2)
+        self.assertIn("created init-b 0.0.0", out2)
+        self.assertIn("connected release.yml to init-b", out2)
+        self.assertEqual([p["name"] for p in self.read_published()], ["init-b"])
+
+    # @mara verifies REQ-CARGO-INIT
+    def test_refuses_missing_workflow_non_github_remote_and_unlicensed_missing_crate(self):
+        repo = self.make_repo("repo-bad")
+        # Missing workflow file.
+        (repo / ".github/workflows/release.yml").unlink()
+        r1 = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn("There is no workflow", r1.stderr)
+
+        # Non-GitHub remote.
+        write(repo / ".github/workflows/release.yml", "name: Release\n")
+        git("remote", "set-url", "origin", "https://gitlab.example.com/me/tool.git", cwd=repo)
+        r2 = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("github.com", r2.stderr)
+
+        # Missing crate without license or license-file.
+        git("remote", "set-url", "origin", "git@github.com:me/tool.git", cwd=repo)
+        write(repo / "crates/a/Cargo.toml", '[package]\nname = "init-a"\nversion = "0.1.0"\nedition = "2021"\n')
+        r3 = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("has no license or license-file", r3.stderr)

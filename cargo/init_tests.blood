@@ -1,0 +1,52 @@
+namespace cargo
+
+// @mara verifies REQ-CARGO-TOKEN
+test "validate_token and curl_auth_config reject bad tokens and escape config safely" {
+    assert validate_token("cio_abc123") == .Some("cio_abc123")
+    assert validate_token("Bearer cio_abc123") == .Some("cio_abc123")
+    assert validate_token("  cio_abc123\n") == .Some("cio_abc123")
+    assert validate_token("") == .None
+    assert validate_token("   ") == .None
+    assert validate_token("bad token with space") == .None
+    assert validate_token("bad\ntoken") == .None
+    assert validate_token("bad\rtoken") == .None
+    let cfg = std.text.from_utf8_lossy(curl_auth_config("cio_abc\"\\123"))
+    assert cfg == "header = \"Authorization: cio_abc\\\"\\\\123\"\n"
+}
+
+// @mara verifies REQ-CARGO-INIT
+test "config_matches compares GitHub owner and repo case-insensitively and workflow/env strictly" {
+    let pub_with_env = Publisher { owner: "AcmeOrg", name: "MyRepo", workflow: "release.yml", environment: .Some("release") }
+    let match_cfg = TrustedConfig { id: "1", owner: "acmeorg", name: "myrepo", workflow: "release.yml", environment: .Some("release") }
+    assert config_matches(match_cfg, pub_with_env)
+    let diff_env = TrustedConfig { id: "2", owner: "acmeorg", name: "myrepo", workflow: "release.yml", environment: .None }
+    assert !config_matches(diff_env, pub_with_env)
+    let diff_wf = TrustedConfig { id: "3", owner: "acmeorg", name: "myrepo", workflow: "Release.yml", environment: .Some("release") }
+    assert !config_matches(diff_wf, pub_with_env)
+}
+
+// @mara verifies REQ-CARGO-INIT
+test "parse_trusted_list reads crates.io github_configs and pagination" {
+    let body = "{\"github_configs\":[{\"id\":7,\"crate\":\"demo\",\"repository_owner\":\"me\",\"repository_owner_id\":1,\"repository_name\":\"tool\",\"workflow_filename\":\"release.yml\",\"environment\":\"release\",\"created_at\":\"2026-12-27T00:00:00Z\"}],\"meta\":{\"total\":1,\"next_page\":\"?crate=demo&seek=abc\"}}"
+    let (configs, next) = parse_trusted_list(body)?
+    assert configs.len() == 1
+    assert configs[0] == TrustedConfig { id: "7", owner: "me", name: "tool", workflow: "release.yml", environment: .Some("release") }
+    assert next == .Some("?crate=demo&seek=abc")
+
+    assert (try parse_trusted_list("not json")).is_err()
+    assert (try parse_trusted_list("{}")).is_err()
+}
+
+// @mara verifies REQ-CARGO-INIT
+test "placeholder_manifest formats valid Cargo.toml with 0.0.0, repo and license" {
+    let pub_info = Publisher { owner: "me", name: "tool", workflow: "release.yml", environment: .None }
+    let c = Crate { name: "my-crate", version: "0.1.0", manifest_path: "/ws/Cargo.toml", dir: "/ws", publish_to_crates_io: true, license: .Some("MIT OR Apache-2.0"), license_file: .None }
+    let text = placeholder_manifest(c, pub_info, false)
+    let parsed = parse_toml("placeholder", text)?
+    assert toml_at(parsed, ["package", "name"]) is .Some(.Str { v: "my-crate" })
+    assert toml_at(parsed, ["package", "version"]) is .Some(.Str { v: "0.0.0" })
+    assert toml_at(parsed, ["package", "repository"]) is .Some(.Str { v: "https://github.com/me/tool" })
+    assert toml_at(parsed, ["package", "license"]) is .Some(.Str { v: "MIT OR Apache-2.0" })
+    assert is_rate_limited("error: status 429 Too Many Requests: You have published too many new crates")
+    assert !is_rate_limited("error: failed to authenticate")
+}
