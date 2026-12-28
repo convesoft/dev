@@ -112,7 +112,7 @@ fn expected_version_of(explicit: Option<str>) -> Option<str> needs { std.sys.Env
 
 /// Does what `request` asks for with the settings in `dev.toml`.
 // @mara implements ADR-CARGO-EXTENSION
-fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,

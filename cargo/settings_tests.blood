@@ -30,7 +30,7 @@ test "invalid Cargo settings fail with the place and problem" {
             let err = settings_result("format = 1\n[extension.cargo]\nworkflow = $workflow")?
             assert err is .Err(problem) && problem.message.starts_with("$at.workflow must be the name of a file in .github/workflows")
         }
-        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "\"release \"", "\"\\u00a0\"", "\"\\ufeffrelease\"", "true"] {
+        for environment in ["\"\"", "\" \"", "\"a\\tb\"", "\"-y\"", "\"release \"", "\"\\u00a0\"", "\"\\ufeffrelease\"", "\"prod, west\"", "\"a;b\"", "\"a`b\"", "\"a'b\"", "\"a\\\\b\"", "true"] {
             let err = settings_result("format = 1\n[extension.cargo]\nenvironment = $environment")?
             assert err is .Err(problem) && problem.message.starts_with("$at.environment must be the name of an environment")
         }

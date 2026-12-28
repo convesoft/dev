@@ -95,6 +95,9 @@ class CargoRegistry:
             status, err = self._check_auth(request)
             if err:
                 return self.send_json(request, status, err)
+            if path in self.fail_queue and self.fail_queue[path]:
+                st, body = self.fail_queue[path].pop(0)
+                return self.send(request, st, body)
             params = urllib.parse.parse_qs(parsed.query)
             crate_name = (params.get("crate") or [""])[0]
             if crate_name not in self.crate_names:

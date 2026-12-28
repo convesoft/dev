@@ -325,3 +325,65 @@ license = "MIT OR Apache-2.0"
         r3 = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(r3.returncode, 0)
         self.assertIn("has no license or license-file", r3.stderr)
+
+        # Environment rejected by crates.io (comma) fails in preflight before any publish.
+        write(repo / "dev.toml", 'format = 1\n[extension.cargo]\nworkflow = "release.yml"\nenvironment = "prod, west"\n')
+        r4 = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r4.returncode, 2)
+        self.assertIn("extension.cargo.environment", r4.stderr)
+
+    # @mara verifies REQ-CARGO-INIT
+    # @mara verifies REQ-CARGO-TOKEN
+    def test_credentials_precedence_redaction_reconciliation_conflict_and_api_429(self):
+        repo = self.make_repo("repo-hardening")
+        self.registry.add_version("init-a", "0.1.0")
+        self.registry.add_version("init-b", "0.1.0")
+
+        # 1. Extensionless `credentials` takes precedence over `credentials.toml`, matching Cargo.
+        write(self.cargo_home / "credentials", f'[registry]\ntoken = "{SECRET_TOKEN}"\n')
+        write(self.cargo_home / "credentials.toml", '[registry]\ntoken = "cio_NO_SCOPE_TOKEN"\n')
+        status, out = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(status, 0, out)
+        self.assertIn("connected release.yml to init-a", out)
+        self.assertIn("connected release.yml to init-b", out)
+
+        # 2. Server echoing the token in an error body is redacted from output.
+        self.registry.trusted.clear()
+        echo_token = "cio_ECHOED_SECRET_777"
+        orig_check = self.registry._check_auth
+        def echo_auth(req):
+            return 403, {"errors": [{"detail": f"bad token {echo_token}"}]}
+        self.registry._check_auth = echo_auth
+        try:
+            st_red, out_red = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": echo_token})
+            self.assertEqual(st_red, 1)
+            self.assertNotIn(echo_token, out_red)
+            self.assertIn("[REDACTED]", out_red)
+        finally:
+            self.registry._check_auth = orig_check
+
+        # 3. POST 503 followed by a concurrent conflicting publisher on reconciliation GET does not stack a second publisher.
+        self.registry.trusted.clear()
+        orig_post = self.registry.handle_post
+        def conflict_on_503(req):
+            if not getattr(self, "_did_503", False):
+                self._did_503 = True
+                self.registry.add_trusted("init-a", "other", "repo", "other.yml", None)
+                return self.registry.send(req, 503, b"Service Unavailable")
+            return orig_post(req)
+        self.registry.handle_post = conflict_on_503
+        try:
+            st_c, out_c = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+            self.assertEqual(st_c, 1)
+            self.assertIn("init-a already has another Trusted Publisher", out_c)
+            self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        finally:
+            self.registry.handle_post = orig_post
+
+        # 4. Persistent API 429 prints cooldown and resumption guidance.
+        self.registry.trusted.clear()
+        self.registry.fail_queue["api/v1/trusted_publishing/github_configs"] = [(429, b'{"errors":[{"detail":"slow down"}]}')] * 5
+        st_429, out_429 = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+        self.assertEqual(st_429, 1)
+        self.assertIn("Wait for the cooldown", out_429)
+        self.assertIn("dev cargo init", out_429)

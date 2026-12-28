@@ -12,6 +12,7 @@ test "validate_token and curl_auth_config reject bad tokens and escape config sa
     assert validate_token("bad\rtoken") == .None
     let cfg = std.text.from_utf8_lossy(curl_auth_config("cio_abc\"\\123"))
     assert cfg == "header = \"Authorization: cio_abc\\\"\\\\123\"\n"
+    assert redact_secrets("denied token cio_secret123 here", ["cio_secret123"]) == "denied token [REDACTED] here"
 }
 
 // @mara verifies REQ-CARGO-INIT

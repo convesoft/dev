@@ -62,7 +62,7 @@ How others publish a new crate, also checked on 2026-12-27:
 Implemented `dev-cargo` across three PRs:
 - PR #83: `dev-cargo version`, `[extension.cargo]` settings, `docs/cargo.mara.md`, `cargo/package/README.md`, `@convesoft/dev-cargo` npm package declaration and release scripts/workflow updates (`scripts/build.sh`, `scripts/version.sh`, `.github/workflows/release.yml`, `dev/tests/run.py`, `dev/tests/test_npm.py`).
 - PR #85: `dev-cargo publish [VERSION] [--dry-run]` querying the crates.io sparse index via `curl` with retry, build-metadata normalization, raw-byte HTTP status parsing, strict `DEV_VERSION` validation, and token isolation.
-- PR 3 (`feat/dev-cargo-init`): `dev-cargo init [--dry-run]` publishing minimal `0.0.0` placeholders from a private `0700` temp directory via `cargo publish`, connecting GitHub Trusted Publishing via `GET`/`POST /api/v1/trusted_publishing/github_configs` with the token sent to `curl --config -` over an anonymous `memfd` stdin only, rate-limit resumption, conflict preservation, and manual settings fallback.
+- PR #87 (`feat/dev-cargo-init`): `dev-cargo init [--dry-run]` publishing minimal `0.0.0` placeholders from a private `0700` temp directory via `cargo publish`, connecting GitHub Trusted Publishing via `GET`/`POST /api/v1/trusted_publishing/github_configs` with the token sent to `curl --config -` over an anonymous `memfd` stdin only, strict crates.io preflight validation, secret redaction in diagnostics, rate-limit resumption, conflict preservation, and manual settings fallback.
 
 Tried & ruled out:
 - `cargo update --workspace --offline` for `Cargo.lock`: fails offline when external dependencies are not cached locally; replaced with lossless TOML CST editing.
@@ -76,5 +76,5 @@ Proof:
 - `blood test cargo/`: 16 passed, 0 failed.
 - `dev check --variant assumptions`: 0 errors, 0 warnings (`zban check` clean).
 - `dev check`: `ok: check`, `ok: 0 lint findings`.
-- `dev build && DEV="$PWD/dist/dev" dev test test_cargo_init test_cargo_publish test_cargo_version`: 15 passed, 0 failed, 0 skipped.
-- Mara `verification-changes` and `test-changes`: `complete`, 0 losses (556 -> 564 tests).
+- `dev build && DEV="$PWD/dist/dev" dev test test_cargo_init test_cargo_publish test_cargo_version`: 16 passed, 0 failed, 0 skipped.
+- Mara `verification-changes` and `test-changes`: `complete`, 0 losses.
