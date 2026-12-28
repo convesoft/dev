@@ -71,7 +71,7 @@ priv fn finish_group_cancelled(
 }
 
 /// Verifies every version owner in `group` now reads back `expected`.
-priv fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: dev.release_groups.Group, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+priv fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: dev.release_groups.Group, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let qualified = group.versions.len() > 1 || !group.whole_repo
     let file_versions = dev.version_file.check_scoped_versions(scoped_file_sources(group)) catch {
         dev.version.Refused { message } => return .Failed { message },
@@ -155,7 +155,7 @@ priv fn verify_group_versions(signals: dev.process.Signals, repo_root: str, grou
 /// Restores `FileLine` files and `Extension` sources after a normal failure (never called after a
 /// signal, per REQ-SIGNALS). Never replays repository `set_version` commands; reports any
 /// `set_version` owners that already ran and may have left changes on disk.
-priv fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec<WrittenExt>, committed_files: Vec<dev.version_file.PendingWrite>, ran_cmds: Vec<str>, earlier_applied: Vec<str>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
+priv fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec<WrittenExt>, committed_files: Vec<dev.version_file.PendingWrite>, ran_cmds: Vec<str>, earlier_applied: Vec<str>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     let failed_files = dev.version_file.rollback_writes(committed_files)
     let reverted_exts: Vec<str> = []
     let failed_exts: Vec<str> = []
@@ -236,7 +236,7 @@ priv fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 // @mara implements REQ-RELEASE-VERSION
-pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Release, earlier_applied: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Release, earlier_applied: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     // Validate all file-line updates in memory across all owners (merged by canonical file) first.
     let scoped = scoped_file_sources(group)
     let _ = dev.version_file.prepare_scoped_versions(scoped, .Some(release.current.clone()), release.version)?
@@ -371,7 +371,7 @@ pub fn show_apply_workspace(wp: WorkspacePlan) -> str {
 /// and naming earlier updated releases on stderr if a later release or stdout write fails.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-OWN-VERSION
-pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     if wp.single_repo && wp.items.len() == 1 {
         let plan = wp.items[0].plan
         let .Next { release } = plan.outcome else {

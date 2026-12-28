@@ -242,7 +242,7 @@ pub fn resolve(workspace: dev.projects.Workspace) -> Vec<Group> fails { dev.vers
                     }
                     .Task { name: tname } => {
                         if !has_task(pcfg, tname) {
-                            fail refused("project $pname: [release].publish names task \"$tname\", but project $pname has no such task")
+                            fail refused("project $pname declares publish = { task = \"$tname\" } in [release], but has no task $tname")
                         }
                         groups[idx].publish_tasks.push(PublishTask { project: .Some(pname.clone()), task: tname.clone() })
                     }

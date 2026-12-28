@@ -1,9 +1,10 @@
 /// Finds the files of a release.
 namespace dev.assets
 
-/// A file at the absolute `path`, which GitHub stores under `name`.
+/// A file at the absolute `path`, which GitHub stores under `name`. `is_placeholder` is true only
+/// for missing pre-tag preview entries from `find_available`.
 @derive(std.Eq, std.Show)
-pub struct File { pub path: str, pub name: str }
+pub struct File { pub path: str, pub name: str, pub is_placeholder: bool = false }
 
 /// GitHub accepts only smaller files.
 const LIMIT: u64 = 2_147_483_648
@@ -149,11 +150,13 @@ fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.s
     fail why
 }
 
-/// The files that `declared` names below `root`. A pattern that fits nothing can still be the name of
-/// a file.
-// @mara implements REQ-RELEASE-ASSETS
-pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
-    let out: Vec<File> = []
+/// Scans `declared` below `root`. With `allow_missing`, entries without files yet are recorded in
+/// the second list and given placeholder `NAME` entries for preview, while files that exist are
+/// still validated without colliding with placeholders or counting placeholders toward `MOST`.
+fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    let real: Vec<File> = []
+    let preview: Vec<File> = []
+    let absent: Vec<str> = []
     try {
         for entry in declared {
             let any = false
@@ -171,17 +174,44 @@ pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fai
                 if !is_kept(name) { fail refused("GitHub would change the name of the file $shown in assets. A name can have the letters a-z and A-Z, digits, - and _, and single dots between them") }
                 std.sys.Fs.close(move std.sys.Fs.open(path, .Read)?)?
                 let known = false
-                for file in out {
+                for file in real {
                     if file.path == path { known = true } else if file.name == name { fail refused("two files in assets have the same name: ${dev.call.to_shell([file.path.clone()])} and $shown") }
                 }
-                if !known { out.push(File { path: path.clone(), name }) }
+                if !known {
+                    let found = File { path: path.clone(), name }
+                    real.push(found.clone())
+                    preview.push(found)
+                }
             }
-            if !any { fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish") }
+            if !any {
+                if allow_missing {
+                    absent.push(entry.clone())
+                    preview.push(File { path: entry.clone(), name: "NAME", is_placeholder: true })
+                } else {
+                    fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish")
+                }
+            }
         }
     } catch {
         dev.version.Refused { message } => fail refused(message),
         std.sys.IoError { path, kind } => fail refused("cannot read ${dev.call.to_shell([path])}, which assets of [release] names: $kind"),
     }
-    if out.len() > MOST { fail refused("assets of [release] fit ${out.len()} files, and GitHub accepts $MOST") }
-    out
+    if real.len() > MOST { fail refused("assets of [release] fit ${real.len()} files, and GitHub accepts $MOST") }
+    (if allow_missing { preview } else { real }, absent)
+}
+
+/// The files that `declared` names below `root`. A pattern that fits nothing can still be the name of
+/// a file.
+// @mara implements REQ-RELEASE-ASSETS
+pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let (files, _) = scan(root, declared, false)?
+    files
+}
+
+/// Like `find`, for a dry run before pre-tag tasks have built the files: validates any files that
+/// already exist and returns `(files_or_placeholders, missing_entries)`.
+// @mara implements REQ-RELEASE-ASSETS
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+pub fn find_available(root: str, declared: Vec<str>) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    scan(root, declared, true)?
 }

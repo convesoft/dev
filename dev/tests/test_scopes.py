@@ -238,7 +238,8 @@ class Scopes(Machine):
             with self.subTest(number.name):
                 process = subprocess.Popen([self.dev, "count"], env=self.environment, start_new_session=True, stderr=subprocess.PIPE)
                 end = time.monotonic() + 5
-                while not self.log.exists() and time.monotonic() < end:
+                # The shell makes the file before it writes the line.
+                while not (self.log.exists() and self.log.read_text().endswith("\n")) and time.monotonic() < end:
                     time.sleep(0.01)
                 children = pathlib.Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
                 self.assertEqual(len(children), 2)

@@ -408,6 +408,29 @@ test "exclude is parsed at root and refused in projects, and root env is inherit
     assert err_latest_false.contains("must be true")
 }
 
+// @mara verifies REQ-RELEASE-SECTION
+// @mara verifies REQ-RELEASE-PUBLISH-TASKS
+// @mara verifies REQ-RELEASE-DEFAULTS
+test "release publish accepts task form at root and in projects" {
+    let root = read("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\npublish = { task = \"publish\" }\n")?
+    assert root.release == .Some(Release {
+        tag: .Some(dev.version.Pattern { before: "v", after: "" }),
+        version: .Some(.Sources { items: [.Extension { name: "cargo" }] }),
+        publish: .Task { name: "publish" },
+        assets: [],
+        latest: false,
+    })
+    refuses("[release]\ntag = \"v{version}\"\nread_version = \"a\"\npublish = {}", "release.publish", "has no task")
+    refuses("[release]\ntag = \"v{version}\"\nread_version = \"a\"\npublish = { task = \"release\" }", "release.publish.task", "command of dev")
+    refuses("[release]\ntag = \"v{version}\"\nread_version = \"a\"\npublish = { task = \"publish\", extra = \"x\" }", "release.publish", "\"extra\"")
+
+    let proj = parse_in("/repo/mail", "format = 1\n[release]\npublish = { task = \"send\" }\n", .Project { inherited: [] })?
+    assert proj.release == .Some(Release { tag: .None, version: .None, publish: .Task { name: "send" }, assets: [], latest: false })
+
+    let empty_proj = try parse_in("/repo/mail", "format = 1\n[release]\n", .Project { inherited: [] })
+    assert empty_proj.is_err()
+}
+
 // @mara verifies REQ-EXTENSION-TASK
 // @mara verifies ADR-EXTENSION-TASK
 test "a task or variant can declare extension in place of run" {

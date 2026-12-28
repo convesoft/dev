@@ -534,7 +534,7 @@ version = { file = "FILE_VER", line = "{version}" }
         write_file("p/dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
         self.assertIn("Phase 2", self.refused("publish"))
 
-        # 5. Unsupported publish = { task = ... } fails at plan time (not silently dropped).
+        # 5. publish = { task = ... } plans its named task after tag and before github_release.
         write_file(
             "dev.toml",
             """format = 1
@@ -547,7 +547,8 @@ run = "true"
 """,
         )
         write_file("p/dev.toml", 'format = 1\n[task]\nt = "echo ok"\n')
-        self.assertIn("requires dev-j866ph 1c", self.refused("plan"))
+        ship_plan = self.plan_json()
+        self.assertEqual([s["task"] for s in ship_plan["publish"]], ["tag", "ship", "github_release"])
 
         # 6. Invalid root-only defaults fail doctor, while scoped task calls stay isolated from broken siblings.
         write_file("dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')

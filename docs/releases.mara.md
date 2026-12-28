@@ -78,7 +78,7 @@ tag = "v{version}"
 version = { extension = "cargo" }
 ```
 
-Later, `publish` can also name a task that each project declares for itself. This version of `dev` still refuses `publish = { task = ... }`:
+`publish` can also name a task that the root and each project declare for themselves:
 
 ```toml
 # dev.toml at the root
@@ -153,7 +153,7 @@ A project with a `tag` of its own must keep its version in its own manifest, not
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`[release]` accepts `tag`, `version`, `read_version`, `set_version`, `publish` and `assets`, and needs `tag` and either `version` or `read_version`, not both. `version` cannot be combined with `set_version` either. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
+`[release]` accepts `tag`, `version`, `read_version`, `set_version`, `publish` and `assets`, and needs `tag` and either `version` or `read_version`, not both. `version` cannot be combined with `set_version` either. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. `publish` is a command, a list of commands, or `{ task = "NAME" }`. A project's `[release]` can set `publish = { task = "NAME" }`. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
 
 ---
 
@@ -317,7 +317,7 @@ A prerelease version makes a GitHub prerelease.
 
 For each package whose manifest version is not `0.0.0` and has no finished release, `dev release publish` creates and pushes the tag, runs `publish`, and then creates the GitHub release with its notes and `assets`. The notes are those of the plan, and do not depend on the tag of the version itself.
 
-Before the first change, it checks everything that can be checked: the manifest version, the login of `gh`, the tag, the commit, the files, which it opens, and that GitHub and `gh` can take the notes, which have at most 125000 characters and less than 128 KiB. It never asks for a password, so it works without a terminal and with the token of a CI job. If the release is finished, it says so and succeeds without a change, also on a later commit and in a changed checkout.
+Before the first change, it checks everything that can be checked: the manifest version, the login of `gh`, the tag, the commit, the files (which it opens, unless tasks run before the tag can create them, in which case they are checked after those tasks and before the tag), and that GitHub and `gh` can take the notes, which have at most 125000 characters and less than 128 KiB. It never asks for a password, so it works without a terminal and with the token of a CI job. If the release is finished, it says so and succeeds without a change, also on a later commit and in a changed checkout.
 
 ---
 
@@ -447,7 +447,7 @@ If the tag of an unfinished release names another commit, `dev release publish` 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-Arguments after `--` go to the `publish` command, such as an npm dist-tag. They take the same place as [the arguments of a task](command-line.mara.md#REQ-ARGUMENT-PLACE), and a `{version}` in them stays. Without `publish`, they are an error.
+Arguments after `--` go to the `publish` command or single publish task, such as an npm dist-tag. They take the same place as [the arguments of a task](command-line.mara.md#REQ-ARGUMENT-PLACE), and a `{version}` in them stays. Without `publish`, or when several projects declare the named publish task, they are an error.
 
 ---
 
@@ -477,7 +477,7 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag. They 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of them. It changes no tag, no branch and nothing on GitHub.
+`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of the declared commands, except that each named publish task calling an extension runs with `--dry-run`. If tasks run before the tag, missing `assets` are named instead of stopping the dry run. It changes no tag, no branch and nothing on GitHub.
 
 ---
 
@@ -533,7 +533,7 @@ A list can hold several of these. All must have the same version, and `dev relea
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-PUBLISH-TASKS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
@@ -702,7 +702,7 @@ CI builds and tests the files on each platform and puts them where `assets` find
 | Type | Decision |
 | --- | --- |
 | ID | ADR-RELEASE-TASKS |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-RELEASE-PUBLISH-TASKS](#01MAWH1DHDC43F2TE8SCJG17Y8) |
 
 A project already declares its tasks, so what it publishes is one of them, and `needs` orders the whole release. A tag cannot be taken back, so everything that can fail without publishing runs before it. Rejected: one command in `[release]` that calls every registry, because the first failure stops the rest. Rejected: a list of registries or `needs` in `[release]`, because they repeat what the projects declare. Rejected: a reserved name for the task, because nothing in `dev.toml` would show that it belongs to the release. Rejected: a mark on each task, because a project without it would be left out without a word.

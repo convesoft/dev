@@ -380,6 +380,9 @@ fn version_sources_of(at: str, value: toml.Value) -> Vec<VersionSource> fails { 
 }
 
 /// Parses `release.publish`, accepting either a command / list of commands or `{ task = "NAME" }`.
+// @mara implements REQ-RELEASE-SECTION
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-DEFAULTS
 fn publish_of(at: str, value: toml.Value) -> PublishSpec fails { Invalid } {
     if value is .Table(entries) {
         let task: Option<str> = .None
@@ -388,6 +391,7 @@ fn publish_of(at: str, value: toml.Value) -> PublishSpec fails { Invalid } {
                 "task" => {
                     let name = text_of("$at.task", entry.value)?
                     check_name("task", "$at.task", name)?
+                    if is_own_command(name) { fail invalid("$at.task", "has the name of a command of dev. Name a task instead.") }
                     task = .Some(name)
                 }
                 _ => fail unknown_key(at, entry.key, "task"),
@@ -402,6 +406,7 @@ fn publish_of(at: str, value: toml.Value) -> PublishSpec fails { Invalid } {
 /// The `[release]` section of the root or of a project.
 // @mara implements REQ-RELEASE-SECTION
 // @mara implements REQ-RELEASE-VERSION
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 fn release_of(value: toml.Value, is_root: bool) -> Release fails { Invalid } {

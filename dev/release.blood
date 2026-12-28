@@ -28,10 +28,29 @@ pub struct Plan { pub current: semver.Version, pub outcome: Outcome }
 
 fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
 
-/// The `[release]` section of `config`.
-pub fn section(config: dev.config.Config) -> dev.config.Release fails { dev.version.Refused } {
+/// The validated root `[release]` section, with required `tag` and `version`.
+pub struct RootRelease {
+    pub tag: dev.version.Pattern,
+    pub version: dev.config.VersionSpec,
+    pub publish: dev.config.PublishSpec,
+    pub assets: Vec<str>,
+}
+
+/// The `[release]` section of the root `config`.
+pub fn section(config: dev.config.Config) -> RootRelease fails { dev.version.Refused } {
     let .Some(found) = config.release else { fail refused("dev.toml declares no release. Add [release] with tag and version or read_version") }
-    found.clone()
+    let .Some(tag) = found.tag else { fail refused("dev.toml declares no tag in [release]. Add tag = \"v{version}\"") }
+    let .Some(version) = found.version else { fail refused("dev.toml declares no version or read_version in [release]") }
+    RootRelease { tag: tag.clone(), version: version.clone(), publish: found.publish.clone(), assets: found.assets.clone() }
+}
+
+/// The root `Config` of `workspace`, or a refusal if there is no root `dev.toml`.
+// @mara implements REQ-PROJECT-SETTINGS
+pub fn root_config(workspace: dev.projects.Workspace) -> dev.config.Config fails { dev.version.Refused } {
+    let .Some(cfg) = workspace.root_config else {
+        fail refused("no dev.toml at the repository root ${workspace.root}. Create ${std.path.join(workspace.root, "dev.toml")}")
+    }
+    cfg.clone()
 }
 
 fn tag_of(pattern: dev.version.Pattern, version: semver.Version) -> str fails { dev.version.Refused } {
@@ -74,9 +93,8 @@ fn release_version(declared: dev.config.Release) -> dev.config.VersionSpec fails
 /// The steps that write `version` into the manifest and read it again. There are none without
 /// `set_version` or an extension version source.
 // @mara implements REQ-RELEASE-VERSION
-fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version: semver.Version) -> Vec<dev.plan.Step> {
-    let .Some(spec) = declared.version else { return [] }
-    match spec {
+fn apply_steps(config: dev.config.Config, declared: RootRelease, version: semver.Version) -> Vec<dev.plan.Step> {
+    match declared.version {
         .Commands { read, set } => {
             if set.is_empty() { return [] }
             let check = dev.plan.own(config.root, "read_version", read, config.env)
@@ -104,8 +122,8 @@ fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version:
 }
 
 /// The files that `dev release apply` updates directly for `declared`.
-fn file_updates_of(declared: dev.config.Release, current: semver.Version, next: semver.Version) -> Vec<FileUpdate> {
-    let .Some(.Sources { items }) = declared.version else { return [] }
+fn file_updates_of(declared: RootRelease, current: semver.Version, next: semver.Version) -> Vec<FileUpdate> {
+    let .Sources { items } = declared.version else { return [] }
     let updates: Vec<FileUpdate> = []
     let seen: Set<str> = Set.new()
     for item in items {
@@ -127,8 +145,8 @@ fn source_label(source: dev.config.VersionSource) -> str {
 
 /// Reads the version from all sources in `declared` using `signals`, checking that they agree.
 // @mara implements REQ-RELEASE-VERSION
-fn read_current(signals: dev.process.Signals, config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
-    match release_version(declared)? {
+fn read_current(signals: dev.process.Signals, config: dev.config.Config, declared: RootRelease) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
+    match declared.version {
         .Commands { read, .. } => version_in("read_version", dev.execute.output(signals, dev.plan.own(config.root, "read_version", read, config.env))?)?,
         .Sources { items } => {
             // Validate all file-line rules up front (including non-overlapping spans on the same file).
@@ -161,7 +179,7 @@ fn read_current(signals: dev.process.Signals, config: dev.config.Config, declare
 
 /// The version in the manifest.
 // @mara implements REQ-RELEASE-VERSION
-pub fn current(config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn current(config: dev.config.Config, declared: RootRelease) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
     read_current(signals, config, declared)?
@@ -186,10 +204,11 @@ pub fn notes(root: str, pattern: dev.version.Pattern, known: dev.history.History
 // @mara implements REQ-RELEASE-NEVER
 // @mara implements REQ-RELEASE-NOTES
 // @mara enforces ADR-RELEASE-FACTS
-pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn plan(workspace: dev.projects.Workspace, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let config = root_config(workspace)?
     let declared = section(config)?
-    let pattern = release_tag(declared)?
-    let spec = release_version(declared)?
+    let pattern = declared.tag.clone()
+    let spec = declared.version.clone()
     let current = current(config, declared)?
     if dev.version.is_never(current) {
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
@@ -220,24 +239,26 @@ pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> 
     let repo = dev.publish.repository(config.root, remote) ?? dev.github.Repo { host: "github.com", owner: "OWNER", name: "REPO" }
     // The files do not exist yet, so the patterns stand for them.
     let files = [dev.assets.File { path: file.clone(), name: "NAME" } for file in declared.assets]
+    dev.publish.check_sparse(config.root, config.exclude)?
+    let pub_plan = dev.publish.plan_publish(workspace, declared, version, [])?
     // The release pull request makes the commit that gets the tag, so its ID is not known yet.
-    let publish = dev.publish.steps(config, declared, dev.publish.Work {
+    let publish = dev.publish.steps(config.root, dev.publish.Work {
         version: version.clone(), tag: tag.clone(), commit: "HEAD", remote: remote.clone(), repo, notes: notes.clone(),
-        latest: dev.publish.is_latest(version, known.there), files, args: [], tagged: false, here: .None, public: .None,
-    })?
+        latest: dev.publish.is_latest(version, known.there), can_be_latest: true, files, missing_assets: [], args: [], tagged: false, here: .None, public: .None, plan: pub_plan,
+    })
     Plan { current: current.clone(), outcome: .Next { release: Release { current, version, tag, since, notes, apply, file_updates, publish } } }
 }
 
 /// Runs one step during `apply` without immediately re-raising Ctrl-C, so the caller can inspect
 /// `stopped_by`, report partial updates, and never spawn rollback processes after a signal.
-fn run_apply_step(signals: dev.process.Signals, step: dev.plan.Step) -> dev.execute.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn run_apply_step(signals: dev.process.Signals, step: dev.plan.Step) -> dev.execute.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let told = dev.scope.Told.nothing()
     dev.execute.attempt(signals, step, dev.execute.environment(step.env, step.cwd), mut told, .None)
 }
 
 /// Captures stdout of `step` while keeping stderr live, returning `(ended, stdout)` without swallowing
 /// `stopped_by` or re-raising Ctrl-C prematurely.
-fn capture_stdout(signals: dev.process.Signals, step: dev.plan.Step) -> (dev.execute.Ended, Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused } {
+fn capture_stdout(signals: dev.process.Signals, step: dev.plan.Step) -> (dev.execute.Ended, Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused } {
     let diverted = dev.process.divert(dev.process.STDOUT) catch {
         std.os.Errno { code } => fail refused("cannot read the output of ${step.task} (error $code)")
     }
@@ -259,7 +280,7 @@ enum VerifyOutcome {
 
 /// Verifies every source in `items` reads back `expected`, distinguishing normal reader failures
 /// (which should trigger rollback) from signal cancellation (which must not spawn rollback).
-fn verify_sources(signals: dev.process.Signals, config: dev.config.Config, items: Vec<dev.config.VersionSource>, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn verify_sources(signals: dev.process.Signals, config: dev.config.Config, items: Vec<dev.config.VersionSource>, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let file_versions = dev.version_file.check_file_versions(config.root, items) catch {
         dev.version.Refused { message } => return .Failed { message },
     }
@@ -305,7 +326,7 @@ fn verify_sources(signals: dev.process.Signals, config: dev.config.Config, items
 /// Restores previously updated extensions and files back to `original` when a later version source
 /// fails normally (never called after a signal, per REQ-SIGNALS). Propagates any signal arriving
 /// during rollback instead of swallowing it.
-fn rollback_sources(signals: dev.process.Signals, config: dev.config.Config, written_exts: Vec<str>, committed_files: Vec<dev.version_file.PendingWrite>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
+fn rollback_sources(signals: dev.process.Signals, config: dev.config.Config, written_exts: Vec<str>, committed_files: Vec<dev.version_file.PendingWrite>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     let failed_files = dev.version_file.rollback_writes(committed_files)
     let reverted_exts: Vec<str> = []
     let failed_exts: Vec<str> = []
@@ -356,8 +377,8 @@ fn finish_cancelled(signals: dev.process.Signals, status: u8, interrupted: bool,
 /// Runs the steps of `release` that write its version, and checks that every version source has it.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-VERSION
-pub fn apply(config: dev.config.Config, declared: dev.config.Release, release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
-    match release_version(declared)? {
+pub fn apply(config: dev.config.Config, declared: RootRelease, release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    match declared.version {
         .Commands { .. } => {
             let found = version_in("read_version", dev.execute.output_after(release.apply[0], release.apply[1])?)?
             if found == release.version { return }

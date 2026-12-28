@@ -44,7 +44,7 @@ fn scoped_file_sources(group: dev.release_groups.Group) -> Vec<dev.version_file.
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 // @mara implements REQ-RELEASE-VERSION
-pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
     let qualified = group.versions.len() > 1 || !group.whole_repo
@@ -232,7 +232,10 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
         }
     }
     let latest = group.can_be_latest && dev.publish.is_latest(version, known.there)
-    let publish = dev.publish.steps_for_group(workspace.root, group, dev.publish.Work {
+    let excluded: Vec<str> = if workspace.root_config is .Some(rc) { rc.exclude.clone() } else { [] }
+    dev.publish.check_sparse(workspace.root, excluded)?
+    let pub_plan = dev.publish.plan_publish_group(workspace, group, version, [])?
+    let publish = dev.publish.steps(workspace.root, dev.publish.Work {
         version: version.clone(),
         tag: tag.clone(),
         commit: "HEAD",
@@ -240,12 +243,15 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
         repo,
         notes: notes_text.clone(),
         latest,
+        can_be_latest: group.can_be_latest,
         files,
+        missing_assets: [],
         args: [],
         tagged: false,
         here: .None,
         public: .None,
-    })?
+        plan: pub_plan,
+    })
     Plan {
         current: current.clone(),
         outcome: .Next {
