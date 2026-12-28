@@ -20,6 +20,15 @@ const PATHSPEC: [str; 4] = [
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 ]
 
+/// Tracing variables that would write diagnostics to Git's standard error and confuse warning checks.
+const TRACE: [str; 22] = [
+    "GIT_TRACE", "GIT_TRACE_PERFORMANCE", "GIT_TRACE_SETUP", "GIT_TRACE_PACKET", "GIT_TRACE_PACK_ACCESS",
+    "GIT_TRACE_PACKFILE", "GIT_TRACE_CURL", "GIT_TRACE_CURL_NO_DATA", "GIT_TRACE_SHALLOW", "GIT_TRACE_FSMONITOR",
+    "GIT_TRACE_BARE", "GIT_TRACE_REDACT", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF",
+    "GIT_TRACE2_BRIEF", "GIT_TRACE2_CONFIG_PARAMS", "GIT_TRACE2_ENV_VARS", "GIT_TRACE2_EVENT_NESTING",
+    "GIT_TRACE2_MAX_FILES", "GIT_TRACE2_PARENT_NAME", "GIT_TRACE2_DST_DEBUG",
+]
+
 const CHLD: i32 = 17
 
 /// What `git` printed. `said` is standard error, where it warns also when it succeeds.
@@ -37,7 +46,7 @@ fn answer_with(dir: str, words: [str], extra: [(str, str)]) -> Answer needs { st
     for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
     let command = std.sys.RawCommand.new(argv)
     command.cwd = dir.clone()
-    let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC)
+    let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC).unset_all(TRACE)
     for (name, value) in extra { env = env.set(name, value) catch { std.Malformed { .. } => fail Refused { message: "cannot set $name for git" } } }
     command.env = .Some(std.sys.Env.snapshot().apply(env))
     let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot run git: $kind" } }

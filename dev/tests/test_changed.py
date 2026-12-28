@@ -453,6 +453,37 @@ run = "echo web-test"
         self.assertEqual(steps, [])
         git("checkout", "--", "README", cwd="server/lib")
 
+        # Git tracing env vars (GIT_TRACE, GIT_TRACE2_EVENT) on a clean checkout run nothing.
+        for trace_env in ({"GIT_TRACE": "1"}, {"GIT_TRACE2_EVENT": "1"}):
+            with self.subTest(trace_env), unittest.mock.patch.dict(os.environ, trace_env):
+                steps, _ = self.plan("test", "--project", "web", "--changed", "--base", base)
+                self.assertEqual(steps, [])
+
+        # Unreadable directory inside submodule `server/lib/closed` is attributed to `server/lib/closed`,
+        # selecting `server` (and NOT unrelated `apps`).
+        sub_closed = os.path.join(self.root, "server/lib/closed")
+        os.makedirs(sub_closed)
+        pathlib.Path(sub_closed, "file").write_text("x\n")
+        os.chmod(sub_closed, 0o111)
+        try:
+            steps, err = self.plan("test", "--changed", "--base", base)
+            self.assertNotIn("apps", [s.get("project") for s in steps])
+            self.assertIn("server", [s.get("project") for s in steps])
+            self.assertIn("server/lib/closed", err)
+        finally:
+            os.chmod(sub_closed, 0o755)
+            shutil.rmtree(sub_closed)
+
+        # CRLF warning under `core.autocrlf=input` in `server` does NOT trigger unrelated `apps`.
+        git("config", "core.autocrlf", "input")
+        pathlib.Path("server/main.go").write_bytes(b"package main\r\n")
+        try:
+            steps, _ = self.plan("test", "--project", "apps", "--changed", "--base", base)
+            self.assertEqual(steps, [])
+        finally:
+            git("config", "--unset", "core.autocrlf")
+            git("checkout", "--", "server/main.go")
+
         # Unstaged edit to `api.json` inside submodule DOES trigger `web`.
         pathlib.Path("server/lib/api.json").write_text('{"v":2}\n')
         steps, err = self.plan("test", "--project", "web", "--changed", "--base", base)

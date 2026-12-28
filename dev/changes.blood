@@ -81,7 +81,8 @@ pub fn base(root: str, revision: Option<str>) -> str needs { std.sys.Env, std.sy
 
 /// Options that keep the user's configuration from changing the answer. Git passes them on to the
 /// `git status` that it runs in each submodule.
-const FIXED: [str; 6] = [
+const FIXED: [str; 8] = [
+    "-c", "core.safecrlf=false",
     "-c", "diff.autoRefreshIndex=true", "-c", "diff.ignoreSubmodules=none",
     "-c", "status.showUntrackedFiles=normal",
 ]
@@ -152,24 +153,13 @@ fn push_unique(mut items: Vec<str>, item: str) {
     if !item.is_empty() && !items.contains(item) { items.push(item.clone()) }
 }
 
-fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
-
-/// Whether `line` looks like a Git trace timestamp (`HH:MM:SS.dddddd ...`) from `GIT_TRACE*`.
-fn is_trace_line(line: str) -> bool {
-    if line.len() < 16 { return false }
-    is_digit(line.byte(0)) && is_digit(line.byte(1)) && line.byte(2) == 58
-        && is_digit(line.byte(3)) && is_digit(line.byte(4)) && line.byte(5) == 58
-        && is_digit(line.byte(6)) && is_digit(line.byte(7)) && line.byte(8) == 46
-        && line.byte(15) == 32
-}
-
-/// Extracts unreadable directory warnings and any other non-trace Git diagnostics from `said` into
-/// `dirs` (prefixed with `prefix`) or `unknown_change`.
+/// Extracts unreadable directory warnings and any other Git diagnostics from `said` into `dirs`
+/// (prefixed with `prefix`) or `unknown_change`.
 fn collect_diagnostics(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unknown_change: Option<str>) {
     let dir_prefix = "warning: could not open directory '"
     for line in std.text.from_utf8_lossy(said).lines() {
         let trimmed = line.trim()
-        if trimmed.is_empty() || is_trace_line(trimmed) { continue }
+        if trimmed.is_empty() { continue }
         if trimmed.starts_with(dir_prefix) {
             let rest = trimmed[dir_prefix.len()..trimmed.len()].clone()
             if dev.projects.rfind(rest, "': ") is .Some(end) {
@@ -185,14 +175,14 @@ fn collect_diagnostics(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unkno
     }
 }
 
-/// Classifies `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none` entries into
+/// Classifies `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=dirty` entries into
 /// `files` and `dirs` (prefixed with `prefix`).
 ///
-/// Gitlinks (`160000` in old or new mode) whose commit pointer changed, were added/removed, or lack
-/// a checkout go into `dirs` for subtree matching. Checked-out gitlinks whose commit pointer stayed
-/// equal (`old_oid == new_oid`) are skipped here because `collect_submodule_dirty` records their
-/// actual dirty/untracked files directly.
-fn collect_raw_diff(out: Vec<u8>, prefix: str, sub_rels: Vec<str>, mut files: Vec<str>, mut dirs: Vec<str>) {
+/// Because `--ignore-submodules=dirty` skips dirty working trees inside submodules, every gitlink
+/// (`160000` in old or new mode) reported here is an added, removed, or commit-bumped submodule and
+/// goes into `dirs` for subtree matching. Dirty files inside checked-out submodules are collected
+/// separately by `collect_submodule_dirty` with their full submodule prefix.
+fn collect_raw_diff(out: Vec<u8>, prefix: str, mut files: Vec<str>, mut dirs: Vec<str>) {
     let entries = dev.checkout.fields(out)
     let i: u64 = 0
     while i + 1 < entries.len() {
@@ -201,17 +191,9 @@ fn collect_raw_diff(out: Vec<u8>, prefix: str, sub_rels: Vec<str>, mut files: Ve
         i += 2
         let body = if header.starts_with(":") { header[1..header.len()].clone() } else { header }
         let parts = body.split(" ")
-        if parts.len() >= 4 {
-            let old_mode = parts[0]
-            let new_mode = parts[1]
-            let old_oid = parts[2]
-            let new_oid = parts[3]
-            let is_gitlink = old_mode == "160000" || new_mode == "160000"
-            if is_gitlink {
-                let dirty_only = old_mode == "160000" && new_mode == "160000" && old_oid == new_oid && sub_rels.contains(path)
-                if !dirty_only { push_unique(mut dirs, "$prefix$path") }
-                continue
-            }
+        if parts.len() >= 2 && (parts[0] == "160000" || parts[1] == "160000") {
+            push_unique(mut dirs, "$prefix$path")
+            continue
         }
         push_unique(mut files, "$prefix$path")
     }
@@ -238,9 +220,9 @@ fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>,
     let before_dirs = dirs.len()
     let before_unknown = unknown_change.is_some()
     let sub_rels = submodule_rel_paths(dir)?
-    let diff_res = try asked(dir, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none", "HEAD", "--"])
+    let diff_res = try asked(dir, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=dirty", "HEAD", "--"])
     if diff_res is .Ok(got) {
-        collect_raw_diff(got.out, prefix, sub_rels, mut files, mut dirs)
+        collect_raw_diff(got.out, prefix, mut files, mut dirs)
         collect_diagnostics(got.said, prefix, mut dirs, mut unknown_change)
     }
     let untracked = asked(dir, ["ls-files", "--others", "--exclude-standard", "-z"])?
@@ -252,7 +234,7 @@ fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>,
     // Catch any change that `diff HEAD` could not enumerate (e.g. unborn HEAD or staged-only status).
     let added = files.len() > before_files || dirs.len() > before_dirs || (unknown_change.is_some() && !before_unknown)
     if !added {
-        let status = asked(dir, ["status", "--porcelain", "--ignore-submodules=none"])?
+        let status = asked(dir, ["status", "--porcelain", "--ignore-submodules=dirty"])?
         if !status.out.is_empty() || !status.said.is_empty() { push_unique(mut dirs, rel) }
     }
 }
@@ -269,8 +251,8 @@ pub fn changed_files(root: str, base: str) -> Changes needs { std.sys.Env, std.s
     let problem = try {
         let top = dev.checkout.path_of(root, "--show-toplevel")?
         let sub_rels = submodule_rel_paths(top)?
-        let diff_out = asked(top, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none", base.clone(), "--"])?
-        collect_raw_diff(diff_out.out, "", sub_rels, mut files, mut dirs)
+        let diff_out = asked(top, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=dirty", base.clone(), "--"])?
+        collect_raw_diff(diff_out.out, "", mut files, mut dirs)
         collect_diagnostics(diff_out.said, "", mut dirs, mut unknown_change)
         let untracked = asked(top, ["ls-files", "--others", "--exclude-standard", "-z"])?
         collect_untracked(untracked.out, "", mut files, mut dirs)
