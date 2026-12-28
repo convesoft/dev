@@ -641,7 +641,6 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
     if !dry_run && !Machine.has_terminal() {
         fail failure("init needs a terminal for its input and output. To only see what it would do, add --dry-run.")
     }
-    let publisher = publisher_of(settings)?
     if !(std.sys.Fs.exists(std.path.join(cwd, "Cargo.toml")) ?? false) {
         if !settings.in_project && !settings.cargo_projects.is_empty() {
             let folders = std.text.join(settings.cargo_projects, ", ")
@@ -650,6 +649,7 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
         }
         fail failure("No Cargo.toml in $cwd.")
     }
+    let publisher = publisher_of(settings)?
     let ws = discover(cwd)?
     Machine.check_stopped()?
     let publishable = validate_publishable(ws, .None)?

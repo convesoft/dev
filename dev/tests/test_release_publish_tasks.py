@@ -1216,11 +1216,45 @@ extension = "cargo"
         self.assertIsNotNone(self.public_release(base, "engine-v0.4.0"))
         self.assertIsNotNone(self.public_release(base, "v1.1.0"))
 
-        # 6. An excluded member that mistakenly inherits `version.workspace = true` is refused cleanly.
-        write(
-            root / "crates/engine/Cargo.toml",
-            '[package]\nname = "ws-engine"\nversion.workspace = true\nedition = "2021"\nlicense = "MIT"\n',
+        # 6. An excluded member that mistakenly inherits `version.workspace = true` (under `[package]` or
+        # legacy `[project]`) is refused cleanly.
+        for header in ("[package]", "[project]"):
+            write(
+                root / "crates/engine/Cargo.toml",
+                f'{header}\nname = "ws-engine"\nversion.workspace = true\nedition = "2021"\nlicense = "MIT"\n',
+            )
+            bad_inherit = subprocess.run([os.environ["DEV_CARGO"], "version"], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(bad_inherit.returncode, 0, header)
+            self.assertIn("belongs to another release, so it cannot use version.workspace = true", bad_inherit.stderr)
+
+        # 7. Two sibling project crates sharing the SAME release tag raise their inter-crate path+version dep
+        # on a compatible minor bump (not treated as another release).
+        base2, root2, bare2, _, env2 = self.make_repo("cargo-shared-tag")
+        env2.update(
+            PATH=os.pathsep.join([str(tools), os.path.dirname(os.environ["DEV_CARGO"]), env2["PATH"]]),
+            RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            CARGO_HOME=str(base2 / "cargo-home"),
         )
-        bad_inherit = subprocess.run([os.environ["DEV_CARGO"], "version"], cwd=root, env=env, capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(bad_inherit.returncode, 0)
-        self.assertIn("belongs to another release, so it cannot use version.workspace = true", bad_inherit.stderr)
+        write(root2 / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n')
+        write(root2 / "a/Cargo.toml", '[package]\nname = "shared-a"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(root2 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(
+            root2 / "b/Cargo.toml",
+            '[package]\nname = "shared-b"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nshared-a = { path = "../a", version = "1.0.0" }\n',
+        )
+        write(root2 / "b/src/lib.rs", "pub fn b() -> u32 { shared_a::a() }\n")
+        write(root2 / "dev.toml", 'format = 1\n[release]\nversion = { extension = "cargo" }\n')
+        write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "v{version}"\n')
+        write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "v{version}"\n')
+        subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root2, env=env2, check=True, capture_output=True)
+        self.finish_setup(root2, bare2, message="feat: shared tag init")
+        git("tag", "v1.0.0", cwd=root2)
+        git("push", "-q", str(bare2), "refs/tags/v1.0.0", cwd=root2)
+        self.merge_commit(root2, bare2, message="feat: bump shared release", **{"a/src/lib.rs": "pub fn a() -> u32 { 2 }\n"})
+        applied_shared = self.call("release", "apply", "--project", "a", cwd=root2, env=env2)
+        self.assertEqual(applied_shared.returncode, 0, applied_shared.stdout + applied_shared.stderr)
+        self.assertIn('version = "1.1.0"', (root2 / "a/Cargo.toml").read_text())
+        self.assertIn('version = "1.1.0"', (root2 / "b/Cargo.toml").read_text())
+        self.assertIn('shared-a = { path = "../a", version = "1.1.0" }', (root2 / "b/Cargo.toml").read_text())
+        locked_shared = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root2, env=env2, capture_output=True, text=True)
+        self.assertEqual(locked_shared.returncode, 0, locked_shared.stderr)

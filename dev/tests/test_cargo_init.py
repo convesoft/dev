@@ -535,7 +535,14 @@ license = "MIT OR Apache-2.0"
 
         tok_env = {**self.env, "CARGO_REGISTRY_TOKEN": SECRET_TOKEN}
 
-        # 1. At root without Cargo.toml, `init --dry-run` names the project folder that has a Cargo.toml.
+        # 1. At root without Cargo.toml (even before workflow is configured), `init --dry-run` names the Cargo project folder.
+        write(repo / "dev.toml", "format = 1\n")
+        at_root_no_wf = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=tok_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(at_root_no_wf.returncode, 1, at_root_no_wf.stdout + at_root_no_wf.stderr)
+        self.assertIn("crates/engine", at_root_no_wf.stderr)
+        self.assertNotIn("packages/web", at_root_no_wf.stderr)
+
+        write(repo / "dev.toml", 'format = 1\n[extension.cargo]\nworkflow = "release.yml"\nenvironment = "release"\n')
         at_root = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=tok_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(at_root.returncode, 1, at_root.stdout + at_root.stderr)
         self.assertIn("crates/engine", at_root.stderr)
