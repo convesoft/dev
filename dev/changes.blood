@@ -373,7 +373,7 @@ pub fn affected_projects(workspace: dev.projects.Workspace, changes: Changes) ->
                     break
                 }
                 for pattern in project.config.affected_by {
-                    if dev.glob.matches_subtree(pattern, dir) {
+                    if dev.glob.covers_subtree(pattern, dir) {
                         claimed = true
                         break
                     }

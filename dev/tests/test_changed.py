@@ -537,3 +537,17 @@ run = "echo web-test"
         steps, err = self.plan("test", "--project", "web", "--changed", "--base", base2)
         self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("web", "test")])
         self.assertIn('affected_by "server/cache/**" matched server/cache', err)
+        os.chmod(cache, 0o755)
+        shutil.rmtree(cache)
+
+        # 3. Partial `affected_by` coverage on a root-level submodule (`shared/api.json`) does NOT
+        # claim the entire submodule: bumping `shared` still treats `shared` as unclaimed and keeps `apps`.
+        git("submodule", "add", "-q", sub, "shared")
+        pathlib.Path("web/dev.toml").write_text('format = 1\naffected_by = ["shared/api.json"]\n[task]\ntest = "echo web-test"\n')
+        base3 = commit("add shared submodule")
+        pathlib.Path("shared/README").write_text("toolchain v2\n")
+        commit("bump shared", "shared")
+        commit("bump shared pointer")
+        steps, err = self.plan("test", "--project", "apps", "--changed", "--base", base3)
+        self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("apps", "test")])
+        self.assertIn("unclaimed directory shared", err)

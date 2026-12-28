@@ -104,6 +104,23 @@ pub fn matches_subtree(pattern: str, dir: str) -> bool {
     match_segments(p, s) || matches_under(p, 0, s, 0)
 }
 
+/// Whether `pattern` matches every possible descendant file inside `dir/`.
+/// True only when `pattern` is `**` or ends with `/**` whose prefix matches `dir` or an ancestor.
+pub fn covers_subtree(pattern: str, dir: str) -> bool {
+    let p = segments(pattern, true)
+    let s = segments(dir, false)
+    if p.is_empty() || s.is_empty() { return false }
+    if p[p.len() - 1] != "**" { return false }
+    if p.len() == 1 { return true }
+    let base = p.slice(0, p.len() - 1)
+    let prefix: Vec<str> = []
+    for part in s {
+        prefix.push(part.clone())
+        if match_segments(base, prefix) { return true }
+    }
+    false
+}
+
 /// Whether the project folder `folder` (relative to the repository root) is excluded by `patterns`.
 ///
 /// A folder is excluded if it or any of its ancestor folders fits a pattern (including a trailing
