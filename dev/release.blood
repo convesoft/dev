@@ -226,6 +226,7 @@ pub fn plan(workspace: dev.projects.Workspace, want: dev.version.Want, writes: b
     let repo = dev.publish.repository(config.root, remote) ?? dev.github.Repo { host: "github.com", owner: "OWNER", name: "REPO" }
     // The files do not exist yet, so the patterns stand for them.
     let files = [dev.assets.File { path: file.clone(), name: "NAME" } for file in declared.assets]
+    dev.publish.check_sparse(config.root, config.exclude)?
     let pub_plan = dev.publish.plan_publish(workspace, declared, version, [])?
     // The release pull request makes the commit that gets the tag, so its ID is not known yet.
     let publish = dev.publish.steps(config.root, dev.publish.Work {

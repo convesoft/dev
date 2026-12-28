@@ -429,7 +429,8 @@ fn check_notes(notes: str) fails { dev.version.Refused } {
 /// Refuses a sparse checkout that omits any tracked non-excluded `dev.toml`, because project
 /// discovery would otherwise silently leave those projects out of the release.
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
-fn check_sparse(root: str, excluded: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+// @mara implements REQ-RELEASE-PLAN
+pub fn check_sparse(root: str, excluded: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
     let out = dev.checkout.ask(root, ["ls-files", "-t", "-z", "--", "dev.toml", ":(glob)**/dev.toml"]) catch {
         dev.checkout.Refused { message } => fail refused("cannot inspect tracked dev.toml files: $message")
     }
