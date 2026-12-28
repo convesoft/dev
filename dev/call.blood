@@ -35,18 +35,35 @@ fn is_plain(word: str) -> bool {
 }
 
 /// Adds the names in `list`, such as `release,wasm32`. A repeated name counts once.
-fn add_variants(mut variants: Vec<str>, list: str, task: str) fails { Usage } {
+fn add_variants(mut variants: Vec<str>, list: str, task: str, projects: Vec<str>, root: bool, mode: Mode) fails { Usage } {
     for name in list.split(",") {
-        if name.is_empty() { fail Usage { message: "--variant needs a name, for example: dev $task --variant release" } }
+        if name.is_empty() {
+            let ex: Vec<str> = ["dev", task.clone()]
+            for p in projects {
+                ex.push("--project")
+                ex.push(p.clone())
+            }
+            if root { ex.push("--root") }
+            ex.push("--variant")
+            ex.push("release")
+            if mode is .Plan | .PlanJson { ex.push("--plan") }
+            if mode is .PlanJson { ex.push("--json") }
+            fail Usage { message: "--variant needs a name, for example: ${to_shell(ex)}" }
+        }
         if !variants.contains(name) { variants.push(name.clone()) }
     }
 }
 
 /// Adds one project name from `--project`, trimming a single trailing `/` (as shells add on tab
 /// completion). A repeated name counts once.
-fn add_project(mut projects: Vec<str>, raw: str, task: str) fails { Usage } {
+fn add_project(mut projects: Vec<str>, raw: str, task: str, mode: Mode) fails { Usage } {
     let name = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
-    if name.is_empty() { fail Usage { message: "--project needs a name, for example: dev $task --project server" } }
+    if name.is_empty() {
+        let ex: Vec<str> = ["dev", task.clone(), "--project", "server"]
+        if mode is .Plan | .PlanJson { ex.push("--plan") }
+        if mode is .PlanJson { ex.push("--json") }
+        fail Usage { message: "--project needs a name, for example: ${to_shell(ex)}" }
+    }
     if !projects.contains(name) { projects.push(name) }
 }
 
@@ -77,7 +94,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             for w in words[1..words.len()] {
                 if project_next {
                     project_next = false
-                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0])?
+                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0], .Run)?
                     continue
                 }
                 if w == "--" { break }
@@ -86,10 +103,10 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
                 } else if w == "--project" {
                     project_next = true
                 } else if w.starts_with("--project=") {
-                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0])?
+                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0], .Run)?
                 }
             }
-            if project_next { add_project(mut projects, "", words[0])? }
+            if project_next { add_project(mut projects, "", words[0], .Run)? }
             return .HelpTask { task: words[0].clone(), projects, root }
         }
     }
@@ -221,6 +238,7 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let project_next = false
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
+    let mode: Mode = if plan { if json { .PlanJson } else { .Plan } } else { .Run }
     let unknown: Option<str> = .None
     // How many of `args` come before that flag.
     let before: u64 = 0
@@ -230,12 +248,12 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         if names_next {
             names_next = false
             // A name that starts with "-" needs the form --variant=NAME.
-            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task)?
+            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task, projects, root, mode)?
             continue
         }
         if project_next {
             project_next = false
-            add_project(mut projects, if word.starts_with("-") { "" } else { word.clone() }, task)?
+            add_project(mut projects, if word.starts_with("-") { "" } else { word.clone() }, task, mode)?
             continue
         }
         if own && word == "--" {
@@ -249,9 +267,9 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         } else if own && (word == "--plan" || (json && word == "--json")) {
             continue
         } else if own && word.starts_with("--variant=") {
-            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task)?
+            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task, projects, root, mode)?
         } else if own && word.starts_with("--project=") {
-            add_project(mut projects, word["--project=".len()..word.len()].clone(), task)?
+            add_project(mut projects, word["--project=".len()..word.len()].clone(), task, mode)?
         } else if own && word.starts_with("-") && word != "-" {
             if unknown.is_none() {
                 unknown = .Some(word.clone())
@@ -263,8 +281,8 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
             args.push(word.clone())
         }
     }
-    if names_next { add_variants(mut variants, "", task)? }
-    if project_next { add_project(mut projects, "", task)? }
+    if names_next { add_variants(mut variants, "", task, projects, root, mode)? }
+    if project_next { add_project(mut projects, "", task, mode)? }
     if unknown is .Some(flag) {
         let call: Vec<str> = ["dev", task.clone()]
         if !variants.is_empty() {
@@ -284,7 +302,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         }
         fail Usage { message: "unknown flag $flag. To pass it to the task: ${to_shell(call)}" }
     }
-    let mode: Mode = if plan { if json { .PlanJson } else { .Plan } } else { .Run }
     let call = Call { task, variants, projects, root, args, bare, mode }
     if plan { .Plan { call, json } } else { .Run { call } }
 }

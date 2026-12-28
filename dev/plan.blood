@@ -313,7 +313,7 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     let all_variant_only = !targets.is_empty()
     for target in targets { all_variant_only = all_variant_only && is_variant_only(target.task) }
     if variants.is_empty() && call.bare && all_variant_only {
-        dev.call.add_variants(mut variants, args[0], call.task) catch { dev.call.Usage { message: _ } => {
+        dev.call.add_variants(mut variants, args[0], call.task, call.projects, call.root, call.mode) catch { dev.call.Usage { message: _ } => {
             let common: Option<str> = .None
             for v in targets[0].task.variants {
                 let candidate = dev.call.Call {
