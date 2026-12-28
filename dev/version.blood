@@ -58,6 +58,89 @@ pub fn Pattern.tag(p: Pattern, version: semver.Version) -> str fails { Invalid }
     name
 }
 
+/// The pattern written back as in `dev.toml`, such as `v{version}`.
+pub fn Pattern.to_str(p: Pattern) -> str { "${p.before}$PLACE${p.after}" }
+
+fn matches_both(a: Pattern, b: Pattern, tag: str) -> bool {
+    let va = a.version_in(tag) catch { TooHigh {} => return false }
+    let vb = b.version_in(tag) catch { TooHigh {} => return false }
+    va.is_some() && vb.is_some()
+}
+
+/// Returns a concrete tag string that fits both distinct patterns `a` and `b`, or `None` if no tag
+/// can match both (or if `a == b`).
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn Pattern.overlap(a: Pattern, b: Pattern) -> Option<str> {
+    if a == b { return .None }
+    let (p1, p2) = if b.before.starts_with(a.before) {
+        (a.clone(), b.clone())
+    } else if a.before.starts_with(b.before) {
+        (b.clone(), a.clone())
+    } else {
+        return .None
+    }
+    if !p2.after.ends_with(p1.after) && !p1.after.ends_with(p2.after) { return .None }
+    let d = p2.before[p1.before.len()..p2.before.len()].clone()
+    if !d.is_empty() && !(d.byte(0) >= '0' && d.byte(0) <= '9') { return .None }
+    if p2.after.ends_with(p1.after) {
+        for v2 in ["1.0.0", "1.0.1", "1.0.0-a", "1.0.0+a"] {
+            let tag = "${p2.before}$v2${p2.after}"
+            if matches_both(p1, p2, tag) { return .Some(tag) }
+        }
+    }
+    if p1.after.ends_with(p2.after) {
+        let e = p1.after[0..p1.after.len() - p2.after.len()].clone()
+        let limit = std.num.min(d.len(), e.len())
+        for ov in 0..=limit {
+            if !e.is_char_boundary(ov) { continue }
+            if d.ends_with(e[0..ov]) {
+                let tag = "${p2.before}${e[ov..e.len()]}${p2.after}"
+                if matches_both(p1, p2, tag) { return .Some(tag) }
+            }
+        }
+        for u in ["1.0.0", "1.0.1", "1.0.0-a", "1.0.0+a", "1", "1.", "1.1", "1.0."] {
+            let tag = "${p2.before}$u${p1.after}"
+            if matches_both(p1, p2, tag) { return .Some(tag) }
+        }
+    }
+    .None
+}
+
+/// Returns two sample tags `(t1, t2)` whose Git reference paths clash (`t1/...` vs `t2`), or `None`
+/// if `a` and `b` cannot collide in Git's tag hierarchy (or if `a == b`).
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn Pattern.ref_conflict(a: Pattern, b: Pattern) -> Option<(str, str)> {
+    if a == b { return .None }
+    let sample = semver.Version.new(1, 0, 0)
+    for (p1, p2) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        // Case 1: a prefix of `p2.before` before `/` is already a tag of `p1`.
+        for i in 0..p2.before.len() {
+            if p2.before.byte(i) != '/' { continue }
+            let prefix = p2.before[0..i].clone()
+            let fits = (p1.version_in(prefix) catch { TooHigh {} => .None }).is_some()
+            if fits {
+                if (try p2.tag(sample)) is .Ok(t2) { return .Some((prefix, t2)) }
+            }
+        }
+        // Case 2: `p2.before + {version} + p2.after[0..i]` before `/` matches `p1`.
+        for i in 0..p2.after.len() {
+            if p2.after.byte(i) != '/' { continue }
+            let sub = Pattern { before: p2.before.clone(), after: p2.after[0..i].clone() }
+            if p1 == sub {
+                if (try p1.tag(sample)) is .Ok(t1) && (try p2.tag(sample)) is .Ok(t2) {
+                    return .Some((t1, t2))
+                }
+            } else if Pattern.overlap(p1, sub) is .Some(t1) {
+                let v2 = sub.version_in(t1) catch { TooHigh {} => .None }
+                if v2 is .Some(ver) {
+                    if (try p2.tag(ver)) is .Ok(t2) { return .Some((t1, t2)) }
+                }
+            }
+        }
+    }
+    .None
+}
+
 /// Reads a semantic version, or returns `None` if `text` is none.
 pub fn read(text: str) -> Option<semver.Version> fails { TooHigh } {
     let rest = text.clone()

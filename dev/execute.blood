@@ -75,6 +75,38 @@ pub fn missing(programs: Vec<str>, env: Vec<dev.config.Variable>, machine: Vec<d
     out
 }
 
+/// Checks whether `program` can be started from `cwd` with `env`, distinguishing a missing program
+/// (status 127) from one that exists but cannot be executed or accessed (status 126, EACCES).
+pub fn check_program(program: str, env: Vec<dev.config.Variable>, cwd: str) -> Option<(u8, str)> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let path = search_path(declared_path(env))
+    if locate(program, cwd, path).is_some() { return .None }
+    let start = std.path.OsPath.from_str(cwd)
+    if program.contains("/") {
+        let file = start.join_str(program)
+        return match (try std.sys.Fs.stat_follow_os(file)) {
+            .Ok(_) => .Some((126, "cannot start $program (error 13)")),
+            .Err(std.sys.IoError { kind, .. }) => if kind == .NotFound {
+                .Some((127, "cannot find the program $program"))
+            } else {
+                .Some((126, "cannot start $program (error 13)"))
+            },
+        }
+    }
+    let saw_unusable = false
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte(i) != ':' { continue }
+        let file = start.join(path.view_range(from, i)).join_str(program)
+        match (try std.sys.Fs.stat_follow_os(file)) {
+            .Ok(_) => saw_unusable = true,
+            .Err(std.sys.IoError { kind, .. }) => if kind == .Denied { saw_unusable = true },
+        }
+        from = i + 1
+    }
+    if saw_unusable { return .Some((126, "cannot start $program (error 13)")) }
+    .Some((127, "cannot find the program $program"))
+}
+
 /// What gives a command its share of the machine: `ticket` is its place in the queue, and `env` holds
 /// the variables that the machine adds. Without `is_queued`, the command runs at once, in the slot of a
 /// call above `dev` if there is one. `scope` is where systemd shall run it, also without a ticket.

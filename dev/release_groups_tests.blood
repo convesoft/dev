@@ -1,0 +1,223 @@
+namespace dev.release_groups
+
+fn parse_root(text: str) -> dev.config.Config {
+    dev.config.parse_in("/repo", "format = 1\n$text", .Root) ?? dev.config.Config { root: "/repo", exclude: [], affected_by: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+}
+
+fn parse_proj(name: str, text: str) -> dev.projects.Loaded {
+    let cfg = dev.config.parse_in("/repo/$name", "format = 1\n$text", .Project { inherited: [] }) ?? dev.config.Config { root: "/repo/$name", exclude: [], affected_by: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+    dev.projects.Loaded { name: name.clone(), config: cfg }
+}
+
+fn ws(root: Option<dev.config.Config>, projects: Vec<dev.projects.Loaded>, current: Option<str>) -> dev.projects.Workspace {
+    let all = [p.name.clone() for p in projects]
+    let cur: Option<dev.projects.Project> = if current is .Some(n) { .Some(dev.projects.Project { name: n.clone(), root: "/repo/$n" }) } else { .None }
+    dev.projects.Workspace { root: "/repo", root_config: root.clone(), projects: projects.clone(), all_projects: all, current: cur }
+}
+
+fn resolve_err(w: dev.projects.Workspace) -> str {
+    match try resolve(w) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+// @mara verifies REQ-RELEASE-DEFAULTS
+// @mara verifies ADR-RELEASE-TAG-GROUPS
+test "projects group by tag and inherit root defaults" {
+    let root = parse_root("""
+        [release]
+        tag = "v{version}"
+        version = { extension = "cargo" }
+        publish = { task = "publish" }
+        assets = ["dist/*.tar.gz"]
+
+        [task.publish]
+        run = "echo root"
+    """)
+    let engine = parse_proj("crates/engine", """
+        [release]
+        tag = "engine-v{version}"
+        assets = ["target/*.bin"]
+
+        [task.publish]
+        extension = "cargo"
+    """)
+    let macros = parse_proj("crates/engine-macros", """
+        [release]
+        tag = "engine-v{version}"
+    """)
+    let mail = parse_proj("services/mail", """
+        [release]
+        publish = { task = "send" }
+
+        [task.send]
+        run = "echo mail"
+    """)
+    let web = parse_proj("packages/web", """
+        [task.publish]
+        extension = "npm"
+    """)
+    let groups = resolve(ws(.Some(root), [engine, macros, web, mail], .None))?
+    assert groups.len() == 2
+
+    // Group 0: root release (root + packages/web + services/mail)
+    assert groups[0].tag.to_str() == "v{version}"
+    assert groups[0].has_root
+    assert groups[0].projects == ["packages/web", "services/mail"]
+    assert groups[0].can_be_latest
+    assert !groups[0].whole_repo
+    // Only root has a version source (web and mail set neither tag nor version).
+    assert groups[0].versions.len() == 1
+    assert groups[0].versions[0].project.is_none()
+    assert groups[0].publish_tasks == [
+        PublishTask { project: .None, task: "publish" },
+        PublishTask { project: .Some("packages/web"), task: "publish" },
+        PublishTask { project: .Some("services/mail"), task: "send" },
+    ]
+    assert groups[0].assets.len() == 1
+    assert groups[0].assets[0].dir == "/repo"
+
+    // Group 1: engine release (crates/engine + crates/engine-macros share engine-v{version})
+    assert groups[1].tag.to_str() == "engine-v{version}"
+    assert !groups[1].has_root
+    assert groups[1].projects == ["crates/engine", "crates/engine-macros"]
+    assert !groups[1].can_be_latest
+    assert !groups[1].whole_repo
+    // Both set `tag`, so both inherit `version = { extension = "cargo" }` in their own folders.
+    assert groups[1].versions.len() == 2
+    assert groups[1].versions[0].dir == "/repo/crates/engine"
+    assert groups[1].versions[1].dir == "/repo/crates/engine-macros"
+    assert groups[1].publish_tasks == [PublishTask { project: .Some("crates/engine"), task: "publish" }]
+    assert groups[1].assets.len() == 1
+    assert groups[1].assets[0].dir == "/repo/crates/engine"
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+test "single-release workspace sets whole_repo and keeps root latest" {
+    let root = parse_root("[release]\ntag = \"v{version}\"\nread_version = \"cat version\"\n")
+    let sub = parse_proj("sub", "[task]\nt = \"true\"\n")
+    let groups = resolve(ws(.Some(root), [sub], .None))?
+    assert groups.len() == 1
+    assert groups[0].whole_repo
+    assert groups[0].can_be_latest
+    assert commit_scope(groups[0], ["sub"]).is_none()
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+// @mara verifies REQ-RELEASE-DEFAULTS
+test "root without tag provides defaults and allows at most one latest = true project" {
+    let root = parse_root("""
+        [release]
+        version = { extension = "cargo" }
+        publish = { task = "publish" }
+    """)
+    let a = parse_proj("a", "[release]\ntag = \"a-v{version}\"\nlatest = true\n[task.publish]\nrun = \"true\"\n")
+    let b = parse_proj("b", "[release]\ntag = \"b-v{version}\"\n[task.publish]\nrun = \"true\"\n")
+    let c = parse_proj("c", "[task]\nt = \"true\"\n")
+    let groups = resolve(ws(.Some(root.clone()), [a.clone(), b.clone(), c], .None))?
+    assert groups.len() == 2
+    assert groups[0].tag.to_str() == "a-v{version}" && groups[0].can_be_latest && !groups[0].whole_repo
+    assert groups[1].tag.to_str() == "b-v{version}" && !groups[1].can_be_latest && !groups[1].whole_repo
+
+    // Two projects setting latest = true is refused.
+    let b_latest = parse_proj("b", "[release]\ntag = \"b-v{version}\"\nlatest = true\n")
+    assert resolve_err(ws(.Some(root.clone()), [a.clone(), b_latest], .None)).contains("only one project can set latest = true")
+
+    // Neither setting latest = true is allowed: neither can become latest.
+    let a_plain = parse_proj("a", "[release]\ntag = \"a-v{version}\"\n")
+    let no_latest = resolve(ws(.Some(root.clone()), [a_plain, b.clone()], .None))?
+    assert !no_latest[0].can_be_latest && !no_latest[1].can_be_latest
+
+    // Project setting latest = true when root has a tag is refused.
+    let root_tagged = parse_root("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\n")
+    assert resolve_err(ws(.Some(root_tagged), [a], .None)).contains("not allowed when the root has a tag")
+
+    // Project with [release] and no tag when root has no tag is refused.
+    let untagged_proj = parse_proj("x", "[release]\nassets = [\"a\"]\n")
+    assert resolve_err(ws(.Some(root), [untagged_proj], .None)).contains("has no tag, and the root has no tag either")
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+test "overlapping or colliding tag patterns across projects are refused" {
+    let root = parse_root("[release]\ntag = \"a-v{version}\"\nversion = { extension = \"cargo\" }\n")
+    let bad = parse_proj("x", "[release]\ntag = \"a-v{version}-x\"\n")
+    let msg = resolve_err(ws(.Some(root), [bad], .None))
+    assert msg.contains("overlap") && msg.contains("a-v1.0.0-x")
+
+    let r2 = parse_root("[release]\ntag = \"a/{version}\"\nversion = { extension = \"cargo\" }\n")
+    let clash = parse_proj("x", "[release]\ntag = \"a/{version}/x\"\n")
+    assert resolve_err(ws(.Some(r2), [clash], .None)).contains("clash in Git")
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+test "selection by --project, --root, and current folder deduplicates shared releases" {
+    let root = parse_root("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\n")
+    let a = parse_proj("a", "[release]\ntag = \"ab-v{version}\"\n")
+    let b = parse_proj("b", "[release]\ntag = \"ab-v{version}\"\n")
+    let c = parse_proj("c", "[release]\ntag = \"c-v{version}\"\n")
+    let w = ws(.Some(root), [a, b, c], .None)
+    let groups = resolve(w)?
+
+    // Root selects all releases.
+    assert select(w, groups, Selection { projects: [], root: false })? == [0, 1, 2]
+    // Selecting a and b deduplicates to their one shared release.
+    assert select(w, groups, Selection { projects: ["b", "a"], root: false })? == [1]
+    // Selecting c and --root returns canonical order [0, 2].
+    assert select(w, groups, Selection { projects: ["c"], root: true })? == [0, 2]
+    // Inside project b selects only its shared release [1].
+    let w_in_b = dev.projects.Workspace { current: .Some(dev.projects.Project { name: "b", root: "/repo/b" }), ..w }
+    assert select(w_in_b, groups, Selection { projects: [], root: false })? == [1]
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+test "cross-release publish dependencies order releases and detect release-group cycles" {
+    let root = parse_root("""
+        [release]
+        version = { extension = "cargo" }
+        publish = { task = "publish" }
+    """)
+    // a depends on b's publish; c is independent.
+    let a = parse_proj("a", """
+        [release]
+        tag = "a-v{version}"
+        [task.publish]
+        run = "echo a"
+        needs = [{ project = "b", task = "publish" }]
+    """)
+    let b = parse_proj("b", """
+        [release]
+        tag = "b-v{version}"
+        [task.publish]
+        run = "echo b"
+    """)
+    let c = parse_proj("c", """
+        [release]
+        tag = "c-v{version}"
+        [task.publish]
+        run = "echo c"
+    """)
+    let w = ws(.Some(root.clone()), [a, b, c], .None)
+    let groups = resolve(w)?
+    let ordered = order_for_publish(w, groups)?
+    // Canonical indices: 0=a, 1=b, 2=c. b must precede a; c has no deps.
+    assert ordered.order == [1, 0, 2]
+    assert ordered.deps[0] == [1]
+    assert ordered.deps[1].is_empty()
+    assert transitive_deps(ordered.deps, 0) == [1]
+
+    // Release-group cycle without a task-level cycle:
+    // Group A (a1, a2), Group B (b1, b2): a1:publish needs b1:publish, b2:publish needs a2:publish.
+    let a1 = parse_proj("a1", "[release]\ntag = \"a-v{version}\"\n[task.publish]\nrun = \"true\"\nneeds = [{ project = \"b1\", task = \"publish\" }]\n")
+    let a2 = parse_proj("a2", "[release]\ntag = \"a-v{version}\"\n[task.publish]\nrun = \"true\"\n")
+    let b1 = parse_proj("b1", "[release]\ntag = \"b-v{version}\"\n[task.publish]\nrun = \"true\"\n")
+    let b2 = parse_proj("b2", "[release]\ntag = \"b-v{version}\"\n[task.publish]\nrun = \"true\"\nneeds = [{ project = \"a2\", task = \"publish\" }]\n")
+    let w_cyc = ws(.Some(root), [a1, a2, b1, b2], .None)
+    let g_cyc = resolve(w_cyc)?
+    let cyc_err = match try order_for_publish(w_cyc, g_cyc) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+    assert cyc_err.contains("cycle between releases")
+}

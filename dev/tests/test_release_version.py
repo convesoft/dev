@@ -412,7 +412,7 @@ version = [
         out, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 128 + 15)
         self.assertEqual(out, "")
-        self.assertIn("stopped by signal after updating extension first, extension second to 1.0.1", err)
+        self.assertIn("stopped by signal after updating extension first to 1.0.1 and while running extension second (files may have changed); check git diff", err)
         # dev-first ran once for read and once for 1.0.1, NEVER a third time after SIGTERM.
         self.assertEqual(
             log_file.read_text().splitlines(),

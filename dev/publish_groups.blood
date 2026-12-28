@@ -1,0 +1,664 @@
+/// Publishes one or more release groups in topological order, honoring cross-release dependencies,
+/// unselected-dependency guards, stale-tag isolation, per-release `latest`, and single-release parity.
+namespace dev.publish
+
+/// Initial version check result for one selected release group.
+struct SelectedVersion {
+    idx: u64,
+    version: semver.Version,
+    tag: str,
+    never: bool,
+}
+
+/// Remote/GitHub probe result for one selected release group.
+struct RemoteProbe {
+    idx: u64,
+    public: Option<dev.github.Public>,
+    lacks: Vec<str>,
+    seen: Option<dev.history.Remote>,
+}
+
+/// Final preflight classification for one selected release group.
+enum GroupState {
+    Never { idx: u64 },
+    Finished { idx: u64, tag: str, url: str, lacks: Vec<str> },
+    Stale { idx: u64, version: semver.Version, tag: str, owner: str },
+    Skipped { idx: u64, dep_idx: u64 },
+    Unfinished { idx: u64, work: Work },
+}
+
+/// Outcome of executing one unfinished release group.
+enum RunOutcome {
+    Released { url: str },
+    ReleasedCancelled { status: u8 },
+    Failed { status: u8, cancelled: bool },
+}
+
+priv fn scoped_assets(group: dev.release_groups.Group) -> Vec<dev.assets.ScopedAssets> {
+    [dev.assets.ScopedAssets {
+        dir: owner.dir.clone(),
+        prefix: if owner.project is .Some(p) { "$p/" } else { "" },
+        entries: owner.entries.clone(),
+    } for owner in group.assets]
+}
+
+priv fn stale_message(
+    remote: str,
+    group: dev.release_groups.Group,
+    version: semver.Version,
+    tag: str,
+    owner: str,
+    commit: str,
+    single_repo: bool,
+    is_dry_run: bool,
+    args: Vec<str>,
+) -> str {
+    if single_repo {
+        let cmd: Vec<str> = ["dev", "release", "publish"]
+        if is_dry_run { cmd.push("--dry-run") }
+        if !args.is_empty() {
+            cmd.push("--")
+            for arg in args { cmd.push(arg.clone()) }
+        }
+        return "the tag $tag on $remote names the commit $owner, not the current one, $commit. To finish the release $version, run: git checkout $owner && ${dev.call.to_shell(cmd)}. To release the current commit, raise the version"
+    }
+    let dry = if is_dry_run { " with --dry-run" } else { "" }
+    "${dev.release_groups.header(group)}: the tag $tag on $remote names the commit $owner, not the current one, $commit. To finish the release $version, check out $owner, run dev release plan there to see which project owns $tag, and publish only that release$dry (with --project or --root). To release the current commit, raise the version"
+}
+
+priv fn check_tag_group(
+    target: Target,
+    now: dev.history.Remote,
+    group: dev.release_groups.Group,
+    tag: str,
+    version: semver.Version,
+    commit: str,
+    single_repo: bool,
+    is_dry_run: bool,
+    args: Vec<str>,
+) -> (bool, Option<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+    if now.tagged is .Some(owner) && owner != commit {
+        fail refused(stale_message(target.remote, group, version, tag, owner, commit, single_repo, is_dry_run, args))
+    }
+    check_tag(target, now, tag, version, commit)?
+}
+
+priv fn reserve_group(
+    signals: dev.process.Signals,
+    target: Target,
+    group: dev.release_groups.Group,
+    work: Work,
+    single_repo: bool,
+    mut done: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
+    let failed: Option<Halt> = .None
+    for command in tag_step(target.root, work).commands {
+        let .Err(halt) = (try tell(signals, target, command, false)) else { continue }
+        if halt.ended.stopped_by.is_some() { fail halt }
+        if failed.is_none() { failed = .Some(halt) }
+    }
+    let now = look(signals, target, work.tag) catch {
+        Halt { why, ended } => fail if ended.stopped_by.is_some() { Halt { why, ended } } else { failed ?? Halt { why, ended } }
+    }
+    let (tagged, here) = check_tag_group(target, now, group, work.tag, work.version, work.commit, single_repo, false, work.args)?
+    if tagged { done.push("${work.remote} has the tag ${work.tag}") }
+    if !tagged || here.is_none() { fail failed ?? stuck("the tag ${work.tag} is gone again") }
+}
+
+priv fn resume_command(
+    workspace: dev.projects.Workspace,
+    selection: dev.release_groups.Selection,
+    group: dev.release_groups.Group,
+    args: Vec<str>,
+    single_repo: bool,
+) -> str {
+    let again: Vec<str> = ["dev", "release", "publish"]
+    if !single_repo {
+        if selection.root { again.push("--root") }
+        for p in selection.projects {
+            again.push("--project")
+            again.push(p.clone())
+        }
+        if !selection.root && selection.projects.is_empty() && workspace.current.is_some() {
+            for w in dev.release_groups.selector_words(group) { again.push(w.clone()) }
+        }
+    }
+    if !args.is_empty() {
+        again.push("--")
+        for arg in args { again.push(arg.clone()) }
+    }
+    dev.call.to_shell(again)
+}
+
+priv fn finished_group(
+    signals: dev.process.Signals,
+    target: Target,
+    mut work: Work,
+    group: dev.release_groups.Group,
+) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    work.public = find(signals, target, work.tag)?
+    let .Some(public) = work.public else { return .None }
+    if dev.assets.lacking_scoped(scoped_assets(group), uploaded(public)).is_empty() {
+        .Some(public.html_url.clone())
+    } else {
+        .None
+    }
+}
+
+priv fn go_on_group(
+    signals: dev.process.Signals,
+    group: dev.release_groups.Group,
+    target: Target,
+    single_repo: bool,
+    mut work: Work,
+    mut done: Vec<str>,
+) -> Completed needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
+    check_same(target, work)?
+    if !work.plan.pre_tag.is_empty() {
+        run_phase(signals, work.plan.pre_tag, true, "pre-tag tasks", mut done)?
+        check_same(target, work)?
+        // Check `assets` after pre-tag tasks have produced them and before creating the tag.
+        work.files = dev.assets.find_scoped(scoped_assets(group)) catch { dev.version.Refused { message } => fail stuck(message) }
+    }
+    reserve_group(signals, target, group, work, single_repo, mut done)?
+    if !work.plan.post_tag.is_empty() {
+        check_same(target, work)?
+        run_phase(signals, work.plan.post_tag, work.plan.is_tasks, "publishing", mut done)?
+    }
+    // Another run can have finished meanwhile.
+    if finished_group(signals, target, mut work, group)? is .Some(url) {
+        return Completed { url, stopped_by: .None, interrupted: false }
+    }
+    let halt = match try complete_checked(signals, target, group.tag, work) {
+        .Ok(done_res) => return done_res,
+        .Err(halt) => halt,
+    }
+    if halt.ended.stopped_by.is_some() { fail halt }
+    // GitHub refuses a second release of a tag. It can also have done what a lost answer was about.
+    let now = finished_group(signals, target, mut work, group) catch {
+        Halt { why, ended } => fail if ended.stopped_by.is_some() { Halt { why, ended } } else { halt }
+    }
+    let .Some(url) = now else { fail halt }
+    Completed { url, stopped_by: .None, interrupted: false }
+}
+
+priv fn run_group(
+    workspace: dev.projects.Workspace,
+    selection: dev.release_groups.Selection,
+    group: dev.release_groups.Group,
+    work: Work,
+    single_repo: bool,
+    has_more: bool,
+) -> RunOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    let target = Target { root: workspace.root.clone(), remote: work.remote.clone(), repo: work.repo.clone(), options: dev.history.options(workspace.root) }
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let done: Vec<str> = []
+    let left = work.clone()
+    let completed = go_on_group(signals, group, target, single_repo, mut left, mut done) catch {
+        dev.version.Refused { message } => {
+            let header_prefix = "${dev.release_groups.header(group)}: "
+            let prefix = if single_repo || message.starts_with(header_prefix) { "" } else { header_prefix }
+            std.sys.Stdio.eprintln("dev: $prefix$message")
+            return .Failed { status: 2, cancelled: false }
+        }
+        Halt { why, ended } => {
+            let again = resume_command(workspace, selection, group, work.args, single_repo)
+            let state = if done.is_empty() { "Nothing is certain to be done" } else { "Done: ${std.text.join(done, ", ")}" }
+            let who = if single_repo { "the release ${work.version}" } else { "${dev.release_groups.header(group)} (${work.version})" }
+            write_resume("dev: $who is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: $again", ended.stopped_by.is_some())
+            if ended.interrupted { dev.process.interrupt(signals) }
+            return .Failed { status: ended.status, cancelled: ended.stopped_by.is_some() }
+        }
+    }
+    let pending_sig: Option<(i32, bool)> = if completed.stopped_by is .Some(sig) {
+        .Some((sig, completed.interrupted))
+    } else if dev.process.arrived(signals) is .Some(received) {
+        .Some((received.signal, dev.process.is_interrupt(received.signal)))
+    } else {
+        .None
+    }
+    if pending_sig is .Some((sig, interrupted)) {
+        std.sys.Stdio.write_out("released ${work.tag}: ${completed.url}\n") catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("dev: cannot write the output: $kind\ndev: ${work.tag} was already released: ${completed.url}")
+            }
+        }
+        let suffix = if has_more { "; remaining releases did not start" } else { "" }
+        write_resume("dev: stopped by signal after releasing ${work.tag}$suffix", true)
+        if interrupted { dev.process.interrupt(signals) }
+        return .ReleasedCancelled { status: 128 + sig.to_u8() }
+    }
+    .Released { url: completed.url }
+}
+
+priv fn dry_run_group(
+    root: str,
+    group: dev.release_groups.Group,
+    work: Work,
+    single_repo: bool,
+    separator: bool,
+) -> (u8, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    let target = Target { root: root.clone(), remote: work.remote.clone(), repo: work.repo.clone(), options: dev.history.options(root) }
+    if (try check_same(target, work)) is .Err(halt) {
+        std.sys.Stdio.eprintln("dev: ${halt.why}")
+        return (1, false)
+    }
+    let body = dev.release.show_publish(steps(root, work))
+    let text = if single_repo {
+        "$body\n"
+    } else {
+        let lead = if separator { "\n" } else { "" }
+        "$lead${dev.release_groups.header(group)}\n$body\n"
+    }
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("dev: cannot write the output: $kind")
+            return (1, false)
+        }
+    }
+    if !work.missing_assets.is_empty() {
+        let prefix = if single_repo { "" } else { "${dev.release_groups.header(group)}: " }
+        std.sys.Stdio.eprintln("dev: ${prefix}assets not present yet (checked after pre-tag tasks): ${dev.call.to_shell(work.missing_assets)}")
+    }
+    let ext_steps: Vec<dev.plan.Step> = []
+    for idx in work.plan.post_targets {
+        let step = work.plan.post_tag[idx].clone()
+        if step.extension.is_some() { ext_steps.push(with_dry_run_flag(step)) }
+    }
+    if ext_steps.is_empty() { return (0, false) }
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let first_fail: Option<u8> = .None
+    for step in ext_steps {
+        let ended = dev.execute.run_loud(signals, step)
+        if ended.stopped_by is .Some(signal) {
+            if ended.interrupted { dev.process.interrupt(signals) }
+            let status = if ended.status == 0 { 128 + signal.to_u8() } else { ended.status }
+            return (status, true)
+        }
+        if ended.status != 0 {
+            let label = dev.config.step_label(step.project, step.task, step.variant)
+            std.sys.Stdio.eprintln("dev: $label: dry-run failed with status ${ended.status}")
+            if first_fail.is_none() { first_fail = .Some(ended.status) }
+        }
+    }
+    (first_fail ?? 0, false)
+}
+
+/// Checks and publishes (or dry-runs) every selected release in `workspace` in topological order.
+/// Returns the process exit status.
+// @mara implements REQ-RELEASE-PUBLISH
+// @mara implements REQ-RELEASE-RESUME
+// @mara implements REQ-RELEASE-MERGED
+// @mara implements REQ-RELEASE-NEVER
+// @mara implements REQ-RELEASE-LATEST
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements ADR-RELEASE-STOP-ON-UNSELECTED
+// @mara implements ADR-RELEASE-SKIP-STALE
+// @mara enforces ADR-RELEASE-FACTS
+pub fn publish_workspace(
+    workspace: dev.projects.Workspace,
+    selection: dev.release_groups.Selection,
+    args: Vec<str>,
+    is_dry_run: bool,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.changes.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    // `run` stops if the current commit is another one by then, so the versions must not come from replaced objects.
+    let head = try dev.history.head(workspace.root)
+    if head.is_ok() {
+        check_real(workspace.root)?
+        let excluded: Vec<str> = if workspace.root_config is .Some(rc) { rc.exclude.clone() } else { [] }
+        check_sparse(workspace.root, excluded)?
+    }
+    let groups = dev.release_groups.resolve(workspace)?
+    let order = dev.release_groups.order_for_publish(workspace, groups)?
+    let selected_raw = dev.release_groups.select(workspace, groups, selection)?
+    let selected: Vec<u64> = [idx for idx in order.order if selected_raw.contains(idx)]
+    let single_repo = groups.len() == 1 && groups[0].whole_repo && selection.projects.is_empty() && !selection.root
+    if !args.is_empty() && selected.len() > 1 {
+        let names = [dev.release_groups.header(groups[i]) for i in selected]
+        fail refused("arguments after -- need one release, and this call selects ${selected.len()}: ${std.text.join(names, "; ")}. Choose one with --root or --project NAME")
+    }
+
+    // 1. Read manifest versions for every selected release.
+    let versions: Vec<SelectedVersion> = []
+    let any_active = false
+    for idx in selected {
+        let g = groups[idx]
+        let version = dev.release.current_for_group(workspace.root, g)?
+        if dev.version.is_never(version) {
+            versions.push(SelectedVersion { idx, version, tag: "", never: true })
+            continue
+        }
+        if version.has_build() {
+            fail refused("the version $version in the manifest has build metadata, which a release cannot have")
+        }
+        if dev.version.is_never(dev.version.core(version)) {
+            fail refused("the version $version in the manifest is a prerelease of 0.0.0, which is never released")
+        }
+        let tag = dev.release.tag_of(g.tag, version)?
+        versions.push(SelectedVersion { idx, version, tag, never: false })
+        any_active = true
+    }
+    if !any_active {
+        for sv in versions {
+            if single_repo {
+                std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
+            } else {
+                std.sys.Stdio.eprintln("dev: ${dev.release_groups.header(groups[sv.idx])}: this release is not released, because the version in its manifest is 0.0.0")
+            }
+        }
+        return 0
+    }
+
+    // 2. Discover remote, GitHub repo, and probe remote tags + GitHub releases for active selections.
+    let remote = (dev.changes.known_remote(workspace.root) catch {
+        dev.checkout.Refused { message } => fail refused("cannot find the remote: $message"),
+        std.Malformed { .. } => fail refused("a remote has a name that is not valid UTF-8"),
+    }) ?? fail refused("the repository has no remote, so there is nowhere to publish")
+    let target = Target { root: workspace.root.clone(), remote: remote.clone(), repo: repository(workspace.root, remote)?, options: dev.history.options(workspace.root) }
+    let commit = head?
+    let signals = dev.process.watch()?
+    let probed = try {
+        let named = std.text.from_utf8_lossy(tell(signals, target, dev.github.name_call(target.repo), false)?).trim().split("/")
+        if named.len() != 2 { fail unreadable("name of a repository") }
+        target.repo.owner = named[0].clone()
+        target.repo.name = named[1].clone()
+        let out: Vec<RemoteProbe> = []
+        for sv in versions {
+            if sv.never {
+                out.push(RemoteProbe { idx: sv.idx, public: .None, lacks: [], seen: .None })
+                continue
+            }
+            let public = find(signals, target, sv.tag)?
+            if public is .Some(release) {
+                let stored = uploaded(release)
+                let lacks = dev.assets.lacking_scoped(scoped_assets(groups[sv.idx]), stored)
+                let seen: Option<dev.history.Remote> = if lacks.is_empty() { .None } else { .Some(look(signals, target, sv.tag)?) }
+                out.push(RemoteProbe { idx: sv.idx, public: .Some(release), lacks, seen })
+            } else {
+                let seen: Option<dev.history.Remote> = .Some(look(signals, target, sv.tag)?)
+                out.push(RemoteProbe { idx: sv.idx, public: .None, lacks: [], seen })
+            }
+        }
+        out
+    }
+    if probed is .Err(halt) { give_up(signals, halt, "cannot find out what ${target.repo.owner}/${target.repo.name} on ${target.repo.host} has")? }
+    dev.process.unwatch(signals)
+    let .Ok(probes) = probed else { return 0 }
+
+    // 3. Classify Never, Finished, Stale, and candidate Unfinished releases.
+    let unfinished_positions: Vec<u64> = []
+    let never_indices: Vec<u64> = []
+    let stale_indices: Vec<u64> = []
+    let states: Vec<GroupState> = []
+    for pos in 0..versions.len() {
+        let sv = versions[pos]
+        let pr = probes[pos]
+        if sv.never {
+            never_indices.push(sv.idx)
+            states.push(.Never { idx: sv.idx })
+            continue
+        }
+        if pr.public is .Some(release) {
+            let own = if pr.seen is .Some(now) { now.tagged == .Some(commit.clone()) } else { false }
+            if !own {
+                states.push(.Finished { idx: sv.idx, tag: sv.tag.clone(), url: release.html_url.clone(), lacks: pr.lacks.clone() })
+                continue
+            }
+            if release.immutable {
+                let prefix = if single_repo { "" } else { "${dev.release_groups.header(groups[sv.idx])}: " }
+                fail refused("${prefix}the release ${sv.tag} has no file for ${dev.call.to_shell(pr.lacks)}, and GitHub accepts no more files, because it is immutable: ${release.html_url}. Release a new version instead")
+            }
+        }
+        let .Some(now) = pr.seen else {
+            states.push(.Never { idx: sv.idx })
+            continue
+        }
+        if now.tagged is .Some(owner) && owner != commit {
+            if single_repo {
+                fail refused(stale_message(remote, groups[sv.idx], sv.version, sv.tag, owner, commit, true, is_dry_run, args))
+            }
+            stale_indices.push(sv.idx)
+            states.push(.Stale { idx: sv.idx, version: sv.version.clone(), tag: sv.tag.clone(), owner: owner.clone() })
+            continue
+        }
+        // Placeholder until preflight constructs `Work`.
+        unfinished_positions.push(pos)
+        states.push(.Never { idx: sv.idx })
+    }
+
+    // 4. Validate cross-release dependencies for every candidate Unfinished release BEFORE any change:
+    //    - A selected dependency that is 0.0.0 (.Never) stops before any change.
+    //    - A selected dependency that is .Stale marks this release .Skipped (independent releases proceed).
+    //    - An unselected dependency must already be finished on GitHub (ADR-RELEASE-STOP-ON-UNSELECTED).
+    let active_positions: Vec<u64> = []
+    let unselected_checks: Vec<(u64, u64)> = []
+    for pos in unfinished_positions {
+        let idx = versions[pos].idx
+        let deps = dev.release_groups.transitive_deps(order.deps, idx)
+        let skipped_by: Option<u64> = .None
+        for d in deps {
+            if never_indices.contains(d) {
+                fail refused("${dev.release_groups.header(groups[idx])} needs ${dev.release_groups.header(groups[d])}, which is not released because its version is 0.0.0")
+            }
+            if stale_indices.contains(d) {
+                if skipped_by.is_none() { skipped_by = .Some(d) }
+                continue
+            }
+            if !selected.contains(d) {
+                unselected_checks.push((idx, d))
+            }
+        }
+        if skipped_by is .Some(dep_idx) {
+            states[pos] = .Skipped { idx, dep_idx }
+            stale_indices.push(idx)
+        } else {
+            active_positions.push(pos)
+        }
+    }
+
+    // Check unselected dependencies of active releases (read version + confirm finished on GitHub).
+    if !unselected_checks.is_empty() {
+        let checked_deps: Vec<(u64, str)> = []
+        let dep_versions: Vec<(u64, u64, str)> = []
+        for (owner_idx, dep_idx) in unselected_checks {
+            let existing: Option<str> = for (k, tag) in checked_deps {
+                if k == dep_idx { break .Some(tag.clone()) }
+            } else { .None }
+            let dep_tag = if existing is .Some(t) {
+                t
+            } else {
+                let dep_ver = dev.release.current_for_group(workspace.root, groups[dep_idx])?
+                if dev.version.is_never(dep_ver) {
+                    fail refused("${dev.release_groups.header(groups[owner_idx])} needs ${dev.release_groups.header(groups[dep_idx])}, which is not released because its version is 0.0.0")
+                }
+                if dep_ver.has_build() {
+                    fail refused("${dev.release_groups.header(groups[dep_idx])}: the version $dep_ver in the manifest has build metadata, which a release cannot have")
+                }
+                if dev.version.is_never(dev.version.core(dep_ver)) {
+                    fail refused("${dev.release_groups.header(groups[dep_idx])}: the version $dep_ver in the manifest is a prerelease of 0.0.0, which is never released")
+                }
+                let t = dev.release.tag_of(groups[dep_idx].tag, dep_ver)?
+                checked_deps.push((dep_idx, t.clone()))
+                t
+            }
+            dep_versions.push((owner_idx, dep_idx, dep_tag))
+        }
+        let dep_signals = dev.process.watch()?
+        let dep_probe = try {
+            let results: Vec<(u64, u64, str, bool)> = []
+            for (owner_idx, dep_idx, dep_tag) in dep_versions {
+                let public = find(dep_signals, target, dep_tag)?
+                let is_done = if public is .Some(release) {
+                    let stored = uploaded(release)
+                    let lacks = dev.assets.lacking_scoped(scoped_assets(groups[dep_idx]), stored)
+                    if lacks.is_empty() {
+                        true
+                    } else {
+                        let now = look(dep_signals, target, dep_tag)?
+                        now.tagged != .Some(commit.clone())
+                    }
+                } else {
+                    false
+                }
+                results.push((owner_idx, dep_idx, dep_tag.clone(), is_done))
+            }
+            results
+        }
+        if dep_probe is .Err(halt) { give_up(dep_signals, halt, "cannot find out what ${target.repo.owner}/${target.repo.name} on ${target.repo.host} has")? }
+        dev.process.unwatch(dep_signals)
+        let .Ok(dep_results) = dep_probe else { return 0 }
+        for (owner_idx, dep_idx, dep_tag, is_done) in dep_results {
+            if !is_done {
+                fail refused("${dev.release_groups.header(groups[owner_idx])} needs ${dev.release_groups.header(groups[dep_idx])} ($dep_tag), which is not finished yet. Publish ${dev.release_groups.header(groups[dep_idx])} first or include it in this call")
+            }
+        }
+    }
+
+    // 5. Full preflight for every active Unfinished release BEFORE any tag, publish task, or GitHub write.
+    if !active_positions.is_empty() {
+        let all_ext: Vec<dev.plan.Step> = []
+        let checked_clean = false
+        let checked_merged = false
+        for pos in active_positions {
+            let sv = versions[pos]
+            let pr = probes[pos]
+            let g = groups[sv.idx]
+            let .Some(now) = pr.seen else { continue }
+            let foreign = dev.release_groups.foreign_publish_tasks(groups, sv.idx)
+            let plan = plan_publish_group(workspace, g, foreign, sv.version, args)?
+            if plan.is_tasks {
+                for i in 0..plan.pre_tag.len() { plan.pre_tag[i].expect_commit = .Some(commit.clone()) }
+                for i in 0..plan.post_tag.len() { plan.post_tag[i].expect_commit = .Some(commit.clone()) }
+            }
+            let (tagged, here) = check_tag_group(target, now, g, sv.tag, sv.version, commit, single_repo, is_dry_run, args)?
+            if !checked_clean {
+                if dev.changes.has_changes(workspace.root, .None)? {
+                    fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status")
+                }
+                checked_clean = true
+            }
+            let known = dev.history.read(workspace.root, g.tag, .Some(sv.tag.clone()))?
+            dev.version.check_beside(known.names, sv.tag, sv.version)?
+            if !checked_merged {
+                check_merged(target, now, commit)?
+                checked_merged = true
+            }
+            let notes = dev.release.notes_for_group(workspace.root, g, workspace.all_projects, known, sv.version)?
+            check_notes(notes)?
+            for s in plan.pre_tag { all_ext.push(s.clone()) }
+            for s in plan.post_tag { all_ext.push(s.clone()) }
+            let files: Vec<dev.assets.File> = []
+            let missing_assets: Vec<str> = []
+            if plan.pre_tag.is_empty() {
+                files = dev.assets.find_scoped(scoped_assets(g))?
+            } else if is_dry_run {
+                let (found_files, found_missing) = dev.assets.find_available_scoped(scoped_assets(g))?
+                files = found_files
+                missing_assets = found_missing
+            }
+            let latest = g.can_be_latest && is_latest(sv.version, known.there)
+            states[pos] = .Unfinished {
+                idx: sv.idx,
+                work: Work {
+                    version: sv.version.clone(),
+                    tag: sv.tag.clone(),
+                    commit: commit.clone(),
+                    remote: remote.clone(),
+                    repo: target.repo.clone(),
+                    notes,
+                    latest,
+                    can_be_latest: g.can_be_latest,
+                    files,
+                    missing_assets,
+                    args: args.clone(),
+                    tagged,
+                    here,
+                    public: pr.public.clone(),
+                    plan,
+                },
+            }
+        }
+        if dev.execute.check_extensions(all_ext) is .Some(status) { fail dev.execute.Stopped { status } }
+    }
+
+    // 6. Execute (or dry-run) each release in topological order.
+    let failed_indices: Vec<u64> = []
+    let exit_status: u8 = 0
+    let printed_dry = false
+    for state_pos in 0..states.len() {
+        let state = states[state_pos]
+        match state {
+            .Never { idx } => {
+                if single_repo {
+                    std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
+                } else {
+                    std.sys.Stdio.eprintln("dev: ${dev.release_groups.header(groups[idx])}: this release is not released, because the version in its manifest is 0.0.0")
+                }
+            }
+            .Finished { idx, tag, url, lacks } => {
+                let prefix = if single_repo { "" } else { "${dev.release_groups.header(groups[idx])}: " }
+                std.sys.Stdio.eprintln("dev: ${prefix}the release $tag is finished already: $url")
+                if !lacks.is_empty() {
+                    std.sys.Stdio.eprintln("dev: ${prefix}it has no file for ${dev.call.to_shell(lacks)}, which dev.toml declares now")
+                }
+            }
+            .Stale { idx, version, tag, owner } => {
+                std.sys.Stdio.eprintln("dev: ${stale_message(remote, groups[idx], version, tag, owner, commit, false, is_dry_run, args)}")
+                failed_indices.push(idx)
+                if exit_status == 0 { exit_status = 2 }
+            }
+            .Skipped { idx, dep_idx } => {
+                std.sys.Stdio.eprintln("dev: skipping ${dev.release_groups.header(groups[idx])}: it needs ${dev.release_groups.header(groups[dep_idx])}, which did not finish")
+                failed_indices.push(idx)
+                if exit_status == 0 { exit_status = 2 }
+            }
+            .Unfinished { idx, work } => {
+                let blocked_by: Option<u64> = for d in dev.release_groups.transitive_deps(order.deps, idx) {
+                    if failed_indices.contains(d) { break .Some(d) }
+                } else { .None }
+                if blocked_by is .Some(dep_idx) {
+                    std.sys.Stdio.eprintln("dev: skipping ${dev.release_groups.header(groups[idx])}: it needs ${dev.release_groups.header(groups[dep_idx])}, which did not finish")
+                    failed_indices.push(idx)
+                    continue
+                }
+                let has_more = for next_pos in (state_pos + 1)..states.len() {
+                    if states[next_pos] is .Unfinished { .. } { break true }
+                } else { false }
+                if is_dry_run {
+                    let (status, cancelled) = dry_run_group(workspace.root, groups[idx], work, single_repo, printed_dry)?
+                    printed_dry = true
+                    if cancelled { return status }
+                    if status != 0 {
+                        failed_indices.push(idx)
+                        if exit_status == 0 { exit_status = status }
+                    }
+                } else {
+                    match run_group(workspace, selection, groups[idx], work, single_repo, has_more)? {
+                        .Released { url } => {
+                            std.sys.Stdio.write_out("released ${work.tag}: $url\n") catch {
+                                std.sys.IoError { kind, .. } => {
+                                    std.sys.Stdio.eprintln("dev: cannot write the output: $kind\ndev: ${work.tag} was already released: $url")
+                                    if exit_status == 0 { exit_status = 1 }
+                                }
+                            }
+                        }
+                        .ReleasedCancelled { status } => {
+                            return status
+                        }
+                        .Failed { status, cancelled } => {
+                            if cancelled { return status }
+                            failed_indices.push(idx)
+                            if exit_status == 0 { exit_status = status }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    exit_status
+}

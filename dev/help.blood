@@ -20,9 +20,9 @@ pub fn general(docs: str) -> str {
       dev setup
       dev cleanup
       dev doctor
-      dev release plan [--json] [--version VERSION | --pre LABEL]
-      dev release apply [--dry-run] [--version VERSION | --pre LABEL]
-      dev release publish [--dry-run] [-- ARGUMENT...]
+      dev release plan [--json] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
+      dev release apply [--dry-run] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
+      dev release publish [--dry-run] [--project NAME]... [--root] [-- ARGUMENT...]
       dev hook install [--dry-run]
       dev hook uninstall [--dry-run]
       dev --version
@@ -176,10 +176,12 @@ pub fn release() -> str {
     them. If publish stops, run it again on the same commit, and it continues.
 
     Usage:
-      dev release plan [--json] [--version VERSION | --pre LABEL]
-      dev release apply [--dry-run] [--version VERSION | --pre LABEL]
-      dev release publish [--dry-run] [-- ARGUMENT...]
+      dev release plan [--json] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
+      dev release apply [--dry-run] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
+      dev release publish [--dry-run] [--project NAME]... [--root] [-- ARGUMENT...]
 
+      --project NAME     Select the release of this project (repeatable)
+      --root             Select the release of the repository root
       --version VERSION  Release this version instead
       --pre LABEL        Make a prerelease of the next version, such as 1.2.0-rc.1. A label holds
                          letters, digits and hyphens, such as alpha, beta or rc. It starts with no

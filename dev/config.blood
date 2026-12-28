@@ -63,7 +63,7 @@ pub enum VersionSpec {
     Sources { items: Vec<VersionSource> },
 }
 
-/// How `[release]` publishes packages.
+/// How `[release]` publishes packages: nothing, shell-free commands, or a named task.
 @derive(std.Eq, std.Show)
 pub enum PublishSpec {
     None,
@@ -71,9 +71,8 @@ pub enum PublishSpec {
     Task { name: str },
 }
 
-/// The `[release]` section of the root or a project.
-/// In this version of `dev`, the root always sets `tag` and `version`, and a project sets only
-/// `publish = { task = "..." }`.
+/// The `[release]` section. In a project (or a root that only provides defaults), `tag` and
+/// `version` may be `None`.
 @derive(std.Eq, std.Show)
 pub struct Release {
     pub tag: Option<dev.version.Pattern>,

@@ -92,7 +92,9 @@ class Projects(DevTest):
         self.write("server/dev.toml", 'format = 1\nexclude = ["a"]\n')
         self.assertIn("exclude belongs only in the dev.toml at the root", self.refused("doctor"))
         self.write("server/dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nread_version = "echo 1.0.0"\n')
-        self.assertIn("release.tag belongs only in the dev.toml at the root", self.refused("doctor"))
+        self.assertIn("every dev.toml is valid", self.ok("doctor"))
+        self.write("server/dev.toml", 'format = 1\n[release]\nassets = ["dist/*"]\n')
+        self.assertIn("has no tag, and the root has no tag either", self.refused("doctor"))
 
     # @mara verifies REQ-PROJECT-SETTINGS
     def test_root_env_reaches_projects_and_project_wins(self):

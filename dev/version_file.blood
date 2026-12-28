@@ -13,7 +13,102 @@ pub struct Match { pub version: semver.Version, pub start: u64, pub end: u64, pu
 struct SpanEdit { start: u64, end: u64, replacement: str }
 
 /// A pending atomic write to a file on disk.
-pub struct PendingWrite { target: str, original: str, content: str, mode: u32 }
+pub struct PendingWrite { pub target: str, original: str, content: str, mode: u32 }
+
+/// One owner's file-line version sources rooted at `dir`.
+pub struct ScopedSources {
+    pub dir: str,
+    pub label_prefix: str,
+    pub sources: Vec<dev.config.VersionSource>,
+}
+
+/// One release group's file-line sources paired with its execution index and planned next version,
+/// for checking combined and sequential cross-release edits on shared files before writing.
+pub struct CombinedEntry {
+    pub group_index: u64,
+    pub dir: str,
+    pub label_prefix: str,
+    pub sources: Vec<dev.config.VersionSource>,
+    pub next: semver.Version,
+}
+
+/// One canonical target file with rules from one or more release groups, each carrying its
+/// execution index and target version.
+struct CombinedFileGroup {
+    target: str,
+    label: str,
+    rules: Vec<(u64, Rule, semver.Version)>,
+}
+
+/// Validates that applying every entry's `FileLine` replacements on shared files — both in the
+/// actual sequential release order and in their combined final result — produces non-overlapping
+/// edits and leaves every rule uniquely matching its own planned `next` version.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_combined_file_edits(entries: Vec<CombinedEntry>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups: Vec<CombinedFileGroup> = []
+    for entry in entries {
+        for source in entry.sources {
+            let .FileLine { file, before, after } = source else { continue }
+            let target = resolve_file(entry.dir, file)?
+            let display = if entry.label_prefix.is_empty() { file.clone() } else { "${entry.label_prefix}$file" }
+            let rule = Rule { file: display.clone(), before: before.clone(), after: after.clone() }
+            let placed = for i in 0..groups.len() {
+                if groups[i].target == target {
+                    groups[i].rules.push((entry.group_index, rule.clone(), entry.next.clone()))
+                    break true
+                }
+            } else { false }
+            if !placed {
+                groups.push(CombinedFileGroup { target, label: display, rules: [(entry.group_index, rule, entry.next.clone())] })
+            }
+        }
+    }
+    for group in groups {
+        let original = read_text(group.label, group.target)?
+        // 1. Check that spans across all releases do not overlap and the combined result matches every rule.
+        let all_edits: Vec<SpanEdit> = []
+        let step_ids: Vec<u64> = []
+        for (gi, rule, next) in group.rules {
+            let found = find_in_text(rule, original)?
+            all_edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+            if !step_ids.contains(gi) { step_ids.push(gi) }
+        }
+        let combined = apply_edits(group.label, original, all_edits)?
+        for (_, rule, next) in group.rules {
+            let check = find_in_text(rule, combined)?
+            if check.version != next {
+                fail refused("combined version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+            }
+        }
+        // 2. Simulate the actual sequential writes in release order so intermediate states cannot
+        // break a later release's rule match or invalidate an earlier release.
+        let current_text = original.clone()
+        for gi in step_ids {
+            let step_edits: Vec<SpanEdit> = []
+            for (r_gi, rule, next) in group.rules {
+                if r_gi != gi { continue }
+                let found = find_in_text(rule, current_text)?
+                step_edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+            }
+            let next_text = apply_edits(group.label, current_text, step_edits)?
+            for (r_gi, rule, next) in group.rules {
+                if r_gi != gi { continue }
+                let check = find_in_text(rule, next_text)?
+                if check.version != next {
+                    fail refused("sequential version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+                }
+            }
+            current_text = next_text
+        }
+        for (_, rule, next) in group.rules {
+            let check = find_in_text(rule, current_text)?
+            if check.version != next {
+                fail refused("sequential version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+            }
+        }
+    }
+}
 
 /// A signal arrived while staging or committing version files (after any staged temp files were removed).
 @derive(Copy)
@@ -280,28 +375,39 @@ pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) ne
 /// One grouped target file with all `(declaration_index, rule)` entries that update it.
 struct FileGroup { target: str, label: str, rules: Vec<(u64, Rule)> }
 
-/// Reads every `FileLine` entry in `sources` and verifies that all rules targeting the same file
-/// match non-overlapping spans, returning `(label, version)` in exact declaration order.
-// @mara implements REQ-RELEASE-VERSION
-pub fn check_file_versions(root: str, sources: Vec<dev.config.VersionSource>) -> Vec<(str, semver.Version)> needs { std.sys.Fs } fails { dev.version.Refused } {
+/// Groups all `FileLine` entries across `scoped` by canonical target path, preserving global
+/// declaration order for each rule.
+fn group_scoped(scoped: Vec<ScopedSources>) -> Vec<FileGroup> needs { std.sys.Fs } fails { dev.version.Refused } {
     let groups: Vec<FileGroup> = []
     let count: u64 = 0
-    for source in sources {
-        let .FileLine { file, before, after } = source else { continue }
-        let target = resolve_file(root, file)?
-        let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
-        let idx = count
-        count += 1
-        let placed = for i in 0..groups.len() {
-            if groups[i].target == target {
-                groups[i].rules.push((idx, rule.clone()))
-                break true
+    for owner in scoped {
+        for source in owner.sources {
+            let .FileLine { file, before, after } = source else { continue }
+            let target = resolve_file(owner.dir, file)?
+            let display = if owner.label_prefix.is_empty() { file.clone() } else { "${owner.label_prefix}$file" }
+            let rule = Rule { file: display.clone(), before: before.clone(), after: after.clone() }
+            let idx = count
+            count += 1
+            let placed = for i in 0..groups.len() {
+                if groups[i].target == target {
+                    groups[i].rules.push((idx, rule.clone()))
+                    break true
+                }
+            } else { false }
+            if !placed {
+                groups.push(FileGroup { target, label: display, rules: [(idx, rule)] })
             }
-        } else { false }
-        if !placed {
-            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
         }
     }
+    groups
+}
+
+/// Reads every `FileLine` entry across `scoped` and verifies that all rules targeting the same
+/// canonical file match non-overlapping spans, returning `(label, version)` in declaration order.
+// @mara implements REQ-RELEASE-VERSION
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn check_scoped_versions(scoped: Vec<ScopedSources>) -> Vec<(str, semver.Version)> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups = group_scoped(scoped)?
     let ordered: Vec<(u64, str, semver.Version)> = []
     for group in groups {
         let original = read_text(group.label, group.target)?
@@ -321,27 +427,14 @@ pub fn check_file_versions(root: str, sources: Vec<dev.config.VersionSource>) ->
     [(label.clone(), ver.clone()) for (_, label, ver) in ordered]
 }
 
-/// Computes and validates all `FileLine` replacements in memory without writing to disk.
+/// Computes and validates all `FileLine` replacements across `scoped` (merging rules targeting the
+/// same canonical file into one atomic write). When `expected_current` is `Some(cur)`, refuses to
+/// overwrite any matched line whose version changed concurrently to something other than `cur` or
+/// `next`.
 // @mara implements REQ-RELEASE-VERSION
-pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, next: semver.Version) -> Vec<PendingWrite> needs { std.sys.Fs } fails { dev.version.Refused } {
-    let groups: Vec<FileGroup> = []
-    let count: u64 = 0
-    for source in sources {
-        let .FileLine { file, before, after } = source else { continue }
-        let target = resolve_file(root, file)?
-        let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
-        let idx = count
-        count += 1
-        let placed = for i in 0..groups.len() {
-            if groups[i].target == target {
-                groups[i].rules.push((idx, rule.clone()))
-                break true
-            }
-        } else { false }
-        if !placed {
-            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
-        }
-    }
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn prepare_scoped_versions(scoped: Vec<ScopedSources>, expected_current: Option<semver.Version>, next: semver.Version) -> Vec<PendingWrite> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups = group_scoped(scoped)?
     let next_str = next.to_str()
     let writes: Vec<PendingWrite> = []
     for group in groups {
@@ -349,10 +442,12 @@ pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, 
         let edits: Vec<SpanEdit> = []
         for (_, rule) in group.rules {
             let found = find_in_text(rule, original)?
+            if expected_current is .Some(cur) && found.version != cur && found.version != next {
+                fail refused("${rule.file} changed concurrently from $cur to ${found.version}; refusing to overwrite")
+            }
             edits.push(SpanEdit { start: found.start, end: found.end, replacement: next_str.clone() })
         }
         let updated = apply_edits(group.label, original, edits)?
-        // Self-check: every rule must now find `next` uniquely in the updated text.
         for (_, rule) in group.rules {
             let check = find_in_text(rule, updated)?
             if check.version != next {
@@ -364,4 +459,32 @@ pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, 
         }
     }
     writes
+}
+
+/// Checks that the parent directory of every pending write is writable before any file is modified.
+// @mara implements REQ-RELEASE-APPLY
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_writable_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+    let checked: Vec<str> = []
+    for w in writes {
+        let dir = std.path.parent(w.target) ?? "."
+        if checked.contains(dir) { continue }
+        checked.push(dir.clone())
+        if !dev.process.is_writable_dir(dir) {
+            fail refused("cannot stage version update for ${w.target}: directory $dir is not writable")
+        }
+    }
+}
+
+/// Reads every `FileLine` entry in `sources` and verifies that all rules targeting the same file
+/// match non-overlapping spans, returning `(label, version)` in exact declaration order.
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_file_versions(root: str, sources: Vec<dev.config.VersionSource>) -> Vec<(str, semver.Version)> needs { std.sys.Fs } fails { dev.version.Refused } {
+    check_scoped_versions([ScopedSources { dir: root.clone(), label_prefix: "", sources: sources.clone() }])?
+}
+
+/// Computes and validates all `FileLine` replacements in memory without writing to disk.
+// @mara implements REQ-RELEASE-VERSION
+pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, next: semver.Version) -> Vec<PendingWrite> needs { std.sys.Fs } fails { dev.version.Refused } {
+    prepare_scoped_versions([ScopedSources { dir: root.clone(), label_prefix: "", sources: sources.clone() }], .None, next)?
 }

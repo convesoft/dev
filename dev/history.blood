@@ -198,6 +198,90 @@ pub fn commits(root: str, head: str, since: Option<str>) -> Vec<dev.notes.Commit
     out
 }
 
+/// Which files count for one release. `all_projects` lists every discovered project so each file
+/// belongs to the project with the nearest folder above it, and otherwise to the root.
+@derive(std.Eq, std.Show)
+pub struct Scope {
+    pub all_projects: Vec<str>,
+    pub has_root: bool,
+    pub projects: Vec<str>,
+}
+
+/// The project in `all_projects` with the deepest directory containing `path`, or `None` if `path`
+/// belongs to the repository root.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn owner_of(path: str, all_projects: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    for name in all_projects {
+        if path != name && !path.starts_with("$name/") { continue }
+        if best is .Some(earlier) && earlier.len() >= name.len() { continue }
+        best = .Some(name.clone())
+    }
+    best
+}
+
+/// Whether `path` (relative to the repository root) belongs to `scope`.
+pub fn Scope.matches_path(scope: Scope, path: str) -> bool {
+    match owner_of(path, scope.all_projects) {
+        .None => scope.has_root,
+        .Some(name) => scope.projects.contains(name),
+    }
+}
+
+/// Parses `git log --raw -z --format=format:%h%x00%aN%x00%aE%x00%B%x00`, keeping commits that
+/// changed at least one file owned by `scope`.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn parse_commits_raw(out: Vec<u8>, scope: Scope) -> Vec<dev.notes.Commit> {
+    let fields = dev.checkout.fields(out)
+    let kept: Vec<dev.notes.Commit> = []
+    let i: u64 = 0
+    while i + 4 <= fields.len() {
+        let hash = std.text.from_utf8_lossy(fields[i]).trim()
+        let name = std.text.from_utf8_lossy(fields[i + 1])
+        let mail = std.text.from_utf8_lossy(fields[i + 2])
+        let message = std.text.from_utf8_lossy(fields[i + 3])
+        i += 4
+        let matched = false
+        while i < fields.len() {
+            if fields[i].is_empty() {
+                i += 1
+                break
+            }
+            if i + 1 >= fields.len() {
+                i += 1
+                break
+            }
+            let path = std.text.from_utf8_lossy(fields[i + 1])
+            if !matched && scope.matches_path(path) { matched = true }
+            i += 2
+        }
+        if matched {
+            kept.push(dev.notes.Commit { hash, author: dev.notes.Person { name, mail }, message })
+        }
+    }
+    kept
+}
+
+/// Like `commits`, filtered to commits that changed at least one file owned by `scope`. When
+/// `scope` is `None`, every commit in the range counts as before.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn commits_in(root: str, head: str, since: Option<str>, scope: Option<Scope>) -> Vec<dev.notes.Commit> needs { std.sys.Env, std.sys.Process } fails { Unknown } {
+    let .Some(filter) = scope else { return commits(root, head, since)? }
+    let words: Vec<str> = [
+        "-c", "mailmap.file=", "-c", "mailmap.blob=", "-c", "diff.relative=false", "-c", "diff.renames=false", "-c", "diff.submodule=short",
+        "-c", "diff.ignoreSubmodules=none", "-c", "log.showRoot=true",
+        "log", "--root", "--no-merges", "--topo-order", "--no-renames", "--ignore-submodules=none", "--no-show-signature", "--no-textconv", "--no-ext-diff",
+        "--raw", "-z", "--encoding=UTF-8", "--abbrev=7", "--format=format:%h%x00%aN%x00%aE%x00%B%x00", head.clone(),
+    ]
+    if since is .Some(tag) { words.push("^refs/tags/$tag") }
+    words.push("--")
+    let got = answer(root, words) catch { dev.checkout.Refused { message } => fail Unknown { message: "cannot read the commits since the last release: $message" } }
+    parse_commits_raw(got.out, filter)
+}
+
 /// What the remote has now: its default `branch` with the commit `tip`, and the commit of one tag, if
 /// that exists.
 @derive(std.Eq, std.Show)

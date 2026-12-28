@@ -11,6 +11,7 @@ pub struct Release {
     pub current: semver.Version,
     pub version: semver.Version,
     pub tag: str,
+    pub latest: bool = false,
     pub since: Option<str>,
     pub notes: str,
     pub apply: Vec<dev.plan.Step>,
@@ -77,6 +78,16 @@ fn version_in(source: str, output: Vec<u8>) -> semver.Version fails { dev.versio
     let found = dev.version.read(text) catch { dev.version.TooHigh {} => fail refused("the version $text from $source ${dev.version.TOO_HIGH}") }
     let .Some(version) = found else { fail refused("$source must print only a semantic version such as 1.2.3, but it printed ${dev.call.to_shell([dev.notes.plain(text)])}") }
     version
+}
+
+fn release_tag(declared: dev.config.Release) -> dev.version.Pattern fails { dev.version.Refused } {
+    let .Some(pattern) = declared.tag else { fail refused("dev.toml declares no tag in [release]. Add tag = \"v{version}\"") }
+    pattern.clone()
+}
+
+fn release_version(declared: dev.config.Release) -> dev.config.VersionSpec fails { dev.version.Refused } {
+    let .Some(spec) = declared.version else { fail refused("dev.toml declares no version or read_version in [release]") }
+    spec.clone()
 }
 
 /// The steps that write `version` into the manifest and read it again. There are none without
@@ -196,27 +207,29 @@ pub fn notes(root: str, pattern: dev.version.Pattern, known: dev.history.History
 pub fn plan(workspace: dev.projects.Workspace, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let config = root_config(workspace)?
     let declared = section(config)?
+    let pattern = declared.tag.clone()
+    let spec = declared.version.clone()
     let current = current(config, declared)?
     if dev.version.is_never(current) {
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
         return Plan { current, outcome: .Never }
     }
-    let can_write = match declared.version {
+    let can_write = match spec {
         .Commands { set, .. } => !set.is_empty(),
         .Sources { .. } => true,
     }
     if writes && !can_write { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
-    let known = dev.history.read(config.root, declared.tag, .None)?
-    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
+    let known = dev.history.read(config.root, pattern, .None)?
+    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(pattern, version)?) } else { .None }
     let commits = dev.history.commits(config.root, known.head, last)?
     if commits.is_empty() { if last is .Some(tag) { return Plan { current, outcome: .Nothing { last: tag.clone() } } } }
-    let facts = dev.version.Facts { manifest: current.clone(), pattern: declared.tag.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
+    let facts = dev.version.Facts { manifest: current.clone(), pattern: pattern.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
     let version = dev.version.next(facts, want)?
-    let since = start_of(declared.tag, known, version)?
-    let notes = notes(config.root, declared.tag, known, version)?
-    let tag = tag_of(declared.tag, version)?
+    let since = start_of(pattern, known, version)?
+    let notes = notes(config.root, pattern, known, version)?
+    let tag = tag_of(pattern, version)?
     // Validate file-line replacements in memory so `plan` and `apply --dry-run` reject deterministically invalid updates.
-    if declared.version is .Sources { items } {
+    if spec is .Sources { items } {
         let _ = dev.version_file.prepare_file_versions(config.root, items, version)?
     }
     let apply = apply_steps(config, declared, version)
@@ -355,7 +368,7 @@ fn rollback_sources(signals: dev.process.Signals, config: dev.config.Config, wri
 /// the signal's status (restoring Ctrl-C disposition when interrupted).
 fn finish_cancelled(signals: dev.process.Signals, status: u8, interrupted: bool, touched: Vec<str>, version: semver.Version) needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     if !touched.is_empty() {
-        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; versions may disagree until you re-run dev release apply or restore the checkout")
+        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; versions may disagree until you restore the checkout or repair them")
     }
     if interrupted { dev.process.interrupt(signals) }
     fail dev.execute.Stopped { status }
@@ -446,9 +459,16 @@ pub fn show_apply(release: Release) -> str {
     let writes = ["write ${dev.call.to_shell([u.file.clone()])}: ${u.from} -> ${u.to}" for u in release.file_updates]
     let write_block = std.text.join(writes, "\n")
     if release.apply.is_empty() { return write_block }
-    let preview = dev.preview.text(release.apply)
-    let split = preview.find("\nread_version\n") catch { NotFound { .. } => return "$preview\n$write_block" }
-    "${preview[0..split]}\n$write_block${preview[split..preview.len()]}"
+    let write_indices: Vec<u64> = []
+    let read_indices: Vec<u64> = []
+    for i in 0..release.apply.len() {
+        if release.apply[i].task == "read_version" { read_indices.push(i) } else { write_indices.push(i) }
+    }
+    let parts: Vec<str> = []
+    if !write_indices.is_empty() { parts.push(dev.preview.text_subset(release.apply, write_indices)) }
+    parts.push(write_block)
+    if !read_indices.is_empty() { parts.push(dev.preview.text_subset(release.apply, read_indices)) }
+    std.text.join(parts, "\n")
 }
 
 /// What a release command says about a repository with the version 0.0.0.

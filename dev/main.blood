@@ -98,6 +98,7 @@ pub fn main() -> u8 {
                 },
                 .Doctor => {
                     let ws = workspace()?
+                    dev.release_groups.validate_workspace(ws)?
                     // @mara implements REQ-DOCTOR
                     // @mara implements REQ-PROJECT-SETTINGS
                     // @mara implements REQ-EXTENSION-TASK
@@ -165,45 +166,32 @@ pub fn main() -> u8 {
                     let status = if shown.is_empty() { 0 } else { show(std.text.join(shown, "\n\n")) }
                     if failed { 1 } else { status }
                 },
-                .ReleasePlan { want, json } => {
-                    let plan = dev.release.plan(workspace()?, want, false)?
-                    show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
+                .ReleasePlan { want, json, projects, root } => {
+                    let wp = dev.release.plan_workspace(workspace()?, dev.release_groups.Selection { projects, root }, want, false)?
+                    show(if json { dev.release.workspace_json(wp) } else { dev.release.workspace_text(wp) })
                 },
-                .ReleaseApply { want, dry_run } => {
+                .ReleaseApply { want, dry_run, projects, root } => {
                     let ws = workspace()?
-                    let config = dev.release.root_config(ws)?
-                    let plan = dev.release.plan(ws, want, true)?
-                    let .Next { release } = plan.outcome else {
-                        std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
-                        return 0
+                    let wp = dev.release.plan_apply_workspace(ws, dev.release_groups.Selection { projects, root }, want)?
+                    if dry_run {
+                        if wp.single_repo && wp.items.len() == 1 {
+                            let plan = wp.items[0].plan
+                            if !(plan.outcome is .Next { .. }) {
+                                std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
+                                return 0
+                            }
+                        }
+                        // @mara implements REQ-RELEASE-DRY-RUN
+                        return show(dev.release.show_apply_workspace(wp))
                     }
-                    // @mara implements REQ-RELEASE-DRY-RUN
-                    if dry_run { return show(dev.release.show_apply(release)) }
-                    let section = dev.release.section(config)?
-                    dev.release.apply(config, section, release)?
-                    show("wrote version ${release.version}")
+                    dev.release.apply_workspace(ws.root, wp)?
+                    0
                 },
-                .ReleasePublish { args, dry_run } => {
-                    let ws = workspace()?
-                    let config = dev.release.root_config(ws)?
-                    match dev.publish.check(ws, args, dry_run)? {
-                        .Never => {
-                            std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
-                            0
-                        }
-                        .Finished { tag, url, lacks } => {
-                            std.sys.Stdio.eprintln("dev: the release $tag is finished already: $url")
-                            if !lacks.is_empty() { std.sys.Stdio.eprintln("dev: it has no file for ${dev.call.to_shell(lacks)}, which dev.toml declares now") }
-                            0
-                        }
-                        .Unfinished { work } => {
-                            let section = dev.release.section(config)?
-                            // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
-                            // @mara implements REQ-RELEASE-PUBLISH-TASKS
-                            if dry_run { return dev.publish.dry_run(config.root, work)? }
-                            show("released ${work.tag}: ${dev.publish.run(config, section, work)?}")
-                        }
-                    }
+                .ReleasePublish { args, dry_run, projects, root } => {
+                    // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+                    // @mara implements REQ-RELEASE-PUBLISH-TASKS
+                    // @mara implements REQ-RELEASE-OWN-VERSION
+                    dev.publish.publish_workspace(workspace()?, dev.release_groups.Selection { projects, root }, args, dry_run)?
                 },
                 .Hook { agent } => {
                     dev.hook.answer(agent)

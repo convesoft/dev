@@ -160,23 +160,33 @@ struct Selected { project: Option<str>, config: dev.config.Config, task: dev.con
 pub struct TargetTask { pub project: Option<str>, pub task: str }
 
 /// The task name designated as a release publish task for `project` (`None` = root) in `workspace`,
-/// if any. A project's own `[release].publish = { task = ... }` overrides the root's.
+/// if any. A project's own `[release].publish` overrides the root's; a defaults-only root (no `tag`)
+/// has no release of its own and does not make unrelated projects without `[release]` into releases.
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements REQ-RELEASE-OWN-VERSION
 pub fn release_publish_task(workspace: dev.projects.Workspace, project: Option<str>) -> Option<str> {
+    let root_has_tag = false
+    let root_task: Option<str> = .None
+    if workspace.root_config is .Some(root_cfg) {
+        if root_cfg.release is .Some(rel) {
+            root_has_tag = rel.tag.is_some()
+            if rel.publish is .Task { name: task_name } { root_task = .Some(task_name.clone()) }
+        }
+    }
     if project is .Some(name) {
         if config_of(workspace, .Some(name.clone())) is .Some(cfg) {
             if cfg.release is .Some(rel) {
-                if rel.publish is .Task { name: task_name } { return .Some(task_name.clone()) }
+                return match rel.publish {
+                    .Task { name: task_name } => .Some(task_name.clone()),
+                    .Commands { .. } => .None,
+                    .None => root_task,
+                }
             }
         }
+        return if root_has_tag { root_task } else { .None }
     }
-    if workspace.root_config is .Some(root_cfg) {
-        if root_cfg.release is .Some(rel) {
-            if rel.publish is .Task { name: task_name } { return .Some(task_name.clone()) }
-        }
-    }
-    .None
+    if root_has_tag { root_task } else { .None }
 }
 
 /// Replaces `{version}` inside each word of `commands`.
@@ -187,13 +197,16 @@ fn replace_version_in(commands: Vec<dev.config.Command>, version: str) -> Vec<de
 /// Adds the step of `(project, task, variant)` with everything it needs, unless the plan has it
 /// already. Returns its place. When `release_version` is set, replaces `{version}` in declared
 /// `run`/`args` (leaving caller `args` untouched) and adds `DEV_VERSION` to the step environment.
+/// Any `need` whose `(project, task)` appears in `skip` (a foreign release's publish task) is
+/// omitted because release-level ordering guarantees it already finished.
 // @mara implements REQ-NEEDS
 // @mara implements REQ-NEEDS-ONCE
 // @mara implements REQ-VARIANT-LOCAL
 // @mara implements REQ-PROJECT-CWD
 // @mara implements REQ-PROJECT-NEEDS
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
-fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool, release_version: Option<str>) -> u64 fails { Refused } {
+// @mara implements REQ-RELEASE-OWN-VERSION
+fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool, release_version: Option<str>, skip: Vec<TargetTask>) -> u64 fails { Refused } {
     for i in 0..steps.len() {
         if steps[i].project == project && steps[i].task == task.name && steps[i].variant == variant { return i }
     }
@@ -239,11 +252,19 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
     let after: Vec<u64> = []
     for need in needs {
         let need_proj = dev.config.target_project(project, need.target)
+        let skipped = if need.variant.is_none() {
+            for s in skip {
+                if s.project == need_proj && s.task == need.task { break true }
+            } else { false }
+        } else {
+            false
+        }
+        if skipped { continue }
         let .Some(need_cfg) = config_of(workspace, need_proj) else {
             fail Refused { message: "$display needs ${dev.config.need_label(need)}, which is not available" }
         }
         let need_task = find(need_cfg, need.task)?
-        after.push(add_step(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope, release_version)?)
+        after.push(add_step(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope, release_version, skip)?)
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
     let env = settings.env.clone()
@@ -259,7 +280,7 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
 }
 
 fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool) -> u64 fails { Refused } {
-    add_step(workspace, mut steps, project, config, task, variant, args, explicit_scope, .None)?
+    add_step(workspace, mut steps, project, config, task, variant, args, explicit_scope, .None, [])?
 }
 
 /// Resolves which project(s) and/or root a `call` selects.
@@ -434,14 +455,14 @@ fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: V
     steps
 }
 
-/// Plans `targets` and all their transitive `needs` in `workspace` using the same planner as
-/// ordinary calls, applying optional `version` (`DEV_VERSION` and `{version}` in declared commands)
-/// and returning `(steps, target_indices)`. Refuses `args` when there is more than one target.
+/// Plans `targets` and all their transitive `needs` in `workspace`, pruning any `need` in `skip`
+/// (foreign release publish tasks handled at the release-group level).
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-ARGUMENTS
 // @mara implements REQ-PROJECT-ARGUMENTS
 // @mara enforces ADR-ONE-PLANNER
-pub fn plan_targets(workspace: dev.projects.Workspace, targets: Vec<TargetTask>, version: Option<semver.Version>, args: Vec<str>) -> (Vec<Step>, Vec<u64>) fails { Refused } {
+pub fn plan_targets_skipping(workspace: dev.projects.Workspace, targets: Vec<TargetTask>, skip: Vec<TargetTask>, version: Option<semver.Version>, args: Vec<str>) -> (Vec<Step>, Vec<u64>) fails { Refused } {
     if targets.len() > 1 && !args.is_empty() {
         let names: Vec<str> = []
         for target in targets {
@@ -458,10 +479,21 @@ pub fn plan_targets(workspace: dev.projects.Workspace, targets: Vec<TargetTask>,
             fail Refused { message: "$where has no dev.toml" }
         }
         let task = find(cfg, target.task)?
-        let idx = add_step(workspace, mut steps, target.project, cfg, task, .None, args, false, ver)?
+        let idx = add_step(workspace, mut steps, target.project, cfg, task, .None, args, false, ver, skip)?
         indices.push(idx)
     }
     (steps, indices)
+}
+
+/// Plans `targets` and all their transitive `needs` in `workspace` using the same planner as
+/// ordinary calls, applying optional `version` (`DEV_VERSION` and `{version}` in declared commands)
+/// and returning `(steps, target_indices)`. Refuses `args` when there is more than one target.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-ARGUMENTS
+// @mara implements REQ-PROJECT-ARGUMENTS
+// @mara enforces ADR-ONE-PLANNER
+pub fn plan_targets(workspace: dev.projects.Workspace, targets: Vec<TargetTask>, version: Option<semver.Version>, args: Vec<str>) -> (Vec<Step>, Vec<u64>) fails { Refused } {
+    plan_targets_skipping(workspace, targets, [], version, args)?
 }
 
 /// The steps of `call` in `workspace`, in the order in which they run.

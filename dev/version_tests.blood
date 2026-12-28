@@ -176,3 +176,52 @@ test "only a tag with a whole version fits" {
     // The version itself can make a name that Git refuses.
     assert (try Pattern.parse("v{version}")?.tag(v("1.0.0-a.lock"))).is_err()
 }
+
+fn pat(text: str) -> Pattern { Pattern.parse(text) ?? Pattern { before: "", after: "" } }
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+test "distinct tag patterns that can match the same tag are refused" {
+    // Disjoint patterns that must be accepted together (and same pattern = same release).
+    assert Pattern.overlap(pat("v{version}"), pat("v{version}")).is_none()
+    assert Pattern.overlap(pat("v{version}"), pat("engine-v{version}")).is_none()
+    assert Pattern.overlap(pat("engine-v{version}"), pat("v{version}")).is_none()
+    assert Pattern.overlap(pat("a-{version}"), pat("a-v{version}")).is_none()
+    assert Pattern.overlap(pat("v{version}-linux"), pat("v{version}-macos")).is_none()
+    assert Pattern.overlap(pat("a/{version}"), pat("a/b/{version}")).is_none()
+    assert Pattern.overlap(pat("v{version}"), pat("v{version}/x")).is_none()
+    assert Pattern.overlap(pat("v{version}"), pat("v0{version}")).is_none()
+
+    // Overlapping patterns: every returned witness must match both patterns.
+    let overlapping: Vec<(str, str)> = [
+        ("a-v{version}", "a-v{version}-x"),
+        ("a-v{version}-x", "a-v{version}"),
+        ("a-v{version}", "a-v{version}-01"),
+        ("a-v{version}", "a-v{version}+b"),
+        ("v{version}", "v1{version}"),
+        ("v{version}", "v1.0.0-{version}"),
+        ("v{version}-x", "v1.0.0-{version}"),
+        ("v{version}.0.0", "v1.0.0-{version}"),
+        ("v{version}-1.0.0", "v2.0.0-{version}"),
+        ("v{version}.0", "v1.{version}"),
+        ("v{version}.0.0", "v1.0.1{version}"),
+    ]
+    for (left, right) in overlapping {
+        let a = pat(left)
+        let b = pat(right)
+        let found = Pattern.overlap(a, b)
+        assert found.is_some()
+        if found is .Some(tag) {
+            assert a.version_in(tag)?.is_some()
+            assert b.version_in(tag)?.is_some()
+        }
+    }
+
+    // Git reference hierarchy conflicts.
+    assert Pattern.ref_conflict(pat("a/{version}"), pat("a/{version}/x")).is_some()
+    assert Pattern.ref_conflict(pat("a/{version}/x"), pat("a/{version}")).is_some()
+    assert Pattern.ref_conflict(pat("a/{version}"), pat("a/{version}-x/y")).is_some()
+    assert Pattern.ref_conflict(pat("a/{version}"), pat("a/1.0.0/{version}")).is_some()
+    assert Pattern.ref_conflict(pat("a/{version}"), pat("a/b/{version}")).is_none()
+    assert Pattern.ref_conflict(pat("v{version}"), pat("engine-v{version}")).is_none()
+    assert Pattern.ref_conflict(pat("v{version}"), pat("v{version}")).is_none()
+}
