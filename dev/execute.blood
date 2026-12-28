@@ -338,8 +338,25 @@ pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs
     output(signals, step)?
 }
 
-/// Checks that the program `dev-NAME` for every extension step in `steps` exists before any step
-/// starts. Returns `Some(127)` after reporting every missing extension program, or `None` if all exist.
+/// Whether a regular file named `program` exists on `path` (even if it lacks execute permission).
+fn exists_on_path(program: str, cwd: str, path: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let start = std.path.OsPath.from_str(cwd)
+    if program.contains("/") {
+        return (try std.sys.Fs.stat_follow_os(start.join_str(program))) is .Ok(stat) && stat.kind == .File
+    }
+    let from: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte(i) != ':' { continue }
+        let file = start.join(path.view_range(from, i)).join_str(program)
+        if (try std.sys.Fs.stat_follow_os(file)) is .Ok(stat) && stat.kind == .File { return true }
+        from = i + 1
+    }
+    false
+}
+
+/// Checks that the program `dev-NAME` for every extension step in `steps` exists and can be started
+/// before any step starts. Returns `Some(127)` for missing programs or `Some(126)` when a matching
+/// file exists on PATH without execute permission, or `None` if all exist.
 // @mara implements REQ-EXTENSION-TASK
 pub fn check_extensions(steps: Vec<dev.plan.Step>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
     let has_ext = for step in steps { if step.extension.is_some() { break true } } else { false }
@@ -352,19 +369,24 @@ pub fn check_extensions(steps: Vec<dev.plan.Step>) -> Option<u8> needs { std.sys
     } else {
         []
     }
-    let missing_any = false
+    let exit_status: Option<u8> = .None
     let no_env: Vec<dev.config.Variable> = []
     for step in steps {
         let .Some(ext) = step.extension else { continue }
         let program = "dev-$ext"
         let path = search_path(if step.weight is .Light | .LongRunning { path_of(step.env, no_env) } else { path_of(step.env, machine_env) })
         if locate(program, step.cwd, path).is_none() {
-            missing_any = true
             let label = dev.config.step_label(step.project, step.task, step.variant)
-            std.sys.Stdio.eprintln("dev: $label: cannot find the program $program")
+            if exists_on_path(program, step.cwd, path) {
+                if exit_status.is_none() { exit_status = .Some(126) }
+                std.sys.Stdio.eprintln("dev: $label: cannot start $program (permission denied)")
+            } else {
+                if exit_status.is_none() { exit_status = .Some(127) }
+                std.sys.Stdio.eprintln("dev: $label: cannot find the program $program")
+            }
         }
     }
-    if missing_any { .Some(127) } else { .None }
+    exit_status
 }
 
 /// Runs `steps` and returns the exit status of `dev`. A single step runs as if the caller had started its

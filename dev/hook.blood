@@ -189,7 +189,8 @@ fn calls_for(ws: dev.projects.Workspace, project: Option<str>, config: dev.confi
             let accepts = dev.help.refusal(ws, project, task.name, named, ["ARGUMENT"]).is_none()
             if !alone && !accepts { continue }
             let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
-            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest_for(flag_project, use_root, task, choice))
+            let cmds = if settings.extension.is_some() { dev.plan.append_words(settings.run ?? [], settings.args) } else { dev.plan.commands_of(settings.run ?? [], settings.args) }
+            best.offer(fit(cmds, dir, accepts, direct), dev.plan.shortest_for(flag_project, use_root, task, choice))
         }
     }
     if config.setup is .Some(setup) { best.offer(fit(setup.run, config.root, false, direct), "dev setup") }
