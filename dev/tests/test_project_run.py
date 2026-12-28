@@ -340,3 +340,46 @@ read_version = "sh -c 'touch {shlex.quote(marker)} && echo 1.0.0'"
         self.assertIn("no project named missing", self.refused("setup"))
         self.assertIn("no project named missing", self.refused("release", "plan"))
         self.assertFalse(os.path.exists(marker))
+
+    # @mara verifies REQ-PROJECT-RUN
+    # @mara verifies REQ-PROJECT-NEEDS
+    def test_hook_extension_and_help_edge_cases(self):
+        # 1. Agent hook with a same-named root dependency in a project must not crash.
+        self.write("dev.toml", 'format = 1\n[task]\nbuild = "echo root"\n')
+        self.write("web/dev.toml", '''format = 1
+[guard]
+refuse = ["cargo build"]
+[task.build]
+run = "cargo build"
+needs = [{ root = true, task = "build" }]
+''')
+        hook = self.call("hook", "codex", cwd="web", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "cargo build"}}))
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        self.assertIn("dev build", hook.stdout)
+
+        # 2. Explicit task help preserves --root and --project, and respects required {args}.
+        root_from_web = self.ok("build", "--root", "--help", cwd="web")
+        self.assertIn("  dev build --root", root_from_web)
+        self.assertNotIn("No call of this task works", root_from_web)
+        web_from_root = self.ok("build", "--project", "web", "--help")
+        self.assertIn("  dev build --project web", web_from_root)
+        self.assertNotIn("  dev build\n", web_from_root)
+        self.assertNotIn("  dev build [", web_from_root)
+
+        self.write("dev.toml", 'format = 1\n[task]\nbuild = "{args}"\n')
+        self.write("web/dev.toml", 'format = 1\n[task]\nbuild = "echo web"\n')
+        multi_help = self.ok("build", "--help")
+        self.assertIn("  dev build --root ARGUMENT...\n", multi_help)
+        self.assertNotIn("  dev build --root\n", multi_help)
+        self.assertIn("Example: dev build --root ARGUMENT", multi_help)
+
+        # 3. Existing target without declared task still reports missing task instead of launching extension.
+        self.write("dev.toml", 'format = 1\n')
+        self.write("a/dev.toml", 'format = 1\n[task]\nnpm = "echo a-npm"\n')
+        self.write("b/dev.toml", 'format = 1\n')
+        self.assertIn("project b has no task npm", self.refused("npm", "--project", "b", "--plan"))
+        self.assertIn("the root has no task npm", self.refused("npm", "--root", "--plan"))
+
+        # 4. Scoped extension call refuses invalid cross-project needs before starting extension.
+        self.write("web/dev.toml", 'format = 1\n[task.x]\nneeds = [{ project = "gone", task = "build" }]\n')
+        self.assertIn("no project named gone", self.refused("npm", "--help", cwd="web"))

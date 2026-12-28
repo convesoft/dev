@@ -48,32 +48,24 @@ fn is_task(name: str, raw: Vec<std.bytes.Bytes>, cwd: str) -> bool needs { std.s
     let .Some(found) = dev.projects.discover(cwd)? else { return false }
     let (projects, root) = explicit_targets(raw)
     if !projects.is_empty() || root {
-        let root_cfg: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
-        if root_cfg is .Some(cfg) && has_task(cfg, name) { return true }
-        let shared: Vec<dev.config.Variable> = if root_cfg is .Some(cfg) { cfg.env.clone() } else { [] }
-        let missing = root && root_cfg.is_none()
-        for target in projects {
-            let matched = false
-            for project in found.projects {
-                if project.name == target {
-                    matched = true
-                    if has_task(dev.config.load_project(project.root, shared)?, name) { return true }
-                }
-            }
-            if !matched { missing = true }
+        let ws = dev.projects.load_reachable(found, projects)?
+        for (_, config) in dev.projects.configs(ws, false) {
+            if has_task(config, name) { return true }
         }
-        // If a requested target does not exist, still let the planner report it when any project declares `name`.
-        if missing {
-            let ws = dev.projects.load(cwd)?
-            for (_, config) in dev.projects.configs(ws, false) {
-                if has_task(config, name) { return true }
-            }
+        // An explicit target without `name` (or a typo) still lets the planner report the error
+        // when any project in the repository declares `name`.
+        let all = dev.projects.load(cwd)?
+        for (_, config) in dev.projects.configs(all, false) {
+            if has_task(config, name) { return true }
         }
         return false
     }
     if found.current is .Some(project) {
-        let shared: Vec<dev.config.Variable> = if found.has_root_config { dev.config.load_root(found.root)?.env } else { [] }
-        return has_task(dev.config.load_project(project.root, shared)?, name)
+        let ws = dev.projects.load_reachable(found, [project.name.clone()])?
+        for loaded in ws.projects {
+            if loaded.name == project.name { return has_task(loaded.config, name) }
+        }
+        return false
     }
     let ws = dev.projects.load(cwd)?
     for (_, config) in dev.projects.configs(ws, false) {

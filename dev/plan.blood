@@ -82,6 +82,14 @@ pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.
     place(run, args, "") ?? run.clone()
 }
 
+/// Whether a single step with `settings` accepts caller arguments.
+pub fn accepts_args(settings: dev.config.Settings) -> bool {
+    let .Some(run) = settings.run else { return false }
+    let all = settings.args.clone()
+    all.push("ARGUMENT")
+    (try place(run, all, "")).is_ok()
+}
+
 fn variant_list(task: dev.config.Task) -> str {
     if task.variants.is_empty() { return "It has no variants" }
     let names = [variant.name.clone() for variant in task.variants]

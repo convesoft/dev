@@ -203,18 +203,18 @@ fn refusal_call(workspace: dev.projects.Workspace, call: dev.call.Call) -> Optio
 /// Why the planner refuses a call of `task`, or `None` if the call works.
 fn refusal(workspace: dev.projects.Workspace, project: Option<str>, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
     let projects: Vec<str> = if project is .Some(name) { [name.clone()] } else { [] }
-    let root = project.is_none() && !workspace.projects.is_empty()
+    let root = project.is_none() && !workspace.all_projects.is_empty()
     refusal_call(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false })
 }
 
-/// A working call of `task` on `project` (`None` = root) for multi-project help.
-fn working_target_call(project: Option<str>, t: dev.config.Task, use_root_flag: bool) -> str {
-    let variant: Option<str> = if dev.plan.is_variant_only(t) && !t.variants.is_empty() { .Some(t.variants[0].name.clone()) } else { .None }
-    let words: Vec<str> = ["dev", t.name.clone()]
+/// Formats a call of `found` (`variant` optional), keeping `--project` / `--root` when `explicit` is true.
+priv fn call_for(found: dev.config.Task, project: Option<str>, explicit: bool, has_projects: bool, variant: Option<str>) -> str {
+    if !explicit { return dev.plan.shortest(found, variant) }
+    let words: Vec<str> = ["dev", found.name.clone()]
     if project is .Some(p) {
         words.push("--project")
         words.push(p.clone())
-    } else if use_root_flag {
+    } else if has_projects {
         words.push("--root")
     }
     if variant is .Some(v) {
@@ -224,9 +224,27 @@ fn working_target_call(project: Option<str>, t: dev.config.Task, use_root_flag: 
     dev.call.to_shell(words)
 }
 
+/// Working usage line and example for `t` on `project` (`None` = root) in multi-project help.
+fn target_usage(workspace: dev.projects.Workspace, project: Option<str>, t: dev.config.Task) -> Option<(str, str)> {
+    let choices: Vec<Option<str>> = [.None]
+    for variant in t.variants { choices.push(.Some(variant.name.clone())) }
+    for choice in choices {
+        let variants: Vec<str> = if choice is .Some(v) { [v.clone()] } else { [] }
+        let alone = refusal(workspace, project, t.name, variants, []).is_none()
+        let with = refusal(workspace, project, t.name, variants, ["ARGUMENT"]).is_none()
+        if !alone && !with { continue }
+        let call = call_for(t, project, true, true, choice)
+        let line = if !with { call.clone() } else if alone { "$call [ARGUMENT...]" } else { "$call ARGUMENT..." }
+        let ex = if alone { call } else { "$call ARGUMENT" }
+        return .Some((line, ex))
+    }
+    .None
+}
+
 /// Help for one task declared in one configuration (`project` is `None` for the root).
-fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, name: str) -> str fails { dev.plan.Refused } {
+fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, name: str, explicit: bool) -> str fails { dev.plan.Refused } {
     let found = dev.plan.find(config, name)?
+    let has_projects = !workspace.all_projects.is_empty()
     let choices: Vec<Option<str>> = [.None]
     for variant in found.variants { choices.push(.Some(variant.name.clone())) }
     let usage: Vec<str> = []
@@ -239,7 +257,7 @@ fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev
         let alone = refusal(workspace, project, name, variants, []).is_none()
         let with = refusal(workspace, project, name, variants, ["ARGUMENT"]).is_none()
         if !alone && !with { continue }
-        let call = dev.plan.shortest(found, choice)
+        let call = call_for(found, project, explicit, has_projects, choice)
         usage.push(if !with { call.clone() } else if alone { "$call [ARGUMENT...]" } else { "$call ARGUMENT..." })
         if alone && choice is .Some(variant) { together.push(variant.clone()) }
         // The first variant is the best example, because it shows the flag.
@@ -248,7 +266,7 @@ fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev
             example = if alone { call } else { "$call ARGUMENT" }
         }
     }
-    if together.len() > 1 { usage.push(dev.plan.shortest(found, .Some(std.text.join(together, ",")))) }
+    if together.len() > 1 { usage.push(call_for(found, project, explicit, has_projects, .Some(std.text.join(together, ",")))) }
     let about = dev.list.text_of(found)
     if usage.is_empty() {
         // Arguments of the caller do not reach a needed task, so usually one of those fails.
@@ -301,7 +319,7 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
         }
     } else if workspace.current is .Some(cur) {
         for loaded in workspace.projects {
-            if loaded.name == cur.name { return task_one(workspace, .Some(cur.name.clone()), loaded.config, name)? }
+            if loaded.name == cur.name { return task_one(workspace, .Some(cur.name.clone()), loaded.config, name, false)? }
         }
     } else {
         for (proj, cfg) in dev.projects.configs(workspace, false) {
@@ -318,13 +336,16 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
     }
     if matches.len() == 1 {
         let (proj, cfg, _) = matches[0]
-        return task_one(workspace, proj, cfg, name)?
+        return task_one(workspace, proj, cfg, name, explicit)?
     }
     let usage: Vec<str> = []
+    let example = ""
     if !explicit {
         let plain_ok = refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [], projects: [], root: false, args: [], bare: false }).is_none()
         if plain_ok {
-            usage.push(dev.call.to_shell(["dev", name.clone()]))
+            let call = dev.call.to_shell(["dev", name.clone()])
+            usage.push(call.clone())
+            example = call
         } else {
             // Find the first variant that works across all matched projects (e.g. variant-only tasks).
             let candidate_variants: Vec<str> = []
@@ -336,7 +357,9 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
                     let all_vo = true
                     for (_, _, t) in matches { all_vo = all_vo && dev.plan.is_variant_only(t) }
                     let words: Vec<str> = if all_vo && !v.starts_with("-") { ["dev", name.clone(), v.clone()] } else { ["dev", name.clone(), "--variant", v.clone()] }
-                    usage.push(dev.call.to_shell(words))
+                    let call = dev.call.to_shell(words)
+                    usage.push(call.clone())
+                    example = call
                     break
                 }
             }
@@ -344,15 +367,20 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
     }
     let sections: Vec<str> = []
     for (proj, _, t) in matches {
+        if target_usage(workspace, proj, t) is .Some((line, ex)) {
+            usage.push(line)
+            if example.is_empty() { example = ex }
+        }
         if proj is .Some(p) {
-            usage.push(working_target_call(.Some(p.clone()), t, true))
             let lines: Vec<str> = ["project $p"]
             for line in dev.list.text_of(t).lines() { lines.push("  $line") }
             sections.push(std.text.join(lines, "\n"))
         } else {
-            usage.push(working_target_call(.None, t, true))
             sections.push(dev.list.text_of(t))
         }
     }
-    "Usage:\n  ${std.text.join(usage, "\n  ")}\n\n${std.text.join(sections, "\n\n")}\n\nExample: ${usage[0]}"
+    if usage.is_empty() {
+        return "${std.text.join(sections, "\n\n")}\n\nNo call of this task works."
+    }
+    "Usage:\n  ${std.text.join(usage, "\n  ")}\n\n${std.text.join(sections, "\n\n")}\n\nExample: $example"
 }

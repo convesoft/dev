@@ -249,7 +249,7 @@ fn find_discovered(projects: Vec<Project>, name: str) -> Option<Project> {
 
 /// Loads `root_config` (if present) and the projects reachable from `initial` and `root_config`
 /// through cross-project `needs`, validating all loaded `needs` across the workspace.
-fn load_reachable(found: Found, initial: Vec<str>) -> Workspace needs { std.sys.Fs } fails { dev.config.Invalid } {
+pub fn load_reachable(found: Found, initial: Vec<str>) -> Workspace needs { std.sys.Fs } fails { dev.config.Invalid } {
     let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
     let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
     let all_projects = [p.name.clone() for p in found.projects]
