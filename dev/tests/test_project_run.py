@@ -401,7 +401,7 @@ needs = [{ project = "gone", task = "compile" }]
         hook_invalid = self.call("hook", "codex", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "cargo build"}}))
         self.assertEqual((hook_invalid.returncode, hook_invalid.stdout), (0, ""))
 
-        # 6. Variant-only and group error hints keep --project and --root targets.
+        # 6. Variant-only and group error hints in a monorepo state what to add/call without building partial `dev ...` commands.
         self.write("dev.toml", 'format = 1\n[task]\ngenerate = "echo root"\n[task.deploy.variant.prod]\nrun = "echo root"\n')
         self.write("web/dev.toml", '''format = 1
 [task]
@@ -411,8 +411,12 @@ run = "echo web"
 [task.checks]
 needs = [{ root = true, task = "generate" }]
 ''')
-        self.assertIn("dev deploy --project web prod", self.refused("deploy", "--project", "web"))
-        self.assertIn("dev generate --root", self.refused("checks", "xyz", cwd="web"))
+        err_vo = self.refused("deploy", "--project", "web")
+        self.assertIn("Pass --variant prod", err_vo)
+        self.assertNotIn("dev deploy", err_vo)
+        err_grp = self.refused("checks", "xyz", cwd="web")
+        self.assertIn("root: generate", err_grp)
+        self.assertNotIn("dev generate", err_grp)
 
         # 7. Hook for `env -C web ...` from root recommends `--project web`, and skips unplannable tasks.
         self.write("dev.toml", 'format = 1\n[task]\nbuild = "echo root"\n')
@@ -433,82 +437,67 @@ needs = [{ project = "api", task = "wrap" }]
         self.assertEqual(hook_broken_dep.returncode, 0, hook_broken_dep.stderr)
         self.assertNotIn("dev bundle", hook_broken_dep.stdout)
 
-        # 8. Argument ambiguity keeps --variant and args; malformed bare variant keeps explicit scope.
-        self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "echo root"\n')
-        self.write("api/dev.toml", '''format = 1
-[task.deploy]
-run = "echo production"
-[task.deploy.variant.staging]
-run = "echo staging"
-[task.ship.variant.prod]
-run = "echo api-prod"
-''')
-        self.write("web/dev.toml", '''format = 1
-[task.deploy]
-run = "echo production"
-[task.deploy.variant.staging]
-run = "echo staging"
-[task.ship.variant.prod]
-run = "echo web-prod"
-''')
-        self.assertIn("dev deploy --project api --variant staging build42", self.refused("deploy", "--variant", "staging", "build42"))
-        self.assertIn("dev ship --project api --project web prod", self.refused("ship", "--project", "api", "--project", "web", "prod,"))
-
-        # 9. Nested project hook recommends parent `--project web`; `--` args keep `--`; malformed variant picks common variant.
+        # 8. Nested project hook recommends parent `--project web`.
         self.write("web/dev.toml", 'format = 1\n[guard]\nrefuse = ["echo web"]\n[task]\nbuild = "echo web"\n')
         self.write("web/app/dev.toml", 'format = 1\n[task]\nbuild = "echo app"\n')
         hook_nested = self.call("hook", "codex", cwd="web/app", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": f"env -C {shlex.quote(os.path.join(self.root, 'web'))} echo web"}}))
         self.assertEqual(hook_nested.returncode, 0, hook_nested.stderr)
         self.assertIn("`dev build --project web`", hook_nested.stdout)
 
-        self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "echo root-deploy"\n[task.ship.variant.dev]\nrun = "echo r-dev"\n[task.ship.variant.prod]\nrun = "echo r-prod"\n')
-        self.write("api/dev.toml", 'format = 1\n')
-        self.write("web/dev.toml", 'format = 1\n[task]\ndeploy = "echo web-deploy"\n[task.ship.variant.prod]\nrun = "echo w-prod"\n')
-        self.assertIn("dev deploy --project web -- prod", self.refused("deploy", "--", "prod"))
-        self.assertIn("dev ship --project web --root prod", self.refused("ship", "--root", "--project", "web", "prod,"))
-
-        # 10. Bare and --variant behave identically with broken sibling; empty --project doesn't launch extension;
-        # malformed variant hint skips variants that fail planning (such as `{args}`).
+        # 9. Bare and --variant behave identically with a broken sibling; empty --project doesn't launch extension.
         self.write("dev.toml", '''format = 1
 [task.npm]
 run = "echo root-npm"
-[task.ship.variant.custom]
-run = "echo root-custom"
 [task.ship.variant.check]
 run = "echo root-check"
 ''')
         self.write("web/dev.toml", '''format = 1
-[task.ship.variant.custom]
-run = "{args}"
 [task.ship.variant.check]
 run = "echo web-check"
 ''')
         self.write("broken/dev.toml", "broken =\n")
         self.assertEqual(sorted(self.ok("ship", "--root", "--project", "web", "check").splitlines()), ["root-check", "web-check"])
         self.assertEqual(sorted(self.ok("ship", "--root", "--project", "web", "--variant", "check").splitlines()), ["root-check", "web-check"])
-        self.assertIn("dev ship --project web --root check", self.refused("ship", "--root", "--project", "web", "check,"))
         os.unlink("broken/dev.toml")
         self.assertIn("--project needs a name", self.refused("npm", "--project", "", cwd="web"))
         self.assertIn("--project needs a name", self.refused("npm", "--project=", cwd="web"))
 
-        # 11. Preview refusal preserves `--plan` and `--json` in suggested corrections.
+        # 10. Refusal messages in dev/call.blood and dev/plan.blood never build partial `dev ...` commands
+        # that could drop --plan, --json, --help, --variant, --project, --root, or forwarded args.
         self.write("dev.toml", 'format = 1\n[task.publish]\nneeds = [{ project = "api", task = "ship", variant = "prod" }]\n')
         self.write("api/dev.toml", 'format = 1\n[task]\ndeploy = "touch"\n[task.ship.variant.prod]\nrun = "touch ran"\n')
         self.write("web/dev.toml", 'format = 1\n[task]\ndeploy = "touch"\n[task.ship.variant.prod]\nrun = "touch ran"\n')
-        self.assertIn("dev deploy --project api --plan --json production", self.refused("deploy", "production", "--plan", "--json"))
-        self.assertIn("dev ship --project api --plan --json prod", self.refused("ship", "--plan", "--json"))
-        self.assertIn("dev ship --project api --variant prod --plan --json", self.refused("publish", "production", "--plan", "--json"))
-        self.assertIn("dev deploy --project server --plan --json", self.refused("deploy", "--project=", "--plan", "--json"))
-        self.assertIn("dev deploy --project api --variant release --plan --json", self.refused("deploy", "--project", "api", "--variant=", "--plan", "--json"))
-        self.assertIn("dev deploy --project api --variant release", self.refused("deploy", "--variant=", "--project", "api"))
-        self.assertIn("dev deploy --project server --help", self.refused("deploy", "--project=", "--help", "--plan", "--json"))
-        self.assertIn("dev deploy --project server --variant dry-run", self.refused("deploy", "--variant", "dry-run", "--project="))
+        for words in (
+            ("deploy", "production", "--plan", "--json"),
+            ("deploy", "--", "prod"),
+            ("ship", "--plan", "--json"),
+            ("ship", "--project", "api", "--project", "web", "prod,"),
+            ("publish", "production", "--plan", "--json"),
+            ("deploy", "--project=", "--plan", "--json"),
+            ("deploy", "--project", "api", "--variant=", "--plan", "--json"),
+            ("deploy", "--variant=", "--project", "api"),
+            ("deploy", "--project=", "--help", "--plan", "--json"),
+            ("deploy", "--variant", "dry-run", "--project="),
+            ("deploy", "--project", "--variant", "dry-run"),
+            ("deploy", "--variant", "--project", "api"),
+            ("deploy", "--project=", "--", "--dry-run"),
+        ):
+            with self.subTest(words):
+                err = self.refused(*words)
+                self.assertNotIn("dev deploy", err)
+                self.assertNotIn("dev ship", err)
+                self.assertNotIn("dev publish", err)
 
-        # 12. Root-only preview errors with explicit --root preserve --plan --json even without subprojects.
-        for sub in ("a", "api", "b", "broken", "web"):
+        # 11. Same rule holds for explicit --root with zero subprojects.
+        for sub in ("a", "api", "b", "broken", "web", "web/app"):
             p = pathlib.Path(self.root, sub, "dev.toml")
             if p.exists():
                 p.unlink()
         self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "touch live"\n[task.group]\nneeds = [{ root = true, task = "deploy", variant = "prod" }]\n')
-        self.assertIn("dev deploy --root --plan --json prod", self.refused("deploy", "--root", "--plan", "--json"))
-        self.assertIn("dev deploy --root --variant prod --plan --json", self.refused("group", "args", "--root", "--plan", "--json"))
+        for words in (
+            ("deploy", "--root", "--plan", "--json"),
+            ("group", "args", "--root", "--plan", "--json"),
+        ):
+            with self.subTest(words):
+                err = self.refused(*words)
+                self.assertNotIn("dev deploy", err)

@@ -1,15 +1,11 @@
 /// Reads the command line.
 namespace dev.call
 
-/// Whether a call runs steps, prints a text plan, prints a JSON plan, or prints task help.
-@derive(Copy, std.Eq, std.Show)
-pub enum Mode { Run, Plan, PlanJson, Help }
-
 /// One call of a task. `bare` says that the first of `args` is a word before `--`, which can name a
 /// variant of a task that runs only as one. `projects` holds the names given with `--project`, and
 /// `root` is true when `--root` was passed.
 @derive(std.Eq, std.Show)
-pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>, pub root: bool, pub args: Vec<str>, pub bare: bool, pub mode: Mode }
+pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>, pub root: bool, pub args: Vec<str>, pub bare: bool }
 
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
@@ -35,21 +31,10 @@ fn is_plain(word: str) -> bool {
 }
 
 /// Adds the names in `list`, such as `release,wasm32`. A repeated name counts once.
-fn add_variants(mut variants: Vec<str>, list: str, task: str, projects: Vec<str>, root: bool, mode: Mode) fails { Usage } {
+fn add_variants(mut variants: Vec<str>, list: str) fails { Usage } {
     for name in list.split(",") {
         if name.is_empty() {
-            let ex: Vec<str> = ["dev", task.clone()]
-            for p in projects {
-                ex.push("--project")
-                ex.push(p.clone())
-            }
-            if root { ex.push("--root") }
-            ex.push("--variant")
-            ex.push("release")
-            if mode is .Plan | .PlanJson { ex.push("--plan") }
-            if mode is .PlanJson { ex.push("--json") }
-            if mode is .Help { ex.push("--help") }
-            fail Usage { message: "--variant needs a name, for example: ${to_shell(ex)}" }
+            fail Usage { message: "--variant needs a name, such as --variant release" }
         }
         if !variants.contains(name) { variants.push(name.clone()) }
     }
@@ -57,66 +42,12 @@ fn add_variants(mut variants: Vec<str>, list: str, task: str, projects: Vec<str>
 
 /// Adds one project name from `--project`, trimming a single trailing `/` (as shells add on tab
 /// completion). A repeated name counts once.
-fn add_project(mut projects: Vec<str>, raw: str, task: str, hint_variants: Vec<str>, mode: Mode) fails { Usage } {
+fn add_project(mut projects: Vec<str>, raw: str) fails { Usage } {
     let name = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
     if name.is_empty() {
-        let ex: Vec<str> = ["dev", task.clone(), "--project", "server"]
-        if !hint_variants.is_empty() {
-            ex.push("--variant")
-            ex.push(std.text.join(hint_variants, ","))
-        }
-        if mode is .Plan | .PlanJson { ex.push("--plan") }
-        if mode is .PlanJson { ex.push("--json") }
-        if mode is .Help { ex.push("--help") }
-        fail Usage { message: "--project needs a name, for example: ${to_shell(ex)}" }
+        fail Usage { message: "--project needs a name, such as --project server" }
     }
     if !projects.contains(name) { projects.push(name) }
-}
-
-/// Collects all non-empty `--project` names, `--root`, and `--variant` names before `--` so error
-/// suggestions keep the full scope and variants regardless of flag order.
-fn scan_scope(words: Vec<str>) -> (Vec<str>, bool, Vec<str>) {
-    let projects: Vec<str> = []
-    let variants: Vec<str> = []
-    let root = false
-    let next_proj = false
-    let next_var = false
-    for i in 1..words.len() {
-        let w = words[i]
-        if next_proj {
-            next_proj = false
-            if !w.starts_with("-") {
-                let name = if w.ends_with("/") { w[0..w.len() - 1].clone() } else { w.clone() }
-                if !name.is_empty() && !projects.contains(name) { projects.push(name) }
-            }
-            continue
-        }
-        if next_var {
-            next_var = false
-            if !w.starts_with("-") {
-                for part in w.split(",") { if !part.is_empty() && !variants.contains(part) { variants.push(part.clone()) } }
-            }
-            continue
-        }
-        if w == "--" { break }
-        if w == "--root" {
-            root = true
-        } else if w == "--project" {
-            next_proj = true
-        } else if w == "--variant" {
-            next_var = true
-        } else if w.starts_with("--project=") {
-            let v = w["--project=".len()..w.len()].clone()
-            let name = if v.ends_with("/") { v[0..v.len() - 1].clone() } else { v }
-            if !name.is_empty() && !projects.contains(name) { projects.push(name) }
-        } else if w.starts_with("--variant=") {
-            let v = w["--variant=".len()..w.len()].clone()
-            for part in v.split(",") {
-                if !part.is_empty() && !variants.contains(part) { variants.push(part.clone()) }
-            }
-        }
-    }
-    (projects, root, variants)
 }
 
 /// The arguments as text. `dev` would otherwise change bytes that are not UTF-8 without a word.
@@ -146,7 +77,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             for w in words[1..words.len()] {
                 if project_next {
                     project_next = false
-                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0], [], .Help)?
+                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() })?
                     continue
                 }
                 if w == "--" { break }
@@ -155,10 +86,10 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
                 } else if w == "--project" {
                     project_next = true
                 } else if w.starts_with("--project=") {
-                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0], [], .Help)?
+                    add_project(mut projects, w["--project=".len()..w.len()].clone())?
                 }
             }
-            if project_next { add_project(mut projects, "", words[0], [], .Help)? }
+            if project_next { add_project(mut projects, "")? }
             return .HelpTask { task: words[0].clone(), projects, root }
         }
     }
@@ -290,8 +221,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let project_next = false
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
-    let mode: Mode = if plan { if json { .PlanJson } else { .Plan } } else { .Run }
-    let (hint_projects, hint_root, hint_variants) = scan_scope(words)
     let unknown: Option<str> = .None
     // How many of `args` come before that flag.
     let before: u64 = 0
@@ -301,12 +230,12 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         if names_next {
             names_next = false
             // A name that starts with "-" needs the form --variant=NAME.
-            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task, hint_projects, hint_root, mode)?
+            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() })?
             continue
         }
         if project_next {
             project_next = false
-            add_project(mut projects, if word.starts_with("-") { "" } else { word.clone() }, task, hint_variants, mode)?
+            add_project(mut projects, if word.starts_with("-") { "" } else { word.clone() })?
             continue
         }
         if own && word == "--" {
@@ -320,9 +249,9 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         } else if own && (word == "--plan" || (json && word == "--json")) {
             continue
         } else if own && word.starts_with("--variant=") {
-            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task, hint_projects, hint_root, mode)?
+            add_variants(mut variants, word["--variant=".len()..word.len()].clone())?
         } else if own && word.starts_with("--project=") {
-            add_project(mut projects, word["--project=".len()..word.len()].clone(), task, hint_variants, mode)?
+            add_project(mut projects, word["--project=".len()..word.len()].clone())?
         } else if own && word.starts_with("-") && word != "-" {
             if unknown.is_none() {
                 unknown = .Some(word.clone())
@@ -334,8 +263,8 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
             args.push(word.clone())
         }
     }
-    if names_next { add_variants(mut variants, "", task, hint_projects, hint_root, mode)? }
-    if project_next { add_project(mut projects, "", task, hint_variants, mode)? }
+    if names_next { add_variants(mut variants, "")? }
+    if project_next { add_project(mut projects, "")? }
     if unknown is .Some(flag) {
         let call: Vec<str> = ["dev", task.clone()]
         if !variants.is_empty() {
@@ -355,6 +284,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         }
         fail Usage { message: "unknown flag $flag. To pass it to the task: ${to_shell(call)}" }
     }
-    let call = Call { task, variants, projects, root, args, bare, mode }
+    let call = Call { task, variants, projects, root, args, bare }
     if plan { .Plan { call, json } } else { .Run { call } }
 }
