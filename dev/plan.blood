@@ -252,9 +252,13 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
     let after: Vec<u64> = []
     for need in needs {
         let need_proj = dev.config.target_project(project, need.target)
-        let skipped = for s in skip {
-            if s.project == need_proj && s.task == need.task { break true }
-        } else { false }
+        let skipped = if need.variant.is_none() {
+            for s in skip {
+                if s.project == need_proj && s.task == need.task { break true }
+            } else { false }
+        } else {
+            false
+        }
         if skipped { continue }
         let .Some(need_cfg) = config_of(workspace, need_proj) else {
             fail Refused { message: "$display needs ${dev.config.need_label(need)}, which is not available" }

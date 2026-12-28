@@ -756,3 +756,15 @@ set_version = "sh -c 'echo ready >&2; exec sleep 30' _ {version}"
         self.assertIn("release v{version} (root) (1.0.1)", res_full.stderr)
         self.assertNotIn("cannot read the current directory", res_full.stderr)
 
+        # 7. Unwritable manifest directory in a later release is caught in preflight BEFORE earlier
+        # releases write anything (both dry-run and real apply).
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/VERSION", "2.0.0\n")
+        os.chmod("p", 0o555)
+        try:
+            self.assertIn("not writable", self.refused("apply", "--dry-run", "--root", "--project", "p"))
+            self.assertIn("not writable", self.refused("apply", "--root", "--project", "p"))
+            self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+        finally:
+            os.chmod("p", 0o755)
+

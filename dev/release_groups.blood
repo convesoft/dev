@@ -274,10 +274,14 @@ pub fn resolve(workspace: dev.projects.Workspace) -> Vec<Group> fails { dev.vers
         }
     }
 
-    // Every release group must have at least one version source.
+    // Every release group must have at least one version source and cannot mix command-form and
+    // task-form `publish` within the same release.
     for g in groups {
         if g.versions.is_empty() {
             fail refused("${header(g)} has no version or read_version. Add version = { ... } or read_version = \"...\" (or version = { ... } in [release] at the root)")
+        }
+        if !g.publish_commands.is_empty() && (!g.publish_tasks.is_empty() || g.expected_publish_task.is_some()) {
+            fail refused("${header(g)} combines command-form publish with publish = { task = ... }. Use publish = { task = ... } everywhere in this release, or commands only")
         }
     }
 
@@ -384,8 +388,9 @@ fn publish_owner(groups: Vec<Group>, project: Option<str>, task: str) -> Option<
 }
 
 /// Walks `needs` from `start` inside group `own_idx`, recording any dependency on a different
-/// release group's named publish task in `deps`.
-fn collect_release_deps(workspace: dev.projects.Workspace, groups: Vec<Group>, own_idx: u64, start: TaskNode, mut visited: Vec<TaskNode>, mut deps: Vec<u64>) {
+/// release group's named publish task in `deps`. Refuses cross-release dependencies targeting a
+/// variant of another release's publish task, because a release runs only its plain publish task.
+fn collect_release_deps(workspace: dev.projects.Workspace, groups: Vec<Group>, own_idx: u64, start: TaskNode, mut visited: Vec<TaskNode>, mut deps: Vec<u64>) fails { dev.version.Refused } {
     if visited.contains(start) { return }
     visited.push(start.clone())
     let .Some(cfg) = config_of(workspace, start.project) else { return }
@@ -394,11 +399,17 @@ fn collect_release_deps(workspace: dev.projects.Workspace, groups: Vec<Group>, o
     for need in settings.needs ?? [] {
         let target_proj = dev.config.target_project(start.project, need.target)
         if publish_owner(groups, target_proj, need.task) is .Some(other_idx) && other_idx != own_idx {
+            if need.variant is .Some(v) {
+                let from = dev.config.step_label(start.project, start.task, start.variant)
+                let to = dev.config.step_label(target_proj, need.task, .Some(v.clone()))
+                let plain = dev.config.step_label(target_proj, need.task, .None)
+                fail refused("$from in ${header(groups[own_idx])} cannot need variant $v of publish task $to in ${header(groups[other_idx])}: a release runs only its plain publish task. Need $plain instead, or move the variant to a separate task")
+            }
             if !deps.contains(other_idx) { deps.push(other_idx) }
             // Do not traverse past another release's publish task; its own edges handle transitivity.
             continue
         }
-        collect_release_deps(workspace, groups, own_idx, TaskNode { project: target_proj, task: need.task.clone(), variant: need.variant.clone() }, mut visited, mut deps)
+        collect_release_deps(workspace, groups, own_idx, TaskNode { project: target_proj, task: need.task.clone(), variant: need.variant.clone() }, mut visited, mut deps)?
     }
 }
 
@@ -412,7 +423,7 @@ pub fn order_for_publish(workspace: dev.projects.Workspace, groups: Vec<Group>) 
         let direct: Vec<u64> = []
         let visited: Vec<TaskNode> = []
         for pt in groups[i].publish_tasks {
-            collect_release_deps(workspace, groups, i, TaskNode { project: pt.project.clone(), task: pt.task.clone(), variant: .None }, mut visited, mut direct)
+            collect_release_deps(workspace, groups, i, TaskNode { project: pt.project.clone(), task: pt.task.clone(), variant: .None }, mut visited, mut direct)?
         }
         direct.sort()
         deps.push(direct)

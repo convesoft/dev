@@ -329,9 +329,18 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
     }
 }
 
-/// Validates selection, cross-release direct-file edits, and required writer programs for
-/// `dev release apply` before writing anything. Refuses to start at the root without an explicit
-/// selection when there are several releases.
+/// Checks that the parent directory of every planned `FileLine` update is writable before writing anything.
+priv fn check_apply_writable(wp: WorkspacePlan) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+    for item in wp.items {
+        let .Next { release } = item.plan.outcome else { continue }
+        let writes = dev.version_file.prepare_scoped_versions(scoped_file_sources(item.group), .None, release.version)?
+        dev.version_file.check_writable_writes(writes)?
+    }
+}
+
+/// Validates selection, cross-release direct-file edits, writable manifest directories, and required
+/// writer programs for `dev release apply` before writing anything. Refuses to start at the root
+/// without an explicit selection when there are several releases.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-DRY-RUN
 // @mara implements REQ-RELEASE-OWN-VERSION
@@ -343,6 +352,7 @@ pub fn plan_apply_workspace(workspace: dev.projects.Workspace, selection: dev.re
         fail refused("there are ${groups.len()} releases; choose one with --root or --project NAME:\n${std.text.join(lines, "\n")}")
     }
     let wp = plan_workspace(workspace, selection, want, true)?
+    check_apply_writable(wp)?
     check_apply_programs(wp)?
     wp
 }

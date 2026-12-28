@@ -369,6 +369,20 @@ pub fn is_program(path: std.path.OsPath) -> bool needs { std.sys.Fs, Libc } {
     }
 }
 
+const W_OK: i32 = 2
+
+/// Whether `path` leads to a directory in which `dev` may create and rename files.
+pub fn is_writable_dir(path: str) -> bool needs { std.sys.Fs, Libc } {
+    let os = std.path.OsPath.from_str(path)
+    let .Ok(stat) = (try std.sys.Fs.stat_follow_os(os)) else { return false }
+    if stat.kind != .Dir { return false }
+    provide { std.mem.Arena } {
+        try {
+            Libc.faccessat(AT_FDCWD, std.ffi.CStr.from_bytes(os.clone().into_bytes())?, W_OK | std.os.X_OK, std.os.AT_EACCESS)? == 0
+        } catch { std.os.Errno { .. } => false, std.Malformed { .. } => false }
+    }
+}
+
 /// The environment that `dev` was started with, byte for byte.
 pub fn inherited() -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let out: Vec<std.bytes.Bytes> = []

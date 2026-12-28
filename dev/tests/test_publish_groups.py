@@ -571,3 +571,91 @@ run = "sh -c 'echo b-pub:$DEV_VERSION >> {log}; if [ -e {base}/hold-b ]; then ec
         self.assertEqual(log.read_text().splitlines(), ["b-pack:1.0.4", "b-pub:1.0.4", "c-pub:1.0.4"])
         self.assertIsNotNone(self.public_release(base, "b-v1.0.4"))
         self.assertIsNotNone(self.public_release(base, "c-v1.0.4"))
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    # @mara verifies REQ-RELEASE-RESUME
+    # @mara verifies REQ-RELEASE-TAG-COMMIT
+    # @mara verifies ADR-RELEASE-SKIP-STALE
+    def test_review_hardening_mixed_publish_tag_race_regrouping_variants_and_overlapping_globs(self):
+        # 1. Mixing command-form publish with publish = { task = ... } in one release is refused by doctor & publish.
+        base, root, bare, _, env = self.make_repo("mixed-pub")
+        write(root / "dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\npublish = { task = "ship" }\n[task.ship]\nrun = "true"\n')
+        write(root / "VERSION", "1.0.0\n")
+        write(root / "a/dev.toml", 'format = 1\n[release]\npublish = "echo a {version}"\n')
+        write(root / "b/dev.toml", 'format = 1\n[task.ship]\nrun = "true"\n')
+        self.finish_setup(root, bare)
+        doc = self.call("doctor", cwd=root, env=env)
+        self.assertEqual(doc.returncode, 2)
+        self.assertIn("combines command-form publish with publish = { task = ... }", doc.stderr)
+        pub = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(pub.returncode, 2)
+        self.assertIn("combines command-form publish with publish = { task = ... }", pub.stderr)
+
+        # 2. Cross-release need targeting a variant of another release's publish task is refused (not silently dropped).
+        write(root / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\npublish = { task = "ship" }\n')
+        write(root / "a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\n[task.ship]\nneeds = [{ project = "b", task = "ship", variant = "mirror" }]\nrun = "true"\n')
+        write(root / "a/VERSION", "1.0.0\n")
+        write(root / "b/dev.toml", 'format = 1\n[release]\ntag = "b-v{version}"\n[task.ship]\nrun = "true"\n[task.ship.variant.mirror]\nrun = "false"\n')
+        write(root / "b/VERSION", "1.0.0\n")
+        doc_var = self.call("doctor", cwd=root, env=env)
+        self.assertEqual(doc_var.returncode, 2)
+        self.assertIn("cannot need variant mirror", doc_var.stderr)
+        pub_var = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(pub_var.returncode, 2)
+        self.assertIn("cannot need variant mirror", pub_var.stderr)
+
+        # 3. Tag race during push preserves BOTH caller selector and `-- 'x y'` arguments in recovery advice.
+        base2, root2, bare2, _, env2 = self.make_repo("tag-race")
+        write(root2 / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
+        write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\npublish = "echo a {version} {args}"\n')
+        write(root2 / "a/VERSION", "1.0.0\n")
+        write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "b-v{version}"\npublish = "echo b {version}"\n')
+        write(root2 / "b/VERSION", "1.0.0\n")
+        c1 = self.finish_setup(root2, bare2, message="feat: c1")
+        c2 = self.merge_commit(root2, bare2, message="fix: c2", **{"a/x.txt": "1\n"})
+        self.inject_fault(base2, {"call": "push", "run": f"git -C {bare2} tag a-v1.0.0 {c1}"})
+        raced = self.call("release", "publish", "--project", "a", "--", "x y", cwd=root2, env=env2)
+        self.assertEqual(raced.returncode, 2, raced.stdout + raced.stderr)
+        self.assertIn(f"git checkout {c1} && dev release publish --project a -- 'x y'", raced.stderr)
+
+        # 4. Stale-tag recovery after regrouping `a` into `b`'s tag keeps caller's `--project b`,
+        # and from root without a selector never guesses `--project a`.
+        git("tag", "b-v1.0.0", c1, cwd=bare2)
+        self.merge_commit(
+            root2,
+            bare2,
+            message="chore: regroup a into b",
+            **{"a/dev.toml": 'format = 1\n[release]\ntag = "b-v{version}"\npublish = "echo a {version}"\n'},
+        )
+        regroup_b = self.call("release", "publish", "--project", "b", cwd=root2, env=env2)
+        self.assertEqual(regroup_b.returncode, 2, regroup_b.stdout + regroup_b.stderr)
+        self.assertIn(f"git checkout {c1} && dev release publish --project b", regroup_b.stderr)
+        self.assertNotIn("--project a", regroup_b.stderr)
+        regroup_all = self.call("release", "publish", cwd=root2, env=env2)
+        self.assertEqual(regroup_all.returncode, 2, regroup_all.stdout + regroup_all.stderr)
+        self.assertNotIn("--project a", regroup_all.stderr)
+        self.assertIn(c1, regroup_all.stderr)
+
+        # 5. Overlapping asset globs (`out/*.zip` in both `a` and `b` of one shared release) still detect
+        # a missing asset (`b.zip`) on resume on the same commit!
+        base3, root3, bare3, _, env3 = self.make_repo("overlap-glob")
+        write(root3 / ".gitignore", "a/out/\nb/out/\n")
+        write(root3 / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
+        write(root3 / "a/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\nassets = ["out/*.zip"]\n')
+        write(root3 / "a/VERSION", "1.0.0\n")
+        write(root3 / "b/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\nassets = ["out/*.zip"]\n')
+        write(root3 / "b/VERSION", "1.0.0\n")
+        self.finish_setup(root3, bare3)
+        write(root3 / "a/out/a.zip", "aaa\n")
+        write(root3 / "b/out/b.zip", "bbb\n")
+        first_pub = self.call("release", "publish", cwd=root3, env=env3)
+        self.assertEqual(first_pub.returncode, 0, first_pub.stdout + first_pub.stderr)
+        # Simulate missing `b.zip` from the public release on GitHub, then resume on the same commit.
+        state = self.github(base3)
+        state["releases"][0]["assets"] = [x for x in state["releases"][0]["assets"] if x["name"] != "b.zip"]
+        (base3 / "github.json").write_text(json.dumps(state))
+        resumed = self.call("release", "publish", cwd=root3, env=env3)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("released ab-v1.0.0:", resumed.stdout)
+        self.assertEqual(sorted(x["name"] for x in self.public_release(base3, "ab-v1.0.0")["assets"]), ["a.zip", "b.zip"])

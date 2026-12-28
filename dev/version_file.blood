@@ -461,6 +461,21 @@ pub fn prepare_scoped_versions(scoped: Vec<ScopedSources>, expected_current: Opt
     writes
 }
 
+/// Checks that the parent directory of every pending write is writable before any file is modified.
+// @mara implements REQ-RELEASE-APPLY
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_writable_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+    let checked: Vec<str> = []
+    for w in writes {
+        let dir = std.path.parent(w.target) ?? "."
+        if checked.contains(dir) { continue }
+        checked.push(dir.clone())
+        if !dev.process.is_writable_dir(dir) {
+            fail refused("cannot stage version update for ${w.target}: directory $dir is not writable")
+        }
+    }
+}
+
 /// Reads every `FileLine` entry in `sources` and verifies that all rules targeting the same file
 /// match non-overlapping spans, returning `(label, version)` in exact declaration order.
 // @mara implements REQ-RELEASE-VERSION

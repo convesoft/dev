@@ -109,6 +109,9 @@ fn has_task(config: dev.config.Config, name: str) -> bool {
 // @mara implements REQ-RELEASE-ARGUMENTS
 pub fn plan_publish_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, foreign: Vec<dev.plan.TargetTask>, version: semver.Version, args: Vec<str>) -> PublishPlan fails { dev.version.Refused } {
     if !group.publish_commands.is_empty() {
+        if !group.publish_tasks.is_empty() || group.expected_publish_task.is_some() {
+            fail refused("${dev.release_groups.header(group)} combines command-form publish with publish = { task = ... }. Use publish = { task = ... } everywhere in this release, or commands only")
+        }
         if group.publish_commands.len() > 1 && !args.is_empty() {
             fail refused("arguments after -- need one publish command, and ${dev.release_groups.header(group)} has ${group.publish_commands.len()}")
         }
