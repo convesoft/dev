@@ -1,14 +1,24 @@
 /// Describes the tasks of a repository, as text and as JSON.
 namespace dev.list
 
+@derive(std.Json)
+struct Need {
+    @std.Json(omit_empty)
+    project: Option<str>,
+    @std.Json(omit_empty)
+    root: Option<bool>,
+    task: str,
+    variant: Option<str>,
+}
+
 /// What a call of one variant runs, with the declared arguments in place. `{args}` stays where
 /// arguments of the caller go. A group has no commands, and so no weight, `env` or `cwd`.
 @derive(std.Json)
-struct Variant { name: str, run: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str> }
+struct Variant { name: str, run: Vec<Vec<str>>, needs: Vec<Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str> }
 
 /// The same without a variant. A task that runs only as a variant has neither commands nor needs.
 @derive(std.Json)
-struct Task { name: str, run: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>, variants: Vec<Variant> }
+struct Task { name: str, run: Vec<Vec<str>>, needs: Vec<Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>, variants: Vec<Variant> }
 
 @derive(std.Json)
 struct Project { name: str, tasks: Vec<Task> }
@@ -26,6 +36,14 @@ pub fn name_of(weight: dev.config.Weight) -> str {
     }
 }
 
+fn describe_need(need: dev.config.Need) -> Need {
+    match need.target {
+        .Own => Need { project: .None, root: .None, task: need.task.clone(), variant: need.variant.clone() },
+        .Root => Need { project: .None, root: .Some(true), task: need.task.clone(), variant: need.variant.clone() },
+        .Project { name } => Need { project: .Some(name.clone()), root: .None, task: need.task.clone(), variant: need.variant.clone() },
+    }
+}
+
 fn describe_as(name: str, settings: dev.config.Settings) -> Variant {
     let run: Vec<Vec<str>> = []
     for command in dev.plan.commands_of(settings.run ?? [], settings.args) { run.push(command.words.clone()) }
@@ -34,7 +52,8 @@ fn describe_as(name: str, settings: dev.config.Settings) -> Variant {
     let env: Map<str, str> = Map.new()
     if has_weight { for variable in settings.env { env.insert(variable.name.clone(), variable.value.clone()) } }
     let cwd: Option<str> = if has_weight { settings.cwd.clone() } else { .None }
-    Variant { name: name.clone(), run, needs: (settings.needs ?? []).clone(), weight: if has_weight { .Some(weight) } else { .None }, env, cwd }
+    let needs = [describe_need(need) for need in (settings.needs ?? [])]
+    Variant { name: name.clone(), run, needs, weight: if has_weight { .Some(weight) } else { .None }, env, cwd }
 }
 
 fn describe(task: dev.config.Task) -> Task {
@@ -53,10 +72,15 @@ fn shell_of(words: Vec<str>) -> str {
     std.text.join(shown, " ")
 }
 
-fn add_step(mut lines: Vec<str>, indent: str, run: Vec<Vec<str>>, needs: Vec<dev.config.Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>) {
+fn format_need(need: Need) -> str {
+    let base = dev.config.label(need.task, need.variant)
+    if need.project is .Some(name) { "$name: $base" } else if need.root == .Some(true) { "root: $base" } else { base }
+}
+
+fn add_step(mut lines: Vec<str>, indent: str, run: Vec<Vec<str>>, needs: Vec<Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>) {
     if !needs.is_empty() {
         let names: Vec<str> = []
-        for need in needs { names.push(dev.config.label(need.task, need.variant)) }
+        for need in needs { names.push(format_need(need)) }
         lines.push("${indent}needs: ${std.text.join(names, ", ")}")
     }
     for words in run { lines.push("${indent}run: ${shell_of(words)}") }

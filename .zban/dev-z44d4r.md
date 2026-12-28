@@ -1,6 +1,6 @@
 ---
 title: Run tasks across projects with --project, --root, cross-project needs and variant fallback
-status: todo
+status: in-progress
 type: feature
 parent: dev-bx7y99
 blocked_by:

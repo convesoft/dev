@@ -45,6 +45,8 @@ dev list                       # the tasks of this repository
 dev test my_test               # arguments go to the command
 dev build --variant release
 dev test --variant affected    # any named variant of a task
+dev test --project web         # run a task in one project of a monorepo
+dev test --root                # run only the root task of a monorepo
 dev checks                     # everything it needs, side by side, with a list of results
 dev checks --plan              # what that would run
 dev exec cargo test slots      # any command, in the queue of this machine
@@ -61,7 +63,7 @@ dev release publish            # after the merge: the tag, your publish command 
 
 A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
 
-`dev --help` describes the command line and names the folder with the documentation of the installed version. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md), and those for `[guard]` in [docs/queue.mara.md](docs/queue.mara.md).
+`dev --help` describes the command line and names the folder with the documentation of the installed version. The rules for `dev.toml` are in [docs/configuration.mara.md](docs/configuration.mara.md), those for monorepo projects in [docs/projects.mara.md](docs/projects.mara.md), those for `[release]` in [docs/releases.mara.md](docs/releases.mara.md), and those for `[guard]` in [docs/queue.mara.md](docs/queue.mara.md).
 
 ## Install
 

@@ -2,7 +2,7 @@
 
 In a monorepo, each folder with a `dev.toml` of its own is a project. A repository without such folders is one project.
 
-`dev` finds projects, shares root settings across them, and shows them in `dev list`, `dev doctor`, `dev setup` and `dev cleanup`. Running tasks across projects and `--changed` are still drafts.
+`dev` finds projects, shares root settings across them, and runs tasks across projects with `--project`, `--root`, cross-project `needs` and variant fallback. `--changed` is still a draft.
 
 The root is the top folder of the Git repository. The `dev.toml` there needs no mark:
 
@@ -78,7 +78,7 @@ The root is the top folder of the Git repository. Every folder below it with a `
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-RUN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -93,7 +93,7 @@ At the root, `dev <task>` runs the task in every project that declares it, and t
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-VARIANT |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -108,7 +108,7 @@ If a call names a variant and selects several projects, a project whose task lac
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-ARGUMENTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Derives from | [REQ-ARGUMENTS-ONE-STEP](command-line.mara.md#01MAT5N01PWABWT7A80KW80BB4) |
 
@@ -123,7 +123,7 @@ If a call with task arguments selects steps in several projects, `dev` starts no
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-CWD |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -293,7 +293,7 @@ A project can use a single file of another one, also across languages. No packag
 | Type | Decision |
 | --- | --- |
 | ID | ADR-PROJECT-ROOT |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-PROJECT-NEEDS](#01MAT5N01P327SGZWREQNBWFMH) |
 
 `root = true` cannot clash with the name of a folder, and it reads without a rule. Rejected: `"."`, which means the folder of the file in other keys, and `"/"`, which reads like the root of the disk. Rejected: `workspace`, which means all packages in Cargo and npm.

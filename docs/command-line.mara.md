@@ -3,6 +3,8 @@
 | Command | What it does |
 | --- | --- |
 | `dev <task>` | Run a declared task |
+| `dev <task> --project <name>` | Run a task in one [project](projects.mara.md) of a repository. Can be given several times |
+| `dev <task> --root` | Run only the task of the repository itself, without those of its projects |
 | `dev exec <command>` | Run any command in the [queue](queue.mara.md) of this machine |
 | `dev <name>` | Run the [extension](adapters.mara.md) `dev-<name>`, if no task has that name |
 | `dev list` | Show tasks and variants |
@@ -21,8 +23,6 @@ These commands do not exist yet. Their requirements are drafts:
 | Planned command | What it will do |
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
-| `dev <task> --project <name>` | Run a task in one [project](projects.mara.md) of a repository. Can be given several times |
-| `dev <task> --root` | Run only the task of the repository itself, without those of its projects |
 | `dev <task> --changed` | Run a task only in the projects that a change affects. `--base <revision>` compares with another branch than the default one |
 | `dev release plan <name>` | Plan one of several [releases](releases.mara.md). `apply` and `publish` take a name too |
 

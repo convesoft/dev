@@ -12,8 +12,8 @@ pub fn general(docs: str) -> str {
     Run the commands that dev.toml declares for this repository.
 
     Usage:
-      dev TASK [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
-      dev TASK --plan [--json] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
+      dev TASK [--project NAME]... [--root] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
+      dev TASK --plan [--json] [--project NAME]... [--root] [--variant NAME[,NAME...]] [ARGUMENT...] [-- ARGUMENT...]
       dev exec [--exclusive] COMMAND [ARGUMENT...]
       dev list [--json]
       dev status [--json]
@@ -40,9 +40,14 @@ pub fn general(docs: str) -> str {
     With --plan, the call of a task prints the commands that it would run, and starts none of them.
     --json prints the plan as JSON.
 
+    In a repository with projects (folders containing a dev.toml), a call at the root runs the task
+    in the root and every project that declares it. Inside a project folder, it runs only that
+    project. --project NAME (repeatable) and --root choose specific targets.
+
     Examples:
       dev list
       dev test
+      dev test --project server
       dev build --variant release
       dev build --variant release --plan
       dev test -- --verbose
@@ -188,16 +193,17 @@ pub fn release() -> str {
 }
 
 /// Why the planner refuses a call of `task`, or `None` if the call works.
-fn refusal(config: dev.config.Config, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
+fn refusal(workspace: dev.projects.Workspace, project: Option<str>, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
+    let projects: Vec<str> = if project is .Some(name) { [name.clone()] } else { [] }
+    let root = project.is_none() && !workspace.projects.is_empty()
     try {
-        let _ = dev.plan.plan(config, dev.call.Call { task: task.clone(), variants: variants.clone(), args: args.clone(), bare: false })?
+        let _ = dev.plan.plan(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false })?
         .None
     } catch { dev.plan.Refused { message } => .Some(message) }
 }
 
-/// The variants differ in what they accept, so each call that works has a line of its own.
-// @mara implements REQ-HELP
-pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refused } {
+/// Help for one task declared in one configuration (`project` is `None` for the root).
+fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, name: str) -> str fails { dev.plan.Refused } {
     let found = dev.plan.find(config, name)?
     let choices: Vec<Option<str>> = [.None]
     for variant in found.variants { choices.push(.Some(variant.name.clone())) }
@@ -208,8 +214,8 @@ pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refuse
     let together: Vec<str> = []
     for choice in choices {
         let variants: Vec<str> = if choice is .Some(variant) { [variant.clone()] } else { [] }
-        let alone = refusal(config, name, variants, []).is_none()
-        let with = refusal(config, name, variants, ["ARGUMENT"]).is_none()
+        let alone = refusal(workspace, project, name, variants, []).is_none()
+        let with = refusal(workspace, project, name, variants, ["ARGUMENT"]).is_none()
         if !alone && !with { continue }
         let call = dev.plan.shortest(found, choice)
         usage.push(if !with { call.clone() } else if alone { "$call [ARGUMENT...]" } else { "$call ARGUMENT..." })
@@ -229,11 +235,52 @@ pub fn task(config: dev.config.Config, name: str) -> str fails { dev.plan.Refuse
         if dev.config.settings_of(found, variant) is .Some(settings) {
             for need in settings.needs ?? [] {
                 let variants: Vec<str> = if need.variant is .Some(only) { [only.clone()] } else { [] }
-                if why.is_empty() { why = refusal(config, need.task, variants, []) ?? "" }
+                let need_proj = dev.config.target_project(project, need.target)
+                if why.is_empty() { why = refusal(workspace, need_proj, need.task, variants, []) ?? "" }
             }
         }
-        if why.is_empty() { why = refusal(config, name, if variant is .Some(only) { [only.clone()] } else { [] }, []) ?? "" }
+        if why.is_empty() { why = refusal(workspace, project, name, if variant is .Some(only) { [only.clone()] } else { [] }, []) ?? "" }
         return "$about\n\nNo call of this task works: $why"
     }
     "Usage:\n  ${std.text.join(usage, "\n  ")}\n\n$about\n\nExample: $example"
+}
+
+/// The variants differ in what they accept, so each call that works has a line of its own.
+// @mara implements REQ-HELP
+pub fn task(workspace: dev.projects.Workspace, name: str) -> str fails { dev.plan.Refused } {
+    if workspace.current is .Some(cur) {
+        for loaded in workspace.projects {
+            if loaded.name == cur.name { return task_one(workspace, .Some(cur.name.clone()), loaded.config, name)? }
+        }
+    }
+    let matches: Vec<(Option<str>, dev.config.Config, dev.config.Task)> = []
+    for (proj, cfg) in dev.projects.configs(workspace, false) {
+        for t in cfg.tasks { if t.name == name { matches.push((proj.clone(), cfg.clone(), t.clone())) } }
+    }
+    if matches.is_empty() {
+        let known: Vec<str> = []
+        for (_, cfg) in dev.projects.configs(workspace, false) {
+            for t in cfg.tasks { if !known.contains(t.name) { known.push(t.name.clone()) } }
+        }
+        let list = if known.is_empty() { "dev.toml declares no tasks" } else { "Tasks: ${std.text.join(known, ", ")}" }
+        fail dev.plan.Refused { message: "there is no task $name. $list" }
+    }
+    if matches.len() == 1 {
+        let (proj, cfg, _) = matches[0]
+        return task_one(workspace, proj, cfg, name)?
+    }
+    let usage: Vec<str> = [dev.call.to_shell(["dev", name.clone()])]
+    let sections: Vec<str> = []
+    for (proj, _, t) in matches {
+        if proj is .Some(p) {
+            usage.push(dev.plan.call_of(.Some(p.clone()), name, .None))
+            let lines: Vec<str> = ["project $p"]
+            for line in dev.list.text_of(t).lines() { lines.push("  $line") }
+            sections.push(std.text.join(lines, "\n"))
+        } else {
+            usage.push(dev.call.to_shell(["dev", name.clone(), "--root"]))
+            sections.push(dev.list.text_of(t))
+        }
+    }
+    "Usage:\n  ${std.text.join(usage, "\n  ")}\n\n${std.text.join(sections, "\n\n")}\n\nExample: ${usage[0]}"
 }

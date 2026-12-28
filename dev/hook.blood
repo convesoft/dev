@@ -170,13 +170,14 @@ fn resolved(dir: str) -> str needs { std.sys.Fs } {
 /// The calls of `dev` that run `direct`.
 fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
     let best = Best {}
+    let ws = dev.projects.Workspace { root: config.root.clone(), root_config: .Some(config.clone()), projects: [], all_projects: [], current: .None }
     for task in config.tasks {
         let choices: Vec<Option<str>> = [.None]
         for variant in task.variants { choices.push(.Some(variant.name.clone())) }
         for choice in choices {
             let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
             let named: Vec<str> = if choice is .Some(name) { [name.clone()] } else { [] }
-            let accepts = dev.help.refusal(config, task.name, named, ["ARGUMENT"]).is_none()
+            let accepts = dev.help.refusal(ws, .None, task.name, named, ["ARGUMENT"]).is_none()
             let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
             best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
         }
