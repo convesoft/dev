@@ -1,20 +1,70 @@
 /// Reads `[extension.npm]` in `dev.toml`.
 namespace npm
 
-/// What `dev.toml` says about npm. `folder` is that of the file, or where the program started without one.
-/// `packages` holds the names of all packages, each main package after those of its platforms, and
-/// `declared` what `pack` needs to know about them.
+/// What `dev.toml` says about npm for the selected scope (the whole repository at the root, or only
+/// the current project inside one).
+///
+/// `folder` is the repository root, or where the program started without a `dev.toml`.
+/// `packages` holds the names of the selected packages, each main package after those of its
+/// platforms, `declared` what `pack` needs to know about each selected package, and `all_packages`
+/// every package name declared anywhere in the repository.
 @derive(std.Eq, std.Show)
-pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub license: Option<str>, pub packages: Vec<str>, pub declared: Vec<Declared> }
+pub struct Settings {
+    pub folder: str,
+    pub client: Client,
+    pub workflow: Option<str>,
+    pub environment: Option<str>,
+    pub license: Option<str>,
+    pub packages: Vec<str>,
+    pub declared: Vec<Declared>,
+    pub all_packages: Vec<str>,
+}
 
 /// How the command of a package starts its program.
 @derive(std.Eq, std.Show, Copy)
 pub enum Launcher { Shell, Node, Direct }
 
-/// One table `[[extension.npm.package]]`. Each path is relative to the folder of `dev.toml` and has
-/// neither `.` nor `..` nor a slash at its end, except that `from` can be `.` itself. `program` and `platform_files` can hold `{platform}`.
+/// One table `[[extension.npm.package]]`. `project` is `None` when declared in the root `dev.toml`
+/// or `Some(name)` in a project, and `folder` is the absolute directory of that `dev.toml`. Each
+/// path is relative to `folder` and has neither `.` nor `..` nor a slash at its end, except that
+/// `from` can be `.` itself. `program` and `platform_files` can hold `{platform}`.
 @derive(std.Eq, std.Show)
-pub struct Declared { pub name: str, pub description: Option<str>, pub platforms: Vec<str>, pub launcher: Option<Launcher>, pub program: Option<str>, pub files: Vec<str>, pub platform_files: Vec<str>, pub from: Option<str> }
+pub struct Declared {
+    pub project: Option<str>,
+    pub folder: str,
+    pub name: str,
+    pub description: Option<str>,
+    pub platforms: Vec<str>,
+    pub launcher: Option<Launcher>,
+    pub program: Option<str>,
+    pub files: Vec<str>,
+    pub platform_files: Vec<str>,
+    pub from: Option<str>,
+}
+
+/// The npm packages declared in one `dev.toml` (the repository root or one project).
+@derive(std.Eq, std.Show)
+pub struct ProjectPackages {
+    pub project: Option<str>,
+    pub folder: str,
+    pub packages: Vec<str>,
+    pub declared: Vec<Declared>,
+}
+
+/// All `[extension.npm]` settings across a repository: the root-only settings and every file's
+/// packages.
+@derive(std.Eq, std.Show)
+pub struct Repository {
+    pub root: str,
+    pub client: Client,
+    pub workflow: Option<str>,
+    pub environment: Option<str>,
+    pub license: Option<str>,
+    pub root_packages: ProjectPackages,
+    pub projects: Vec<ProjectPackages>,
+    pub current: Option<str>,
+    pub all_packages: Vec<str>,
+}
 
 /// Stands for the name of the platform in a path.
 pub const PLATFORM: str = r"{platform}"
@@ -23,27 +73,331 @@ fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { m
 
 fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at, "has the unknown key \"$key\". This version of dev-npm knows: $known.") }
 
-/// The settings for the repository around the directory `start`.
-// @mara implements REQ-NPM-CLIENT
-// @mara implements REQ-NPM-SETTINGS
-pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
-    let found = dev.config.extension_settings(start, "npm")?
-    let at = found.label
-    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, license: .None, packages: [], declared: [] }
-    for entry in found.entries {
-        match entry.key {
-            "client" => settings.client = client_of("$at.client", entry.value)?,
-            "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
-            "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
-            "license" => settings.license = .Some(line_of("$at.license", entry.value, "MIT OR Apache-2.0")?),
-            "package" => {
-                settings.declared = packages_of("$at.package", entry.value)?
-                settings.packages = names_of("$at.package", settings.declared)?
+fn settings_from(repo: Repository, declared: Vec<Declared>, packages: Vec<str>) -> Settings {
+    Settings {
+        folder: repo.root.clone(),
+        client: repo.client,
+        workflow: repo.workflow.clone(),
+        environment: repo.environment.clone(),
+        license: repo.license.clone(),
+        packages: packages.clone(),
+        declared: declared.clone(),
+        all_packages: repo.all_packages.clone(),
+    }
+}
+
+/// Which packages of a repository to include.
+@derive(std.Eq, std.Show)
+pub enum Scope { All, Root, Project { name: str } }
+
+/// The settings for `which` in `repo`: `All` (root and every project), `Root` (only the root
+/// `dev.toml`), or `Project` (only the named project; empty if absent).
+// @mara implements REQ-NPM-PROJECTS
+pub fn Repository.select(repo: Repository, which: Scope) -> Settings {
+    match which {
+        .All => {
+            let declared: Vec<Declared> = []
+            let packages: Vec<str> = []
+            for one in repo.root_packages.declared { declared.push(one.clone()) }
+            for name in repo.root_packages.packages { packages.push(name.clone()) }
+            for project in repo.projects {
+                for one in project.declared { declared.push(one.clone()) }
+                for name in project.packages { packages.push(name.clone()) }
             }
-            _ => fail unknown_key(at, entry.key, "client, workflow, environment, license, package"),
+            settings_from(repo, declared, packages)
+        }
+        .Root => settings_from(repo, repo.root_packages.declared, repo.root_packages.packages),
+        .Project { name } => {
+            for project in repo.projects {
+                if project.project is .Some(own) && own == name {
+                    return settings_from(repo, project.declared, project.packages)
+                }
+            }
+            settings_from(repo, [], [])
         }
     }
-    settings
+}
+
+/// The settings for the directory from which `repo` was discovered: the current project if inside
+/// one, otherwise the root and every project.
+// @mara implements REQ-NPM-PROJECTS
+pub fn Repository.active(repo: Repository) -> Settings {
+    let which: Scope = if repo.current is .Some(name) { .Project { name: name.clone() } } else { .All }
+    repo.select(which)
+}
+
+/// Whether `project_name` lies inside a temporary folder left behind by an interrupted `dev-npm pack`.
+fn is_scratch_project(project_name: str) -> bool {
+    for part in project_name.split("/") {
+        if part.starts_with(SCRATCH) { return true }
+    }
+    false
+}
+
+/// Whether `path` exists as an entry on disk (including broken symlinks or unreadable entries).
+fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) {
+        .Ok(_) => true,
+        .Err(e) => !(e.kind is .NotFound | .NotDir),
+    }
+}
+
+/// Walks up from resolved `start` to the nearest directory with a real `.git` (a `.git` file, or
+/// a `.git` directory containing `HEAD`). Needs no `git` executable.
+fn git_root_on_disk(start: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        let dot_git = std.path.join(dir, ".git")
+        if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(dot_git))) is .Ok(stat) {
+            if stat.kind != .Dir { return .Some(dir) }
+            if entry_exists(std.path.join(dot_git, "HEAD")) { return .Some(dir) }
+            return .None
+        }
+        let parent = std.path.parent(dir) ?? dir
+        if parent == dir { return .None }
+        dir = parent
+    }
+}
+
+/// Whether an executable `git` exists on `PATH`.
+fn has_git_on_path() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let candidate = std.path.join(dir, "git")
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(candidate))) is .Ok(stat) && stat.kind == .File && (stat.mode.to_u64() & 0o111 != 0) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether any non-excluded subdirectory below `top` contains a `dev.toml`.
+fn has_nested_dev_toml(top: str, dir: str, rel: str, excluded: Vec<str>) -> bool needs { std.sys.Fs } fails { dev.checkout.Unknown } {
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => fail dev.checkout.Unknown { message: "cannot find projects: cannot read $dir: $kind." }
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        if name == ".git" || name == "node_modules" || name.starts_with(SCRATCH) { continue }
+        let child_rel = if rel.is_empty() { name.clone() } else { "$rel/$name" }
+        if dev.glob.excludes(excluded, child_rel) { continue }
+        let child = std.path.join(dir, name)
+        let stat = std.sys.Fs.stat_os(std.path.OsPath.from_str(child)) catch {
+            std.sys.IoError { kind, .. } => fail dev.checkout.Unknown { message: "cannot find projects: cannot read $child: $kind." }
+        }
+        if stat.kind != .Dir { continue }
+        // A nested `.git` marks a submodule or nested repository, which does not count as a project.
+        if entry_exists(std.path.join(child, ".git")) { continue }
+        if entry_exists(std.path.join(child, "dev.toml")) { return true }
+        if has_nested_dev_toml(top, child, child_rel, excluded)? { return true }
+    }
+    false
+}
+
+/// Fallback when `git` is not installed on `PATH`: succeeds for a repository with a single root
+/// `dev.toml` (or none), and refuses a repository with nested `dev.toml` files rather than skipping
+/// projects silently.
+fn discover_without_git(start: str) -> Option<dev.projects.Found> needs { std.sys.Fs } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let here = std.sys.Fs.resolve(start) catch {
+        std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    let .Some(top) = git_root_on_disk(here) else {
+        let .Some(root) = dev.config.root_of(here)? else { return .None }
+        return .Some(dev.projects.Found { root, has_root_config: true, projects: [], current: .None })
+    }
+    let has_root_config = entry_exists(std.path.join(top, "dev.toml"))
+    let excluded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
+    if has_nested_dev_toml(top, top, "", excluded)? {
+        fail dev.checkout.Unknown { message: "cannot find projects: git is not on the PATH, and this repository has dev.toml files below $top." }
+    }
+    if !has_root_config { return .None }
+    .Some(dev.projects.Found { root: top, has_root_config: true, projects: [], current: .None })
+}
+
+fn empty_repository(start: str) -> Repository {
+    Repository {
+        root: start.clone(),
+        client: .Npm,
+        workflow: .None,
+        environment: .None,
+        license: .None,
+        root_packages: ProjectPackages { project: .None, folder: start.clone(), packages: [], declared: [] },
+        projects: [],
+        current: .None,
+        all_packages: [],
+    }
+}
+
+/// Reads `[extension.npm]` from the root and every discovered project of `found`.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn repository_from(found: dev.projects.Found) -> Repository needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let client = Client.Npm
+    let workflow: Option<str> = .None
+    let environment: Option<str> = .None
+    let license: Option<str> = .None
+    let root_declared: Vec<Declared> = []
+    let root_names: Vec<str> = []
+    let seen: Map<str, str> = Map.new()
+    let all_packages: Vec<str> = []
+
+    if found.has_root_config {
+        let ext = dev.config.extension_in(found.root, "npm")?
+        let at = ext.label
+        for entry in ext.entries {
+            match entry.key {
+                "client" => client = client_of("$at.client", entry.value)?,
+                "workflow" => workflow = .Some(workflow_of("$at.workflow", entry.value)?),
+                "environment" => environment = .Some(environment_of("$at.environment", entry.value)?),
+                "license" => license = .Some(line_of("$at.license", entry.value, "MIT OR Apache-2.0")?),
+                "package" => {
+                    root_declared = packages_of("$at.package", .None, found.root, entry.value)?
+                    root_names = names_of("$at.package", root_declared)?
+                }
+                _ => fail unknown_key(at, entry.key, "client, workflow, environment, license, package"),
+            }
+        }
+        let root_file = std.path.join(found.root, "dev.toml")
+        for name in root_names {
+            seen.insert(name.clone(), root_file.clone())
+            all_packages.push(name.clone())
+        }
+    }
+
+    let projects: Vec<ProjectPackages> = []
+    for project in found.projects {
+        if is_scratch_project(project.name) { continue }
+        let ext = dev.config.extension_in(project.root, "npm")?
+        let at = ext.label
+        let declared: Vec<Declared> = []
+        let names: Vec<str> = []
+        for entry in ext.entries {
+            match entry.key {
+                "client" | "workflow" | "environment" | "license" => {
+                    fail invalid("$at.${entry.key}", "belongs only in the dev.toml at the root of the repository.")
+                }
+                "package" => {
+                    declared = packages_of("$at.package", .Some(project.name.clone()), project.root, entry.value)?
+                    names = names_of("$at.package", declared)?
+                }
+                _ => fail unknown_key(at, entry.key, "package"),
+            }
+        }
+        let file = std.path.join(project.root, "dev.toml")
+        for name in names {
+            if seen.lookup(name) is .Some(earlier) {
+                fail dev.config.Invalid { message: "$earlier and $file both declare the package $name." }
+            }
+            seen.insert(name.clone(), file.clone())
+            all_packages.push(name.clone())
+        }
+        projects.push(ProjectPackages { project: .Some(project.name.clone()), folder: project.root.clone(), packages: names, declared })
+    }
+
+    let current: Option<str> = if found.current is .Some(cur) && !is_scratch_project(cur.name) { .Some(cur.name.clone()) } else { .None }
+    Repository {
+        root: found.root.clone(),
+        client,
+        workflow,
+        environment,
+        license,
+        root_packages: ProjectPackages { project: .None, folder: found.root.clone(), packages: root_names, declared: root_declared },
+        projects,
+        current,
+        all_packages,
+    }
+}
+
+/// All `[extension.npm]` settings for the repository around `start`.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn repository_of(start: str) -> Repository needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let found = try { dev.projects.discover(start)? } catch {
+        dev.checkout.Unknown { message } => {
+            if message.contains("cannot start git:") && !has_git_on_path() {
+                discover_without_git(start)?
+            } else {
+                fail dev.checkout.Unknown { message }
+            }
+        }
+        dev.config.Invalid { message } => fail dev.config.Invalid { message },
+    }
+    let .Some(discovered) = found else { return empty_repository(start) }
+    repository_from(discovered)?
+}
+
+/// The settings for the repository around the directory `start`, scoped to the current project
+/// when inside one.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    repository_of(start)?.active()
+}
+
+/// Whether `rel/dev.toml` below Git root `top` is a tracked or non-ignored project file according
+/// to Git. Returns `false` if `git` is not on `PATH` or cannot answer, so a minimal container
+/// without `git` does not mistake a gitignored copy of `dev.toml` for a project.
+fn is_git_project_file(top: str, rel: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    if !has_git_on_path() { return false }
+    let prev = std.sys.ProcSys.signal(dev.process.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.process.CHLD, prev) } }
+    let out = dev.checkout.ask(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(literal)$rel/dev.toml"]) catch {
+        dev.checkout.Refused { .. } => return false
+    }
+    !out.is_empty()
+}
+
+/// Reads only the root `[extension.npm]` (for `client`, without needing `git` or listing sibling
+/// projects) and validates the current project's `[extension.npm]` if Git confirms `start` is
+/// inside a non-excluded project. Used by `publish`, and by `check` and `verify` when explicit
+/// package names are given.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn client_settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid } {
+    let here = std.sys.Fs.resolve(start) catch {
+        std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
+    }
+    let .Some(top) = git_root_on_disk(here) else {
+        let .Some(root) = dev.config.root_of(here)? else { return empty_repository(start).active() }
+        return repository_from(dev.projects.Found { root, has_root_config: true, projects: [], current: .None })?.active()
+    }
+    let has_root_config = entry_exists(std.path.join(top, "dev.toml"))
+    let excluded: Option<Vec<str>> = .None
+    let projects: Vec<dev.projects.Project> = []
+    let current: Option<dev.projects.Project> = .None
+    let prefix = if top == "/" { "/" } else { "$top/" }
+    let dir = here.clone()
+    while dir != top && dir.starts_with(prefix) {
+        if entry_exists(std.path.join(dir, "dev.toml")) {
+            let rel = dir[prefix.len()..dir.len()].clone()
+            if !is_scratch_project(rel) && is_git_project_file(top, rel) {
+                let patterns = match excluded {
+                    .Some(list) => list.clone(),
+                    .None => {
+                        let loaded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
+                        excluded = .Some(loaded.clone())
+                        loaded
+                    }
+                }
+                if !dev.glob.excludes(patterns, rel) {
+                    let proj = dev.projects.Project { name: rel, root: dir.clone() }
+                    projects.push(proj.clone())
+                    current = .Some(proj)
+                    break
+                }
+            }
+        }
+        let parent = std.path.parent(dir) ?? top
+        if parent == dir { break }
+        dir = parent
+    }
+    if !has_root_config && projects.is_empty() { return empty_repository(start).active() }
+    repository_from(dev.projects.Found { root: top, has_root_config, projects, current })?.active()
 }
 
 fn client_of(at: str, value: toml.Value) -> Client fails { dev.config.Invalid } {
@@ -87,10 +441,10 @@ fn line_of(at: str, value: toml.Value, example: str) -> str fails { dev.config.I
     fail invalid(at, "must be a text in one line, such as \"$example\".")
 }
 
-fn packages_of(at: str, value: toml.Value) -> Vec<Declared> fails { dev.config.Invalid } {
+fn packages_of(at: str, project: Option<str>, folder: str, value: toml.Value) -> Vec<Declared> fails { dev.config.Invalid } {
     let .Array(items) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
     let all: Vec<Declared> = []
-    for item in items { all.push(package_of(at, item)?) }
+    for item in items { all.push(package_of(at, project, folder, item)?) }
     all
 }
 
@@ -108,9 +462,9 @@ fn names_of(at: str, all: Vec<Declared>) -> Vec<str> fails { dev.config.Invalid 
     names
 }
 
-fn package_of(at: str, value: toml.Value) -> Declared fails { dev.config.Invalid } {
+fn package_of(at: str, project: Option<str>, folder: str, value: toml.Value) -> Declared fails { dev.config.Invalid } {
     let .Table(entries) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
-    let package = Declared { name: "", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .None }
+    let package = Declared { project: project.clone(), folder: folder.clone(), name: "", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .None }
     for entry in entries {
         match entry.key {
             "name" => {

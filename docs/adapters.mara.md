@@ -76,7 +76,7 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. `dev-npm` knows the keys in [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1) and [REQ-NPM-SETTINGS](npm.mara.md#01MAW7TN401KXABD6BEKPTWPAT). No such table changes what `dev` does, and it needs no installed program.
+`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. In a repository with projects, `dev` hands an extension no settings of the projects. Each extension reads the `dev.toml` files that it needs. `dev-npm` knows the keys in [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1), [REQ-NPM-SETTINGS](npm.mara.md#01MAW7TN401KXABD6BEKPTWPAT) and [REQ-NPM-PROJECTS](npm.mara.md#01MAWEF9ZCWMJ04CFDJKQM95BE). No such table changes what `dev` does, and it needs no installed program.
 
 ---
 
