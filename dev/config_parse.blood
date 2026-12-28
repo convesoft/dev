@@ -75,26 +75,42 @@ fn with_shared(shared: Vec<Variable>, own: Vec<Variable>) -> Vec<Variable> {
 }
 
 fn needs_of(at: str, value: toml.Value) -> Vec<Need> fails { Invalid } {
-    let form = "must be a list whose entries are a task name or { task = \"name\", variant = \"name\" }."
+    let form = "must be a list whose entries are a task name or a table such as { task = \"name\", variant = \"name\" }."
     let .Array(items) = value else { fail invalid(at, form) }
     let needs: Vec<Need> = []
     for item in items {
         if item is .Str(_) {
-            needs.push(Need { task: text_of(at, item)?, variant: .None })
+            needs.push(Need { target: .Own, task: text_of(at, item)?, variant: .None })
             continue
         }
         let .Table(entries) = item else { fail invalid(at, form) }
+        let project: Option<str> = .None
+        let root_flag = false
         let task: Option<str> = .None
         let variant: Option<str> = .None
         for entry in entries {
             match entry.key {
+                "project" => {
+                    let raw = text_of("$at: project", entry.value)?
+                    let clean = dev.glob.check(raw) catch { dev.glob.Invalid { problem } => fail invalid("$at: project", problem) }
+                    project = .Some(clean)
+                }
+                "root" => {
+                    let .Bool(v) = entry.value else { fail invalid("$at: root", "must be true. To need a task of this file, omit root; to need another project, use project = \"name\".") }
+                    if !v { fail invalid("$at: root", "must be true. To need a task of this file, omit root; to need another project, use project = \"name\".") }
+                    root_flag = true
+                }
                 "task" => task = .Some(text_of("$at: task", entry.value)?),
                 "variant" => variant = .Some(text_of("$at: variant", entry.value)?),
-                _ => fail unknown_key("an entry of $at", entry.key, "task, variant"),
+                _ => fail unknown_key("an entry of $at", entry.key, "project, root, task, variant"),
             }
         }
+        if root_flag && project.is_some() {
+            fail invalid(at, "has an entry with both project and root. Use project = \"name\" for a project, or root = true for the root.")
+        }
         let .Some(name) = task else { fail invalid(at, "has an entry without a task. Add task = \"name\" to it.") }
-        needs.push(Need { task: name, variant })
+        let target: Target = if root_flag { .Root } else if project is .Some(p) { .Project { name: p } } else { .Own }
+        needs.push(Need { target, task: name, variant })
     }
     needs
 }

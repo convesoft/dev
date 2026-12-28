@@ -167,18 +167,29 @@ fn resolved(dir: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
 }
 
-/// The calls of `dev` that run `direct`.
-fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
+/// The calls of `dev` that run `direct`. Uses the validated workspace `ws` so every recommended
+/// call actually plans, and adds `--project` or `--root` when running from `caller_dir` would
+/// otherwise select other projects.
+fn calls_for(ws: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, direct: dev.shell.Direct, caller_dir: str) -> Best needs { std.sys.Fs } {
     let best = Best {}
+    let caller_project = dev.projects.current_name(ws.root, caller_dir, ws.all_projects)
+    let flag_project: Option<str> = if project is .Some(name) {
+        if caller_project == .Some(name.clone()) { .None } else { .Some(name.clone()) }
+    } else {
+        .None
+    }
+    let use_root = project.is_none() && !ws.all_projects.is_empty()
     for task in config.tasks {
         let choices: Vec<Option<str>> = [.None]
         for variant in task.variants { choices.push(.Some(variant.name.clone())) }
         for choice in choices {
             let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
             let named: Vec<str> = if choice is .Some(name) { [name.clone()] } else { [] }
-            let accepts = dev.help.refusal(config, task.name, named, ["ARGUMENT"]).is_none()
+            let alone = dev.help.refusal(ws, project, task.name, named, []).is_none()
+            let accepts = dev.help.refusal(ws, project, task.name, named, ["ARGUMENT"]).is_none()
+            if !alone && !accepts { continue }
             let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
-            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
+            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest_for(flag_project, use_root, task, choice))
         }
     }
     if config.setup is .Some(setup) { best.offer(fit(setup.run, config.root, false, direct), "dev setup") }
@@ -186,8 +197,8 @@ fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs 
 }
 
 /// What the agent reads instead of the output of its command.
-fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str needs { std.sys.Fs } {
-    let best = calls_for(config, direct)
+fn reason(ws: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct, caller_dir: str) -> str needs { std.sys.Fs } {
+    let best = calls_for(ws, project, config, direct, caller_dir)
     let calls = best.calls
     let listed = dev.call.to_shell(entry)
     let start = "This repository runs `$listed` through dev."
@@ -200,27 +211,45 @@ fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) 
     "$start Run $shown instead.$pass If no task fits (see `dev list`), $queued"
 }
 
+/// Loads and validates the active configuration for `dir` (including cross-project `needs`),
+/// returning `(workspace, project_name, config)` or `None` if no valid configuration applies.
+fn load_for_hook(dir: str) -> Option<(dev.projects.Workspace, Option<str>, dev.config.Config)> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let discovered: Option<Option<dev.projects.Found>> = try dev.projects.discover(dir)
+    let .Some(.Some(found)) = discovered else { return .None }
+    if found.current is .Some(cur) {
+        let .Ok(ws) = (try dev.projects.load_reachable(found, [cur.name.clone()])) else { return .None }
+        for loaded in ws.projects {
+            if loaded.name == cur.name { return .Some((ws.clone(), .Some(cur.name.clone()), loaded.config.clone())) }
+        }
+        return .None
+    }
+    let .Ok(ws) = (try dev.projects.load_reachable(found, [])) else { return .None }
+    let .Some(root_cfg) = ws.root_config else { return .None }
+    let cfg = root_cfg.clone()
+    .Some((ws, .None, cfg))
+}
+
 /// Why `event` is refused. `None` lets it run.
 // @mara implements REQ-GUARD-REFUSE
-fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let caller_dir = resolved(event.dir)
     // Most lines stay in one directory.
-    let known: Map<str, Option<dev.config.Config>> = Map.new()
+    let known: Map<str, Option<(dev.projects.Workspace, Option<str>, dev.config.Config)>> = Map.new()
     for found in dev.shell.commands(event.line, event.dir, std.sys.Env.var("HOME")) {
         if !known.contains(found.dir) {
-            let result = try dev.config.load(found.dir)
-            known.insert(found.dir.clone(), result.ok())
+            known.insert(found.dir.clone(), load_for_hook(found.dir))
         }
-        let .Some(.Some(config)) = known.lookup(found.dir) else { continue }
+        let .Some(.Some((ws, project, config))) = known.lookup(found.dir) else { continue }
         for entry in config.refused {
             if !is_listed(found.words, entry.words) { continue }
-            return .Some(reason(config, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }))
+            return .Some(reason(ws, project, config, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }, caller_dir))
         }
     }
     .None
 }
 
 /// The refusal of the event on standard input, as the agent reads it. `None` lets the command run.
-fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let doc = std.json.Doc.parse_bytes(std.sys.Stdio.read_all_bytes(LIMIT)?)?
     let .Some(event) = read(agent, doc.root()) else { return .None }
     let .Some(why) = refusal(event) else { return .None }
@@ -230,7 +259,7 @@ fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.
 
 /// Answers the agent `name`. Whatever fails, it prints nothing, and then the command runs.
 // @mara implements REQ-GUARD-OPEN
-pub fn answer(name: str) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+pub fn answer(name: str) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } {
     let .Some(agent) = agent_of(name) else { return }
     let result: Option<Option<str>> = try respond(agent)
     if result is .Some(.Some(text)) { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return } }

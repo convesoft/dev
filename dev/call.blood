@@ -2,14 +2,15 @@
 namespace dev.call
 
 /// One call of a task. `bare` says that the first of `args` is a word before `--`, which can name a
-/// variant of a task that runs only as one.
+/// variant of a task that runs only as one. `projects` holds the names given with `--project`, and
+/// `root` is true when `--root` was passed.
 @derive(std.Eq, std.Show)
-pub struct Call { pub task: str, pub variants: Vec<str>, pub args: Vec<str>, pub bare: bool }
+pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>, pub root: bool, pub args: Vec<str>, pub bare: bool }
 
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -30,11 +31,23 @@ fn is_plain(word: str) -> bool {
 }
 
 /// Adds the names in `list`, such as `release,wasm32`. A repeated name counts once.
-fn add_variants(mut variants: Vec<str>, list: str, task: str) fails { Usage } {
+fn add_variants(mut variants: Vec<str>, list: str) fails { Usage } {
     for name in list.split(",") {
-        if name.is_empty() { fail Usage { message: "--variant needs a name, for example: dev $task --variant release" } }
+        if name.is_empty() {
+            fail Usage { message: "--variant needs a name, such as --variant release" }
+        }
         if !variants.contains(name) { variants.push(name.clone()) }
     }
+}
+
+/// Adds one project name from `--project`, trimming a single trailing `/` (as shells add on tab
+/// completion). A repeated name counts once.
+fn add_project(mut projects: Vec<str>, raw: str) fails { Usage } {
+    let name = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+    if name.is_empty() {
+        fail Usage { message: "--project needs a name, such as --project server" }
+    }
+    if !projects.contains(name) { projects.push(name) }
 }
 
 /// The arguments as text. `dev` would otherwise change bytes that are not UTF-8 without a word.
@@ -54,7 +67,31 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if words[0] == "exec" { return parse_exec(words)? }
     for word in words[1..words.len()] {
         if word == "--" { break }
-        if word == "--help" { return .Help { topic: .Some(words[0].clone()) } }
+        if word == "--help" {
+            if words[0] is "list" | "exec" | "status" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
+                return .Help { topic: .Some(words[0].clone()) }
+            }
+            let projects: Vec<str> = []
+            let root = false
+            let project_next = false
+            for w in words[1..words.len()] {
+                if project_next {
+                    project_next = false
+                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() })?
+                    continue
+                }
+                if w == "--" { break }
+                if w == "--root" {
+                    root = true
+                } else if w == "--project" {
+                    project_next = true
+                } else if w.starts_with("--project=") {
+                    add_project(mut projects, w["--project=".len()..w.len()].clone())?
+                }
+            }
+            if project_next { add_project(mut projects, "")? }
+            return .HelpTask { task: words[0].clone(), projects, root }
+        }
     }
     if words[0] is "setup" | "cleanup" {
         if words.len() > 1 { fail Usage { message: "${words[0]} takes no arguments and no variants. Call: dev ${words[0]}" } }
@@ -171,13 +208,17 @@ fn has_own(words: Vec<str>, flag: str) -> bool {
 /// Reads the call of a task, to run it or to print its plan. Everything after `--` goes to the task
 /// unchanged. `--json` is a flag of `dev` only next to `--plan`.
 // @mara implements REQ-TASK-ARGUMENTS
+// @mara implements REQ-PROJECT-RUN
 fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let task = words[0].clone()
     if task.starts_with("-") { fail Usage { message: "unknown flag $task. Name a task first, for example: dev test" } }
     let args: Vec<str> = []
     let variants: Vec<str> = []
+    let projects: Vec<str> = []
+    let root = false
     let own = true
     let names_next = false
+    let project_next = false
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
     let unknown: Option<str> = .None
@@ -189,17 +230,28 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         if names_next {
             names_next = false
             // A name that starts with "-" needs the form --variant=NAME.
-            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task)?
+            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() })?
+            continue
+        }
+        if project_next {
+            project_next = false
+            add_project(mut projects, if word.starts_with("-") { "" } else { word.clone() })?
             continue
         }
         if own && word == "--" {
             own = false
         } else if own && word == "--variant" {
             names_next = true
+        } else if own && word == "--project" {
+            project_next = true
+        } else if own && word == "--root" {
+            root = true
         } else if own && (word == "--plan" || (json && word == "--json")) {
             continue
         } else if own && word.starts_with("--variant=") {
-            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task)?
+            add_variants(mut variants, word["--variant=".len()..word.len()].clone())?
+        } else if own && word.starts_with("--project=") {
+            add_project(mut projects, word["--project=".len()..word.len()].clone())?
         } else if own && word.starts_with("-") && word != "-" {
             if unknown.is_none() {
                 unknown = .Some(word.clone())
@@ -211,13 +263,19 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
             args.push(word.clone())
         }
     }
-    if names_next { add_variants(mut variants, "", task)? }
+    if names_next { add_variants(mut variants, "")? }
+    if project_next { add_project(mut projects, "")? }
     if unknown is .Some(flag) {
         let call: Vec<str> = ["dev", task.clone()]
         if !variants.is_empty() {
             call.push("--variant")
             call.push(std.text.join(variants, ","))
         }
+        for project in projects {
+            call.push("--project")
+            call.push(project.clone())
+        }
+        if root { call.push("--root") }
         if plan { call.push("--plan") }
         if json { call.push("--json") }
         for i in 0..args.len() {
@@ -226,6 +284,6 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         }
         fail Usage { message: "unknown flag $flag. To pass it to the task: ${to_shell(call)}" }
     }
-    let call = Call { task, variants, args, bare }
+    let call = Call { task, variants, projects, root, args, bare }
     if plan { .Plan { call, json } } else { .Run { call } }
 }

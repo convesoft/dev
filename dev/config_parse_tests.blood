@@ -69,9 +69,9 @@ test "every key of a valid file is read" {
         env: [Variable { name: "A", value: "1" }, Variable { name: "B", value: "" }],
         cwd: .Some("core"),
         needs: .Some([
-            Need { task: "build", variant: .None },
-            Need { task: "check", variant: .Some("fast") },
-            Need { task: "lint", variant: .None },
+            Need { target: .Own, task: "build", variant: .None },
+            Need { target: .Own, task: "check", variant: .Some("fast") },
+            Need { target: .Own, task: "lint", variant: .None },
         ]),
         weight: .Some(.Light),
     }
@@ -162,7 +162,7 @@ test "an unknown key is an error that names the key and its place" {
     refuses("[task.a]\nrun = \"a\"\nextends = \"b\"", "task.a", "\"extends\"")
     refuses("[task.a]\nrun = \"a\"\n[task.a.variant.b]\nextends = \"c\"", "task.a.variant.b", "\"extends\"")
     refuses("[task.a]\nrun = \"a\"\n[task.a.variant.b.variant.c]", "task.a.variant.b", "\"variant\"")
-    refuses("[task.a]\nneeds = [{ task = \"b\", project = \"c\" }]", "an entry of task.a.needs", "\"project\"")
+    refuses("[task.a]\nneeds = [{ task = \"b\", extra = \"c\" }]", "an entry of task.a.needs", "\"extra\"")
 }
 
 // @mara verifies REQ-CONFIG-VALID
@@ -396,4 +396,27 @@ test "exclude is parsed at root and refused in projects, and root env is inherit
         .Err(e) => e.message.clone(),
     }
     assert err_release.contains("release belongs only in the dev.toml at the root")
+}
+
+// @mara verifies REQ-PROJECT-NEEDS
+test "cross-project and root needs parse cleanly and refuse invalid forms" {
+    let config = read("""
+        [task.test]
+        run = "a"
+        needs = [
+            { project = "server", task = "build" },
+            { project = "services/mail/", task = "gen", variant = "fast" },
+            { root = true, task = "check" },
+        ]
+    """)?
+    assert config.tasks[0].settings.needs == .Some([
+        Need { target: .Project { name: "server" }, task: "build", variant: .None },
+        Need { target: .Project { name: "services/mail" }, task: "gen", variant: .Some("fast") },
+        Need { target: .Root, task: "check", variant: .None },
+    ])
+    refuses("[task.a]\nneeds = [{ project = \"s\", root = true, task = \"b\" }]", "task.a.needs", "both project and root")
+    refuses("[task.a]\nneeds = [{ root = false, task = \"b\" }]", "task.a.needs: root", "must be true")
+    refuses("[task.a]\nneeds = [{ root = \"yes\", task = \"b\" }]", "task.a.needs: root", "must be true")
+    refuses("[task.a]\nneeds = [{ project = \"/abs\", task = \"b\" }]", "task.a.needs: project", "starts with")
+    refuses("[task.a]\nneeds = [{ project = \"..\", task = \"b\" }]", "task.a.needs: project", "..")
 }

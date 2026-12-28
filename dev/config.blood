@@ -14,9 +14,13 @@ pub struct Variable { pub name: str, pub value: str }
 @derive(std.Eq, std.Show, Copy)
 pub enum Weight { Light, Shared, Exclusive, LongRunning }
 
-/// A task that must succeed first, and its variant.
-@derive(std.Eq, std.Show, std.Json)
-pub struct Need { pub task: str, pub variant: Option<str> }
+/// Where a `needs` entry looks for its task: the same file, the repository root, or a named project.
+@derive(std.Eq, std.Show)
+pub enum Target { Own, Root, Project { name: str } }
+
+/// A task that must succeed first, where it lives, and its variant.
+@derive(std.Eq, std.Show)
+pub struct Need { pub target: Target, pub task: str, pub variant: Option<str> }
 
 /// The keys that a task and a variant share. `None` means that the file does not set the key, which
 /// matters when a variant replaces the values of its task.
@@ -96,4 +100,29 @@ pub fn settings_of(task: Task, variant: Option<str>) -> Option<Settings> {
 /// How messages name `task`, or its `variant`.
 pub fn label(task: str, variant: Option<str>) -> str {
     if variant is .Some(name) { "$task --variant $name" } else { task.clone() }
+}
+
+/// How messages name a step in `project` (or at the root when `None`).
+pub fn step_label(project: Option<str>, task: str, variant: Option<str>) -> str {
+    let base = label(task, variant)
+    if project is .Some(name) { "$name: $base" } else { base }
+}
+
+/// Resolves the project name (`None` = root) for `target` declared inside `owner`.
+pub fn target_project(owner: Option<str>, target: Target) -> Option<str> {
+    match target {
+        .Own => owner.clone(),
+        .Root => .None,
+        .Project { name } => .Some(name.clone()),
+    }
+}
+
+/// How `dev list` and errors name a `need`.
+pub fn need_label(need: Need) -> str {
+    let base = label(need.task, need.variant)
+    match need.target {
+        .Own => base,
+        .Root => "root: $base",
+        .Project { name } => "$name: $base",
+    }
 }

@@ -268,13 +268,14 @@ run = """sh -c 'trap "exit 27" TERM; : >../ready2; while :; do sleep 0.05; done'
         self.write("dev.toml", 'format = 1\nexclude = ["fixtures/**"]\n[task]\nnpm = "echo root-npm"\n')
         self.write("fixtures/a/dev.toml", "format = 1\n")
         self.write("web/dev.toml", 'format = 1\n[task]\nt = "echo web"\n[setup]\nrun = "true"\ncleanup = "true"\n')
-        self.write("broken/dev.toml", "not valid toml =\n")
         self.assertEqual(self.ok("npm", cwd="fixtures/a"), "root-npm\n")
+        self.write("broken/dev.toml", "not valid toml =\n")
         self.assertEqual(self.ok("t", cwd="web"), "web\n")
         self.ok("setup", cwd="web")
         self.ok("cleanup", cwd="web")
 
         # Extension must keep inherited SIGCHLD = SIG_IGN.
+        shutil.rmtree("broken")
         tools = os.path.join(self.base, "ext-tools")
         os.makedirs(tools, exist_ok=True)
         ext = pathlib.Path(tools, "dev-sigcheck")

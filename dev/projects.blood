@@ -24,12 +24,14 @@ pub struct Found {
 @derive(std.Eq, std.Show)
 pub struct Loaded { pub name: str, pub config: dev.config.Config }
 
-/// A loaded repository with its optional root configuration and all discovered projects.
+/// A loaded repository with its optional root configuration, loaded projects, the full list of
+/// discovered project names, and the current project (if invoked inside one).
 @derive(std.Eq, std.Show)
 pub struct Workspace {
     pub root: str,
     pub root_config: Option<dev.config.Config>,
     pub projects: Vec<Loaded>,
+    pub all_projects: Vec<str>,
     pub current: Option<Project>,
 }
 
@@ -176,20 +178,27 @@ fn git_projects(top: str, excluded: Vec<str>) -> Vec<Project> needs { std.sys.En
     [Project { name: name.clone(), root: std.path.join(top, name) } for name in names]
 }
 
-/// The project containing `here` below `top`, choosing the deepest matching project when nested.
-fn current_in(top: str, here: str, projects: Vec<Project>) -> Option<Project> {
+/// The deepest project name in `all_projects` containing `here` below `top`, or `None` at root.
+pub fn current_name(top: str, here: str, all_projects: Vec<str>) -> Option<str> {
     if here == top { return .None }
     let prefix = if top == "/" { "/" } else { "$top/" }
     if !here.starts_with(prefix) { return .None }
     let rel = here[prefix.len()..here.len()].clone()
-    let best: Option<Project> = .None
-    for project in projects {
-        let fits = rel == project.name || rel.starts_with("${project.name}/")
+    let best: Option<str> = .None
+    for name in all_projects {
+        let fits = rel == name || rel.starts_with("$name/")
         if !fits { continue }
-        if best is .Some(earlier) && earlier.name.len() >= project.name.len() { continue }
-        best = .Some(project.clone())
+        if best is .Some(earlier) && earlier.len() >= name.len() { continue }
+        best = .Some(name.clone())
     }
     best
+}
+
+/// The project containing `here` below `top`, choosing the deepest matching project when nested.
+fn current_in(top: str, here: str, projects: Vec<Project>) -> Option<Project> {
+    let names = [p.name.clone() for p in projects]
+    let .Some(name) = current_name(top, here, names) else { return .None }
+    find_discovered(projects, name)
 }
 
 /// Discovers the repository root and its projects from `start`.
@@ -223,53 +232,177 @@ fn missing_config(start: str) -> dev.config.Invalid needs { std.sys.Env, std.sys
     dev.config.Invalid { message: "no dev.toml in $start or in a directory above it, up to $top. Create ${std.path.join(top, "dev.toml")}." }
 }
 
+/// Collects all project names referenced in `needs` of `config`.
+fn referenced_projects(config: dev.config.Config) -> Vec<str> {
+    let out: Vec<str> = []
+    for task in config.tasks {
+        for need in task.settings.needs ?? [] {
+            if need.target is .Project { name } && !out.contains(name) { out.push(name.clone()) }
+        }
+        for variant in task.variants {
+            for need in variant.settings.needs ?? [] {
+                if need.target is .Project { name } && !out.contains(name) { out.push(name.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Looks up a discovered `Project` by name.
+fn find_discovered(projects: Vec<Project>, name: str) -> Option<Project> {
+    for p in projects { if p.name == name { return .Some(p.clone()) } }
+    .None
+}
+
+/// Loads `root_config` (if present) and the projects reachable from `initial` and `root_config`
+/// through cross-project `needs`, validating all loaded `needs` across the workspace.
+pub fn load_reachable(found: Found, initial: Vec<str>) -> Workspace needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
+    let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
+    let all_projects = [p.name.clone() for p in found.projects]
+    let queue: Vec<str> = []
+    for name in initial { if !queue.contains(name) { queue.push(name.clone()) } }
+    if root_config is .Some(rc) {
+        for dep in referenced_projects(rc) { if !queue.contains(dep) { queue.push(dep.clone()) } }
+    }
+    let loaded_map: std.Map<str, dev.config.Config> = std.Map.new()
+    let idx: u64 = 0
+    while idx < queue.len() {
+        let name = queue[idx].clone()
+        idx += 1
+        if loaded_map.contains(name) { continue }
+        let .Some(project) = find_discovered(found.projects, name) else { continue }
+        let cfg = dev.config.load_project(project.root, shared)?
+        for dep in referenced_projects(cfg) { if !queue.contains(dep) { queue.push(dep.clone()) } }
+        loaded_map.insert(name, cfg)
+    }
+    // Keep loaded projects in the canonical sorted order of `found.projects`.
+    let projects: Vec<Loaded> = []
+    for project in found.projects {
+        if loaded_map.lookup(project.name) is .Some(cfg) {
+            projects.push(Loaded { name: project.name.clone(), config: cfg })
+        }
+    }
+    let ws = Workspace { root: found.root.clone(), root_config, projects, all_projects: all_projects.clone(), current: found.current.clone() }
+    dev.config.check_workspace_needs(ws, all_projects)?
+    ws
+}
+
 /// Discovers and validates the root `dev.toml` and projects in the repository of `start`.
-/// When `only_current` is true and `start` is inside a project folder, only that project and the
-/// root are parsed, avoiding unrelated broken siblings.
+/// When `only_current` is true and `start` is inside a project folder, only that project, the root,
+/// and projects referenced by their `needs` are parsed and validated, avoiding unrelated broken siblings.
 // @mara implements REQ-PROJECT-FOUND
 // @mara implements REQ-PROJECT-SETTINGS
 pub fn load_scope(start: str, only_current: bool) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = discover(start)? else { fail missing_config(start)? }
+    if only_current {
+        if found.current is .Some(cur) { return load_reachable(found, [cur.name.clone()])? }
+    }
     let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
     let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
+    let all_projects = [p.name.clone() for p in found.projects]
     let projects: Vec<Loaded> = []
     for project in found.projects {
-        if only_current {
-            if found.current is .Some(cur) && cur.name != project.name { continue }
-        }
         projects.push(Loaded { name: project.name.clone(), config: dev.config.load_project(project.root, shared)? })
     }
-    Workspace { root: found.root, root_config, projects, current: found.current }
+    let ws = Workspace { root: found.root.clone(), root_config, projects, all_projects: all_projects.clone(), current: found.current.clone() }
+    dev.config.check_workspace_needs(ws, all_projects)?
+    ws
 }
 
 /// Discovers and validates the root `dev.toml` and every project `dev.toml` in the repository of
-/// `start`. Root `[env]` variables are inherited by every project (with project `[env]` winning).
+/// `start`, including cross-project `needs`.
 // @mara implements REQ-PROJECT-FOUND
 // @mara implements REQ-PROJECT-SETTINGS
 pub fn load(start: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     load_scope(start, false)?
 }
 
-/// Loads only the root configuration (for `[env]`) and the active configuration for `start` (the
-/// current project if inside one, otherwise the root). Avoids parsing unrelated projects.
-// @mara implements REQ-PROJECT-SETTINGS
-pub fn load_active(start: str) -> dev.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
-    let .Some(found) = discover(start)? else { fail missing_config(start)? }
-    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
-    let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
-    if found.current is .Some(project) {
-        return dev.config.load_project(project.root, shared)?
+/// Whether `ws` already declares `variant` on `task_name` in at least one loaded configuration.
+fn loaded_has_variant(ws: Workspace, task_name: str, variant: str) -> bool {
+    for (_, cfg) in configs(ws, false) {
+        for task in cfg.tasks {
+            if task.name != task_name { continue }
+            for known in task.variants { if known.name == variant { return true } }
+        }
     }
-    if root_config is .Some(cfg) { return cfg }
-    fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Change into a project directory, or create ${std.path.join(found.root, "dev.toml")}." }
+    false
 }
 
-/// Loads the repository root `dev.toml` for commands that read root settings (such as `[release]`).
+/// The variant names requested by `call`, including a bare variant word when every targeted task
+/// in `ws` runs only as a variant.
+fn effective_variants(ws: Workspace, call: dev.call.Call) -> Vec<str> {
+    if !call.variants.is_empty() { return call.variants.clone() }
+    if !call.bare || call.args.is_empty() { return [] }
+    let all_vo = true
+    let any_found = false
+    if call.root {
+        if ws.root_config is .Some(cfg) {
+            for t in cfg.tasks {
+                if t.name == call.task {
+                    any_found = true
+                    all_vo = all_vo && dev.plan.is_variant_only(t)
+                }
+            }
+        }
+    }
+    for name in call.projects {
+        for loaded in ws.projects {
+            if loaded.name != name { continue }
+            for t in loaded.config.tasks {
+                if t.name == call.task {
+                    any_found = true
+                    all_vo = all_vo && dev.plan.is_variant_only(t)
+                }
+            }
+        }
+    }
+    if !any_found || !all_vo { return [] }
+    let out: Vec<str> = []
+    for part in call.args[0].split(",") {
+        if !part.is_empty() && !out.contains(part) { out.push(part.clone()) }
+    }
+    out
+}
+
+/// Loads the configurations needed for `call` from `start`, following cross-project `needs`
+/// transitively and validating them. Unrelated broken sibling projects are skipped unless a
+/// multi-project variant call needs to check unselected projects for a missing variant.
+// @mara implements REQ-PROJECT-RUN
+// @mara implements REQ-PROJECT-NEEDS
+pub fn load_for_call(start: str, call: dev.call.Call) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = discover(start)? else { fail missing_config(start)? }
+    let explicit = !call.projects.is_empty() || call.root
+    if !explicit && found.current.is_none() { return load(start)? }
+    let initial: Vec<str> = []
+    if explicit {
+        for name in call.projects { initial.push(name.clone()) }
+    } else if found.current is .Some(cur) {
+        initial.push(cur.name.clone())
+    }
+    let ws = load_reachable(found, initial)?
+    let target_count = call.projects.len() + (if call.root { 1 } else { 0 })
+    if explicit && target_count > 1 {
+        for variant in effective_variants(ws, call) {
+            if !loaded_has_variant(ws, call.task, variant) { return load(start)? }
+        }
+    }
+    ws
+}
+
+/// Loads and validates the repository root `dev.toml` (including any cross-project `needs` it
+/// declares) for commands that read root settings (such as `[release]`).
 // @mara implements REQ-PROJECT-SETTINGS
 pub fn load_root(start: str) -> dev.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = discover(start)? else { fail missing_config(start)? }
-    if found.has_root_config { return dev.config.load_root(found.root)? }
-    fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Create ${std.path.join(found.root, "dev.toml")}." }
+    if !found.has_root_config {
+        fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Create ${std.path.join(found.root, "dev.toml")}." }
+    }
+    let ws = load_reachable(found, [])?
+    let .Some(root) = ws.root_config else {
+        fail dev.config.Invalid { message: "no dev.toml at the repository root ${ws.root}. Create ${std.path.join(ws.root, "dev.toml")}." }
+    }
+    root
 }
 
 /// The loaded configurations of `workspace` in root-first order: `(None, root_config)` if present,
