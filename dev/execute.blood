@@ -6,8 +6,11 @@ const BUSY: u8 = 75
 
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
 /// directory of the caller, `PWD` stays, because it can name that directory through a link.
+/// When `strip_git` is true, variables that Git sets for one repository (`dev.checkout.CALLER`) are
+/// dropped unless `declared` sets them.
 // @mara implements REQ-TASK-ENV
-pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+// @mara implements REQ-RELEASE-MERGED
+pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: bool) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
     for variable in declared { own.insert(variable.name.clone(), variable.value.clone()) }
     if cwd != "." { own.insert("PWD", cwd.clone()) }
@@ -15,10 +18,19 @@ pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.byte
     for entry in dev.process.inherited() {
         let replaced = false
         for name in own.keys_view() { if dev.process.starts_with(entry, name) { replaced = true } }
+        if !replaced && strip_git {
+            for name in dev.checkout.CALLER { if dev.process.starts_with(entry, name) { replaced = true } }
+        }
         if !replaced { out.push(entry.clone()) }
     }
     for name in own.keys_view() { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$name=${own.lookup(name) ?? ""}"))) }
     out
+}
+
+/// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`.
+// @mara implements REQ-TASK-ENV
+pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+    environment_for(declared, cwd, false)
 }
 
 fn declared_path(declared: Vec<dev.config.Variable>) -> Option<str> {
@@ -248,15 +260,8 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
 /// Runs `step` for a caller that reports the result itself, also after Ctrl-C. What Git sets for one
 /// repository, for example in a hook, reaches it only if the step declares it.
 pub fn run_loud(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
-    let env: Vec<std.bytes.Bytes> = []
-    for entry in environment(step.env, step.cwd) {
-        let local = false
-        for name in dev.checkout.CALLER { local = local || dev.process.starts_with(entry, name) }
-        for variable in step.env { if dev.process.starts_with(entry, variable.name) { local = false } }
-        if !local { env.push(entry.clone()) }
-    }
     let told = dev.scope.Told.nothing()
-    attempt(signals, step, env, mut told, .None)
+    attempt(signals, step, environment_for(step.env, step.cwd, true), mut told, .None)
 }
 
 /// How a call that `dev` makes for itself ended, and what it wrote.

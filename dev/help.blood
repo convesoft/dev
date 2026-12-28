@@ -164,8 +164,9 @@ pub fn release() -> str {
                It only reads the version and changes nothing.
       apply    Write the planned version through version or set_version, and check that it matches.
                Commit the result yourself, for example for a pull request.
-      publish  Release the version in the manifest: push its tag, run publish, and create the GitHub
-               release with its notes and files. If that release is finished, it changes nothing.
+      publish  Release the version in the manifest: run pre-tag needs, push its tag, run publish
+               (command or named tasks across projects), and create the GitHub release with its
+               notes and files. If that release is finished, it changes nothing.
 
     The version follows from the commits since the last release, and plan and apply ask the remote for
     its tags. A breaking change is a commit with ! before the colon or a BREAKING CHANGE footer.

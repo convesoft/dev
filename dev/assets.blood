@@ -149,11 +149,12 @@ fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.s
     fail why
 }
 
-/// The files that `declared` names below `root`. A pattern that fits nothing can still be the name of
-/// a file.
-// @mara implements REQ-RELEASE-ASSETS
-pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
+/// Scans `declared` below `root`. With `allow_missing`, entries without files yet are recorded in
+/// the second list and given placeholder `NAME` entries for preview, while files that exist are
+/// still validated.
+fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
     let out: Vec<File> = []
+    let absent: Vec<str> = []
     try {
         for entry in declared {
             let any = false
@@ -176,12 +177,35 @@ pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fai
                 }
                 if !known { out.push(File { path: path.clone(), name }) }
             }
-            if !any { fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish") }
+            if !any {
+                if allow_missing {
+                    absent.push(entry.clone())
+                    out.push(File { path: entry.clone(), name: "NAME" })
+                } else {
+                    fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish")
+                }
+            }
         }
     } catch {
         dev.version.Refused { message } => fail refused(message),
         std.sys.IoError { path, kind } => fail refused("cannot read ${dev.call.to_shell([path])}, which assets of [release] names: $kind"),
     }
     if out.len() > MOST { fail refused("assets of [release] fit ${out.len()} files, and GitHub accepts $MOST") }
-    out
+    (out, absent)
+}
+
+/// The files that `declared` names below `root`. A pattern that fits nothing can still be the name of
+/// a file.
+// @mara implements REQ-RELEASE-ASSETS
+pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let (files, _) = scan(root, declared, false)?
+    files
+}
+
+/// Like `find`, for a dry run before pre-tag tasks have built the files: validates any files that
+/// already exist and returns `(files_or_placeholders, missing_entries)`.
+// @mara implements REQ-RELEASE-ASSETS
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+pub fn find_available(root: str, declared: Vec<str>) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    scan(root, declared, true)?
 }
