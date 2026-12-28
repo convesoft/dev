@@ -60,7 +60,24 @@ dev release apply              # writes that version, ready for a pull request
 dev release publish            # after the merge: the tag, your publish command and the GitHub release
 ```
 
-`publish` can be any command that is safe to repeat. For npm packages, [`@convesoft/dev-npm`](npm/package/README.md) does the work, so you need no script of your own. `dev npm init` creates the packages before the first release, and lets your workflow publish them. `dev npm pack` makes the tarballs from the programs and files that you built, and `dev npm publish` publishes them.
+`publish` can be any command that is safe to repeat. Two extensions replace scripts of your own:
+
+- [`@convesoft/dev-npm`](npm/package/README.md) for npm packages. `dev npm pack` makes the tarballs from the programs and files that you built, and `dev npm publish` publishes them.
+- [`@convesoft/dev-cargo`](cargo/package/README.md) for Rust crates. `dev cargo version` reads and writes the version, and `dev cargo publish` publishes to crates.io.
+
+For both, `init` creates the packages before the first release, and lets your workflow publish them. In `dev.toml`, `[release]` and tasks can name them directly:
+
+```toml
+[release]
+tag = "v{version}"
+version = { extension = "cargo" }
+publish = { task = "publish" }
+
+[task.publish]
+extension = "cargo"
+```
+
+In a monorepo, each project can have its own task `publish`, and with a `tag` of its own also its own version and release.
 
 A program `dev-NAME` on your `PATH` works as a subcommand: `dev npm publish` runs `dev-npm publish`. Commands of `dev` and tasks of the repository come first.
 
