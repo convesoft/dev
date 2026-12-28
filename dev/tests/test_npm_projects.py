@@ -534,3 +534,34 @@ elif "rev-parse" in sys.argv and "--show-toplevel" in sys.argv:
         )
         self.assertEqual(bad.returncode, 2)
         self.assertIn("packages/nope", bad.stderr)
+
+        # End-to-end through `dev pack` (without manually setting DEV_PROJECT): `dev` sets DEV_PROJECT
+        # automatically so root and each project pack only their own packages into their own dist/npm.
+        for path in (repo / "dist", repo / "packages/a/dist", repo / "packages/b/dist", repo / "out-all"):
+            shutil.rmtree(path, ignore_errors=True)
+        (repo / "dev.toml").write_text(
+            'format = 1\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/root"\nfrom = "."\n\n[task.pack]\nextension = "npm"\n'
+        )
+        for proj, pkg in (("packages/a", "@me/a"), ("packages/b", "@me/b")):
+            (repo / proj / "dev.toml").write_text(
+                f'format = 1\n[[extension.npm.package]]\nname = "{pkg}"\nfrom = "."\n\n[task.pack]\nextension = "npm"\n'
+            )
+        ext_env = {
+            **{k: v for k, v in base_env.items() if k != "DEV_PROJECT"},
+            "DEV_VERSION": "1.2.3",
+            "PATH": f"{os.path.dirname(os.environ['DEV_NPM'])}:{base_env['PATH']}",
+        }
+        # Running only the root extension task packs ONLY @me/root.
+        root_only = self.call("pack", "--root", cwd=repo, env=ext_env)
+        self.assertEqual(root_only.returncode, 0, root_only.stderr)
+        self.assertEqual([f.name for f in (repo / "dist/npm").iterdir()], ["me-root-1.2.3.tgz"])
+        self.assertFalse((repo / "packages/a/dist").exists())
+        self.assertFalse((repo / "packages/b/dist").exists())
+
+        # Running `dev pack` across the whole repo packs each file's own package separately with no overlap.
+        shutil.rmtree(repo / "dist")
+        all_tasks = self.call("pack", cwd=repo, env=ext_env)
+        self.assertEqual(all_tasks.returncode, 0, all_tasks.stderr)
+        self.assertEqual([f.name for f in (repo / "dist/npm").iterdir()], ["me-root-1.2.3.tgz"])
+        self.assertEqual([f.name for f in (repo / "packages/a/dist/npm").iterdir()], ["me-a-1.2.3.tgz"])
+        self.assertEqual([f.name for f in (repo / "packages/b/dist/npm").iterdir()], ["me-b-1.2.3.tgz"])

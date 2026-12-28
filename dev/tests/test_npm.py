@@ -1009,6 +1009,17 @@ class Publish(NpmTest):
         self.assertEqual((ran_old.returncode, ran_old.stdout), (1, ""))
         self.assertIn("pnpm 11.0.0 is too old", ran_old.stderr)
 
+        # A missing default npm client is also reported before missing tarballs.
+        (self.repository / "dev.toml").write_text("format = 1\n")
+        shutil.rmtree(self.repository / "dist")
+        no_npm = self.folder / "no-npm"
+        no_npm.mkdir()
+        for name in ("tar", "gzip"):
+            (no_npm / name).symlink_to(shutil.which(name))
+        ran_no_npm = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3", PATH=str(no_npm))
+        self.assertEqual((ran_no_npm.returncode, ran_no_npm.stdout), (1, ""))
+        self.assertIn("Cannot run npm: it is not on the PATH", ran_no_npm.stderr)
+
     # @mara verifies REQ-NPM-PUBLISH
     def test_tag_never_moves_to_a_lower_version(self):
         # The new version, its usual tag, and for each package the version that has this tag, with the tag to expect.

@@ -91,7 +91,7 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task can have `extension = "NAME"` in place of `run`. It runs the program `dev-NAME` with the name of the task as the first word, so `[task.pack]` with `extension = "npm"` runs `dev-npm pack`. In all else it is a task like any other: it can have `needs`, other tasks can need it, it waits in the queue, and `dev list` shows it.
+A task can have `extension = "NAME"` in place of `run`. It runs the program `dev-NAME` with the name of the task as the first word, so `[task.pack]` with `extension = "npm"` runs `dev-npm pack`. `dev` sets `DEV_PROJECT` to the project's name, or to the empty string at the root, so an extension that reads the whole repository knows which `dev.toml` declared the task. In all else it is a task like any other: it can have `needs`, other tasks can need it, it waits in the queue, and `dev list` shows it.
 
 An installed program alone adds no task. If the program is missing, `dev doctor` names it, and the task fails before any step starts.
 
