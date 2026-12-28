@@ -134,6 +134,8 @@ dev release apply --project crates/engine # writes one version
 dev release publish                       # every version that is not published yet
 ```
 
+A commit counts for a release only when it changes a file owned by one of its projects, or by the root if the release includes the root. A commit that changes only a file outside a project's folder, such as a root lockfile or shared code at the root, does not cause a release of that project. If you want to release a project after such a change, write the next version into its manifest yourself in a commit (or share one `tag` across projects that must release together). Conversely, when `apply` for a project also updates a lockfile at the root, that commit counts for the root release if the root has a `tag`, and nothing releases until you choose it with `dev release apply --root`.
+
 ## Requirements
 
 ---
