@@ -126,3 +126,35 @@ class NpmVersionTest(DevTest):
         res = self.npm_ext("version", cwd=bad_cfg)
         self.assertEqual(res.returncode, 2)
         self.assertIn("yarn", res.stderr)
+
+    # @mara verifies REQ-NPM-VERSION
+    def test_refuses_symlinks_outside_current_directory(self):
+        outside = pathlib.Path(self.dir.name, "outside-npm")
+        outside_pkg = outside / "package.json"
+        outside_lock = outside / "package-lock.json"
+        orig_pkg = '{"name": "ext", "version": "0.1.0"}\n'
+        orig_lock = '{"name": "ext", "version": "0.1.0", "lockfileVersion": 3, "packages": {"": {"version": "0.1.0"}}}\n'
+        write(outside_pkg, orig_pkg)
+        write(outside_lock, orig_lock)
+
+        # Symlinked package-lock.json pointing outside cwd must be refused without editing either file.
+        repo1 = pathlib.Path(self.dir.name, "sym-lock")
+        write(repo1 / "package.json", orig_pkg)
+        os.symlink(outside_lock, repo1 / "package-lock.json")
+        res1 = self.npm_ext("version", "0.2.0", cwd=repo1)
+        self.assertEqual(res1.returncode, 1)
+        self.assertIn("leads outside", res1.stderr)
+        self.assertEqual((repo1 / "package.json").read_text(), orig_pkg)
+        self.assertEqual(outside_lock.read_text(), orig_lock)
+
+        # Symlinked package.json pointing outside cwd must be refused on both read and write.
+        repo2 = pathlib.Path(self.dir.name, "sym-pkg")
+        repo2.mkdir()
+        os.symlink(outside_pkg, repo2 / "package.json")
+        res2 = self.npm_ext("version", cwd=repo2)
+        self.assertEqual(res2.returncode, 1)
+        self.assertIn("leads outside", res2.stderr)
+        res3 = self.npm_ext("version", "0.2.0", cwd=repo2)
+        self.assertEqual(res3.returncode, 1)
+        self.assertIn("leads outside", res3.stderr)
+        self.assertEqual(outside_pkg.read_text(), orig_pkg)

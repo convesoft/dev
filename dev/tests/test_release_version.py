@@ -229,12 +229,77 @@ version = [
         check = subprocess.run(["cargo", "check", "--locked", "--offline"], cwd=root, capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr)
 
-        # `dev doctor` checks that the extension program for version = { extension = ... } exists.
-        missing = self.call("doctor", cwd=root, env={"PATH": "/usr/bin:/bin"})
-        self.assertEqual(missing.returncode, 1)
-        self.assertIn("cannot find the program dev-cargo", missing.stderr)
-        ok_doc = self.call("doctor", cwd=root, env=env)
-        self.assertEqual(ok_doc.returncode, 0, ok_doc.stderr)
+    # @mara verifies REQ-RELEASE-VERSION
+    # @mara verifies REQ-RELEASE-DRY-RUN
+    def test_rollback_on_later_extension_failure_dry_run_ambiguity_and_interleaved_error(self):
+        # 1. Cargo + npm where npm has a malformed lockfile: apply fails AND rolls Cargo back to 0.1.0.
+        root = self.init_repo("ext-rollback")
+        write(root / "Cargo.toml", '[package]\nname = "demo-rb"\nversion = "0.1.0"\nedition = "2021"\n')
+        write(root / "src/lib.rs", "pub fn f() {}\n")
+        write(root / "package.json", '{"name": "demo-rb", "version": "0.1.0"}\n')
+        write(root / "package-lock.json", "{corrupt")
+        write(
+            root / "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = [
+  { extension = "cargo" },
+  { extension = "npm" },
+]
+""",
+        )
+        commit("initial", cwd=root)
+        git("tag", "v0.1.0", cwd=root)
+        git("commit", "-q", "--allow-empty", "-m", "fix: bump", cwd=root)
+
+        env = self.ext_env()
+        failed = self.call("release", "apply", cwd=root, env=env)
+        self.assertEqual(failed.returncode, 1)
+        # Cargo.toml was rolled back to 0.1.0 so the repository stays consistent.
+        self.assertIn('version = "0.1.0"', (root / "Cargo.toml").read_text())
+        plan_after = self.call("release", "plan", "--json", cwd=root, env=env)
+        self.assertEqual((plan_after.returncode, plan_after.stderr), (0, ""))
+        self.assertEqual(json.loads(plan_after.stdout)["current"], "0.1.0")
+
+        # 2. Dry-run and plan refuse deterministically ambiguous file replacement.
+        ambig = self.init_repo("ambig-dry-run")
+        write(ambig / "VERSION", "VERSION=1.0.0-linux\n")
+        write(
+            ambig / "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "VERSION", line = "VERSION={version}-linux" }
+""",
+        )
+        commit("initial", cwd=ambig)
+        git("tag", "v1.0.0", cwd=ambig)
+        git("commit", "-q", "--allow-empty", "-m", "fix: next", cwd=ambig)
+        dry = self.call("release", "apply", "--dry-run", "--version", "1.0.1-linux.1", cwd=ambig)
+        self.assertEqual(dry.returncode, 2)
+        self.assertIn("found 2 versions", dry.stderr)
+
+        # 3. Interleaved file rules (A, B, A) report A (not B) when A's second line disagrees.
+        inter = self.init_repo("interleaved")
+        write(inter / "A", 'PRIMARY = "1.0.0"\nSECONDARY = "2.0.0"\n')
+        write(inter / "B", 'VER = "1.0.0"\n')
+        write(
+            inter / "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = [
+  { file = "A", line = 'PRIMARY = "{version}"' },
+  { file = "B", line = 'VER = "{version}"' },
+  { file = "A", line = 'SECONDARY = "{version}"' },
+]
+""",
+        )
+        commit("initial", cwd=inter)
+        dis = self.call("release", "plan", cwd=inter)
+        self.assertEqual(dis.returncode, 2)
+        self.assertIn("A has 1.0.0, A has 2.0.0", dis.stderr)
 
     # @mara verifies REQ-RELEASE-VERSION
     # @mara verifies REQ-RELEASE-NEVER

@@ -13,7 +13,7 @@ pub struct Match { pub version: semver.Version, pub start: u64, pub end: u64, pu
 struct SpanEdit { start: u64, end: u64, replacement: str }
 
 /// A pending atomic write to a file on disk.
-struct PendingWrite { target: str, original: str, content: str, mode: u32 }
+pub struct PendingWrite { target: str, original: str, content: str, mode: u32 }
 
 /// A staged temporary file ready to rename onto `target`.
 struct StagedWrite { tmp: str, target: str, original: str, mode: u32 }
@@ -185,12 +185,29 @@ fn cleanup_staged(staged: Vec<StagedWrite>) needs { std.sys.Fs } {
     for item in staged { std.sys.Fs.remove(item.tmp) ?? () }
 }
 
-/// Stages every modified file and atomically renames them into place, rolling back earlier files on failure.
-fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+/// Stops immediately if a watched signal arrived, preserving Ctrl-C disposition.
+fn check_signal(signals: dev.process.Signals) needs { std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
+    if dev.process.arrived(signals) is .Some(received) {
+        if dev.process.is_interrupt(received.signal) { dev.process.interrupt(signals) }
+        fail dev.execute.Stopped { status: 128 + received.signal.to_u8() }
+    }
+}
+
+/// Stages every modified file and atomically renames them into place, checking for cancellation
+/// before each stage and before committing, and rolling back earlier files on rename failure.
+// @mara implements REQ-RELEASE-VERSION
+pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
+    check_signal(signals)?
     if writes.is_empty() { return }
     let pid = dev.process.Libc.getpid()
     let staged: Vec<StagedWrite> = []
     for i in 0..writes.len() {
+        check_signal(signals) catch {
+            dev.execute.Stopped { status } => {
+                cleanup_staged(staged)
+                fail dev.execute.Stopped { status }
+            }
+        }
         let w = writes[i].clone()
         let dir = std.path.parent(w.target) ?? "."
         let tmp = std.path.join(dir, ".dev-version.tmp.$pid.$i")
@@ -202,12 +219,19 @@ fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc
         }
         staged.push(StagedWrite { tmp, target: w.target, original: w.original, mode: w.mode })
     }
+    check_signal(signals) catch {
+        dev.execute.Stopped { status } => {
+            cleanup_staged(staged)
+            fail dev.execute.Stopped { status }
+        }
+    }
     let applied: Vec<StagedWrite> = []
     for i in 0..staged.len() {
         let item = staged[i].clone()
         std.sys.Fs.rename(item.tmp, item.target) catch {
             std.sys.IoError { kind, .. } => {
                 for j in i..staged.len() { std.sys.Fs.remove(staged[j].tmp) ?? () }
+                let rollback_failed: Vec<str> = []
                 for k in 0..applied.len() {
                     let prev = applied[k].clone()
                     let back_dir = std.path.parent(prev.target) ?? "."
@@ -222,67 +246,82 @@ fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc
                         }
                         true
                     } catch { dev.version.Refused { .. } => false }
-                    let _ = ok
+                    if !ok { rollback_failed.push(prev.target.clone()) }
+                }
+                if !rollback_failed.is_empty() {
+                    fail refused("cannot replace ${item.target}: $kind; rollback also failed for ${std.text.join(rollback_failed, ", ")}")
                 }
                 fail refused("cannot replace ${item.target}: $kind")
             }
         }
         applied.push(item)
     }
+    check_signal(signals)?
 }
 
-/// One grouped target file with all `Rule` entries that update it.
-struct FileGroup { target: str, label: str, rules: Vec<Rule> }
+/// One grouped target file with all `(declaration_index, rule)` entries that update it.
+struct FileGroup { target: str, label: str, rules: Vec<(u64, Rule)> }
 
 /// Reads every `FileLine` entry in `sources` and verifies that all rules targeting the same file
-/// match non-overlapping spans, returning `(label, version)` for each `FileLine` entry in order.
+/// match non-overlapping spans, returning `(label, version)` in exact declaration order.
 // @mara implements REQ-RELEASE-VERSION
 pub fn check_file_versions(root: str, sources: Vec<dev.config.VersionSource>) -> Vec<(str, semver.Version)> needs { std.sys.Fs } fails { dev.version.Refused } {
     let groups: Vec<FileGroup> = []
-    let out: Vec<(str, semver.Version)> = []
+    let count: u64 = 0
     for source in sources {
         let .FileLine { file, before, after } = source else { continue }
         let target = resolve_file(root, file)?
         let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
+        let idx = count
+        count += 1
         let placed = for i in 0..groups.len() {
             if groups[i].target == target {
-                groups[i].rules.push(rule.clone())
+                groups[i].rules.push((idx, rule.clone()))
                 break true
             }
         } else { false }
         if !placed {
-            groups.push(FileGroup { target, label: file.clone(), rules: [rule] })
+            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
         }
     }
+    let ordered: Vec<(u64, str, semver.Version)> = []
     for group in groups {
         let original = read_text(group.label, group.target)?
         let edits: Vec<SpanEdit> = []
-        for rule in group.rules {
+        for (idx, rule) in group.rules {
             let found = find_in_text(rule, original)?
             edits.push(SpanEdit { start: found.start, end: found.end, replacement: "" })
-            out.push((rule.file.clone(), found.version))
+            ordered.push((idx, rule.file.clone(), found.version))
         }
         let _ = apply_edits(group.label, original, edits)?
     }
-    out
+    ordered.sort_by { a, b =>
+        let (ia, _, _) = a
+        let (ib, _, _) = b
+        if ia < ib { Ordering.Less } else if ia > ib { Ordering.Greater } else { Ordering.Equal }
+    }
+    [(label.clone(), ver.clone()) for (_, label, ver) in ordered]
 }
 
-/// Replaces the version in every `FileLine` entry of `sources` atomically.
+/// Computes and validates all `FileLine` replacements in memory without writing to disk.
 // @mara implements REQ-RELEASE-VERSION
-pub fn apply_file_versions(root: str, sources: Vec<dev.config.VersionSource>, next: semver.Version) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, next: semver.Version) -> Vec<PendingWrite> needs { std.sys.Fs } fails { dev.version.Refused } {
     let groups: Vec<FileGroup> = []
+    let count: u64 = 0
     for source in sources {
         let .FileLine { file, before, after } = source else { continue }
         let target = resolve_file(root, file)?
         let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
+        let idx = count
+        count += 1
         let placed = for i in 0..groups.len() {
             if groups[i].target == target {
-                groups[i].rules.push(rule.clone())
+                groups[i].rules.push((idx, rule.clone()))
                 break true
             }
         } else { false }
         if !placed {
-            groups.push(FileGroup { target, label: file.clone(), rules: [rule] })
+            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
         }
     }
     let next_str = next.to_str()
@@ -290,13 +329,13 @@ pub fn apply_file_versions(root: str, sources: Vec<dev.config.VersionSource>, ne
     for group in groups {
         let original = read_text(group.label, group.target)?
         let edits: Vec<SpanEdit> = []
-        for rule in group.rules {
+        for (_, rule) in group.rules {
             let found = find_in_text(rule, original)?
             edits.push(SpanEdit { start: found.start, end: found.end, replacement: next_str.clone() })
         }
         let updated = apply_edits(group.label, original, edits)?
         // Self-check: every rule must now find `next` uniquely in the updated text.
-        for rule in group.rules {
+        for (_, rule) in group.rules {
             let check = find_in_text(rule, updated)?
             if check.version != next {
                 fail refused("failed to update version to $next in ${group.label}")
@@ -306,5 +345,5 @@ pub fn apply_file_versions(root: str, sources: Vec<dev.config.VersionSource>, ne
             writes.push(PendingWrite { target: group.target.clone(), original, content: updated, mode: file_mode(group.label, group.target)? })
         }
     }
-    commit_writes(writes)?
+    writes
 }

@@ -41,9 +41,24 @@ fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Canonicalizes `path` if possible, falling back to `std.path.normalize`.
-fn canonical_path(path: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => std.path.normalize(path) }
+/// Resolves `file` inside `cwd`, verifying it is a regular file whose canonical path stays inside `cwd`.
+fn resolve_in_dir(cwd: str, file: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let full = std.path.join(cwd, file)
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full)) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $full: $kind.")
+    }
+    if stat.kind != .File { fail failure("Cannot read $full: it is not a regular file.") }
+    let canon_cwd = std.sys.Fs.resolve(cwd) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot resolve $cwd: $kind.")
+    }
+    let canon_file = std.sys.Fs.resolve(full) catch {
+        std.sys.IoError { kind, .. } => fail failure("Cannot resolve $full: $kind.")
+    }
+    let prefix = if canon_cwd == "/" { "/" } else { "$canon_cwd/" }
+    if !canon_file.starts_with(prefix) {
+        fail failure("$full leads outside $cwd.")
+    }
+    canon_file
 }
 
 /// Validates that `text` is strict RFC 8259 JSON and returns the decoded value.
@@ -237,7 +252,8 @@ pub fn read_version(cwd: str) -> str needs { std.sys.Fs, Machine } fails { Failu
     let manifest = std.path.join(cwd, "package.json")
     if !entry_exists(manifest) { fail failure("No package.json in $cwd.") }
     check_stopped()?
-    let text = read_regular_file(manifest)?
+    let target = resolve_in_dir(cwd, "package.json")?
+    let text = read_regular_file(target)?
     let version = find_package_version(manifest, text)?.value
     let parsed = dev.version.read(version) catch {
         dev.version.TooHigh {} => fail failure("$manifest: the version $version ${dev.version.TOO_HIGH}.")
@@ -433,6 +449,7 @@ fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc
         std.sys.Fs.rename(item.tmp, item.target) catch {
             std.sys.IoError { kind, .. } => {
                 for j in i..staged.len() { std.sys.Fs.remove(staged[j].tmp) ?? () }
+                let rollback_failed: Vec<str> = []
                 for k in 0..applied.len() {
                     let prev = applied[k].clone()
                     let back_dir = std.path.parent(prev.target) ?? "."
@@ -447,7 +464,10 @@ fn commit_writes(writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc
                         }
                         true
                     } catch { Failure { .. } => false }
-                    let _ = ok
+                    if !ok { rollback_failed.push(prev.target.clone()) }
+                }
+                if !rollback_failed.is_empty() {
+                    fail failure("Cannot replace ${item.target}: $kind; rollback also failed for ${std.text.join(rollback_failed, ", ")}.")
                 }
                 fail failure("Cannot replace ${item.target}: $kind.")
             }
@@ -466,24 +486,24 @@ pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process
     let writes: Vec<PendingWrite> = []
     let seen: Set<str> = Set.new()
 
-    let pkg_text = read_regular_file(manifest)?
+    let pkg_target = resolve_in_dir(cwd, "package.json")?
+    let pkg_text = read_regular_file(pkg_target)?
     let pkg_updated = edit_package_json(manifest, pkg_text, new_version)?
-    let pkg_target = canonical_path(manifest)
     let _ = seen.insert(pkg_target.clone())
     if pkg_updated != pkg_text {
-        writes.push(PendingWrite { target: pkg_target, original: pkg_text, content: pkg_updated, mode: file_mode(manifest)? })
+        writes.push(PendingWrite { target: pkg_target.clone(), original: pkg_text, content: pkg_updated, mode: file_mode(pkg_target)? })
     }
 
     for lock_name in ["package-lock.json", "npm-shrinkwrap.json"] {
         let lock_path = std.path.join(cwd, lock_name)
         if !entry_exists(lock_path) { continue }
-        let lock_target = canonical_path(lock_path)
+        let lock_target = resolve_in_dir(cwd, lock_name)?
         if seen.contains(lock_target) { continue }
         let _ = seen.insert(lock_target.clone())
-        let lock_text = read_regular_file(lock_path)?
+        let lock_text = read_regular_file(lock_target)?
         let lock_updated = edit_lockfile_json(lock_path, lock_text, new_version)?
         if lock_updated != lock_text {
-            writes.push(PendingWrite { target: lock_target, original: lock_text, content: lock_updated, mode: file_mode(lock_path)? })
+            writes.push(PendingWrite { target: lock_target.clone(), original: lock_text, content: lock_updated, mode: file_mode(lock_target)? })
         }
     }
 
