@@ -502,3 +502,13 @@ run = "echo web-check"
         self.assertIn("dev deploy --project api --variant release --plan --json", self.refused("deploy", "--project", "api", "--variant=", "--plan", "--json"))
         self.assertIn("dev deploy --project api --variant release", self.refused("deploy", "--variant=", "--project", "api"))
         self.assertIn("dev deploy --project server --help", self.refused("deploy", "--project=", "--help", "--plan", "--json"))
+        self.assertIn("dev deploy --project server --variant dry-run", self.refused("deploy", "--variant", "dry-run", "--project="))
+
+        # 12. Root-only preview errors with explicit --root preserve --plan --json even without subprojects.
+        for sub in ("a", "api", "b", "broken", "web"):
+            p = pathlib.Path(self.root, sub, "dev.toml")
+            if p.exists():
+                p.unlink()
+        self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "touch live"\n[task.group]\nneeds = [{ root = true, task = "deploy", variant = "prod" }]\n')
+        self.assertIn("dev deploy --root --plan --json prod", self.refused("deploy", "--root", "--plan", "--json"))
+        self.assertIn("dev deploy --root --variant prod --plan --json", self.refused("group", "args", "--root", "--plan", "--json"))

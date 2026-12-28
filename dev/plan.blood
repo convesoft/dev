@@ -166,7 +166,7 @@ struct Selected { project: Option<str>, config: dev.config.Config, task: dev.con
 // @mara implements REQ-VARIANT-LOCAL
 // @mara implements REQ-PROJECT-CWD
 // @mara implements REQ-PROJECT-NEEDS
-fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, mode: dev.call.Mode) -> u64 fails { Refused } {
+fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, mode: dev.call.Mode, explicit_root: bool) -> u64 fails { Refused } {
     for i in 0..steps.len() {
         if steps[i].project == project && steps[i].task == task.name && steps[i].variant == variant { return i }
     }
@@ -176,22 +176,21 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
     }
     let needs = settings.needs ?? []
     let commands: Vec<dev.config.Command> = []
+    let hint_mode: dev.call.Mode = if workspace.all_projects.is_empty() && !explicit_root { .Run } else { mode }
     if settings.run is .Some(run) {
         let all = settings.args.clone()
         for arg in args { all.push(arg.clone()) }
         commands = place(run, all, display)?
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
-        let use_root = project.is_none() && !workspace.all_projects.is_empty()
-        let hint_mode: dev.call.Mode = if workspace.all_projects.is_empty() { .Run } else { mode }
+        let use_root = project.is_none() && (!workspace.all_projects.is_empty() || explicit_root)
         fail Refused { message: "$display runs only as a variant. ${variant_list(task)}. For example: ${shortest_with_mode(project, use_root, task, .Some(task.variants[0].name.clone()), hint_mode)}" }
     } else if !args.is_empty() {
         // @mara implements REQ-GROUP-ARGUMENTS
-        let hint_mode: dev.call.Mode = if workspace.all_projects.is_empty() { .Run } else { mode }
         let names: Vec<str> = []
         for need in needs {
             let need_proj = dev.config.target_project(project, need.target)
-            let need_root = (need.target is .Root) || (need_proj.is_none() && !workspace.all_projects.is_empty())
+            let need_root = (need.target is .Root) || (need_proj.is_none() && (!workspace.all_projects.is_empty() || explicit_root))
             names.push(call_of_target(need_proj, need_root, need.task, need.variant, hint_mode))
         }
         fail Refused { message: "$display is a group and takes no arguments. Call one of its tasks: ${std.text.join(names, ", ")}" }
@@ -203,7 +202,7 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
             fail Refused { message: "$display needs ${dev.config.need_label(need)}, which is not available" }
         }
         let need_task = find(need_cfg, need.task)?
-        after.push(add(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], mode)?)
+        after.push(add(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], mode, explicit_root)?)
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
     steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
@@ -422,18 +421,18 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     let steps: Vec<Step> = []
     for target in targets {
         if variants.is_empty() {
-            let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, args, call.mode)?
+            let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, args, call.mode, call.root)?
         } else if targets.len() == 1 {
             for variant in variants {
-                let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), args, call.mode)?
+                let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), args, call.mode, call.root)?
             }
         } else {
             for variant in variants {
                 if task_has_variant(target.task, variant) {
-                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), [], call.mode)?
+                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), [], call.mode, call.root)?
                 } else if !is_variant_only(target.task) {
                     // A project whose task lacks the variant runs the task without it.
-                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, [], call.mode)?
+                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, [], call.mode, call.root)?
                 } else {
                     let display = dev.config.step_label(target.project, target.task.name, .None)
                     fail Refused { message: "$display runs only as a variant and has no variant $variant. ${variant_list(target.task)}" }
