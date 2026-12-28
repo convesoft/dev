@@ -980,11 +980,20 @@ run = "true"
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            # Wait until tag push succeeded (meaning publish task is now queued waiting for the slot).
+            # Wait until the publisher's waiting ('W') ticket actually appears in the queue directory
+            # (proving reserve + check_same already finished and it is blocked in share()).
+            qstate = pathlib.Path(qcfg["DEV_RUNTIME_DIR"], "queue")
             deadline = time.monotonic() + 10
-            while self.remote_tag(bare, "v0.1.0") == "" and time.monotonic() < deadline:
+            waiting = False
+            while time.monotonic() < deadline:
+                if qstate.exists() and any(
+                    p.name[0].isdigit() and p.read_bytes().startswith(b"W")
+                    for p in qstate.iterdir()
+                ):
+                    waiting = True
+                    break
                 time.sleep(0.02)
-            self.assertNotEqual(self.remote_tag(bare, "v0.1.0"), "")
+            self.assertTrue(waiting, "publisher did not enter queue wait")
             # Dirty the checkout WHILE the publish task is waiting in the queue, then release the slot!
             write(root / "dirty-while-queued.txt", "changed\n")
             holder_release.touch()
@@ -1008,3 +1017,44 @@ run = "true"
         already_dry = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(already_dry.returncode, 0, already_dry.stderr)
         self.assertIn("finished already", already_dry.stderr)
+
+        # 6. Sparse checkout omitting a tracked project dev.toml is refused before publishing.
+        self.merge_commit(
+            root,
+            bare,
+            message="feat: sparse test",
+            VERSION="0.2.0\n",
+            **{
+                "a/dev.toml": 'format = 1\n[task.publish]\nrun = "true"\n',
+                "b/dev.toml": 'format = 1\n[task.publish]\nrun = "true"\n',
+            },
+        )
+        sparse = base / "sparse"
+        git("clone", "-q", "--no-checkout", str(bare), str(sparse))
+        git("remote", "set-url", "origin", "git@github.com:o/r.git", cwd=sparse)
+        git("sparse-checkout", "init", "--cone", cwd=sparse)
+        git("sparse-checkout", "set", "a", cwd=sparse)
+        git("checkout", "-q", "main", cwd=sparse)
+        self.assertFalse((sparse / "b/dev.toml").exists())
+        refused_sparse = self.call("release", "publish", "--dry-run", cwd=sparse, env=env)
+        self.assertEqual(refused_sparse.returncode, 2, refused_sparse.stdout + refused_sparse.stderr)
+        self.assertIn("sparse checkout omits b/dev.toml", refused_sparse.stderr)
+
+        # 7. Legacy multi-command `[release].publish` creating a file in command 1 still succeeds in command 2.
+        self.merge_commit(
+            root,
+            bare,
+            message="feat: legacy multi",
+            VERSION="0.3.0\n",
+            **{
+                "dev.toml": (
+                    'format = 1\n[release]\ntag = "v{version}"\n'
+                    'version = { file = "VERSION", line = "{version}" }\n'
+                    'publish = ["sh -c \'echo hi > legacy.tmp\'", "sh -c \'test -f legacy.tmp && rm legacy.tmp\'"]\n'
+                ),
+                "a/dev.toml": 'format = 1\n[task.noop]\nrun = "true"\n',
+                "b/dev.toml": 'format = 1\n[task.noop]\nrun = "true"\n',
+            },
+        )
+        legacy_ok = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(legacy_ok.returncode, 0, legacy_ok.stdout + legacy_ok.stderr)

@@ -253,7 +253,7 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         let first = left == step.commands.len()
         left -= 1
         let given = share(signals, step, command.words, place) catch { NotStarted { ended } => return (ended, .None) }
-        if step.expect_commit is .Some(commit) {
+        if first && step.expect_commit is .Some(commit) {
             if check_checkout(step.root, commit) is .Some(why) {
                 given.release()
                 return (Ended { status: 1, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .Some(why))

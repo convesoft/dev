@@ -127,7 +127,7 @@ const NOT_STARTED: str = "no process could start to print it"
 /// for one that a server got. What does not end until `deadline` is killed.
 struct Call {
     steps: Vec<dev.plan.Step>, names: Vec<str>, states: Vec<State>, lanes: Vec<dev.output.Lane>, together: bool, told: dev.scope.Told, strip_git: bool,
-    jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>, gave_up_output: bool,
+    jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>,
     signal: Option<i32>, hit: Vec<bool>, cancelled: Option<i32>, interrupted: bool, deadline: Option<u64>,
 }
 
@@ -306,7 +306,6 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
 
 /// Drops what is not printed yet, and tells the user `why` for the output of steps.
 fn Call.give_up(mut c: Call, why: str) needs { std.sys.ProcSys, dev.process.Libc } {
-    c.gave_up_output = true
     if c.writer != 0 { dev.process.send(c.writer, dev.process.KILL) }
     let dropped = std.mem.take(mut c.jobs)
     for job in dropped { if job.step is .Some(i) {
@@ -350,7 +349,6 @@ pub struct Report {
     pub first_failure_status: Option<u8>,
     pub stopped_by: Option<i32>,
     pub interrupted: bool,
-    pub gave_up_output: bool,
     pub passed: Vec<str>,
     pub failed: Vec<str>,
     pub skipped: Vec<str>,
@@ -370,14 +368,14 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
     } catch { std.os.Errno { code } => {
         std.sys.Stdio.eprintln("dev: cannot run several steps (error $code)")
         let skipped = [dev.config.step_label(step.project, step.task, step.variant) for step in steps if !step.commands.is_empty()]
-        return Report { status: 1, first_failure_status: .None, stopped_by: .None, interrupted: false, gave_up_output: false, passed: [], failed: [], skipped }
+        return Report { status: 1, first_failure_status: .None, stopped_by: .None, interrupted: false, passed: [], failed: [], skipped }
     } }
     let room = room()
     let part: Vec<u8> = Vec.filled(dev.output.PART, 0u8)
     let c = Call {
         steps: steps.clone(), names: [dev.config.step_label(step.project, step.task, step.variant) for step in steps], states: [.Waiting for _ in steps],
         lanes: [dev.output.Lane.none() for _ in steps], together, told: dev.scope.Told.nothing(), strip_git,
-        jobs: [], writer: 0, writing: .None, refused_at: .None, gave_up_output: false,
+        jobs: [], writer: 0, writing: .None, refused_at: .None,
         signal: .None, hit: [false for _ in steps], cancelled: .None, interrupted: false, deadline: .None,
     }
     let announced: Option<u64> = .None
@@ -446,7 +444,7 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
         }
     }
     let stopped_by: Option<i32> = if c.cancelled.is_some() { c.cancelled } else if status != 0 { c.signal } else { .None }
-    Report { status, first_failure_status, stopped_by, interrupted, gave_up_output: c.gave_up_output, passed, failed, skipped }
+    Report { status, first_failure_status, stopped_by, interrupted, passed, failed, skipped }
 }
 
 /// Runs `steps`, at least two of which have commands, and returns the exit status of `dev`.

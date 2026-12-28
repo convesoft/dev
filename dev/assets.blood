@@ -1,9 +1,10 @@
 /// Finds the files of a release.
 namespace dev.assets
 
-/// A file at the absolute `path`, which GitHub stores under `name`.
+/// A file at the absolute `path`, which GitHub stores under `name`. `is_placeholder` is true only
+/// for missing pre-tag preview entries from `find_available`.
 @derive(std.Eq, std.Show)
-pub struct File { pub path: str, pub name: str }
+pub struct File { pub path: str, pub name: str, pub is_placeholder: bool = false }
 
 /// GitHub accepts only smaller files.
 const LIMIT: u64 = 2_147_483_648
@@ -185,7 +186,7 @@ fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<s
             if !any {
                 if allow_missing {
                     absent.push(entry.clone())
-                    preview.push(File { path: entry.clone(), name: "NAME" })
+                    preview.push(File { path: entry.clone(), name: "NAME", is_placeholder: true })
                 } else {
                     fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish")
                 }

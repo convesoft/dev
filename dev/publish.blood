@@ -46,9 +46,8 @@ pub struct Work {
 /// A `Finished` release can lack files for the entries in `lacks`, which a later commit declares.
 pub enum Found { Never, Finished { tag: str, url: str, lacks: Vec<str> }, Unfinished { work: Work } }
 
-/// A step stopped. `why` names it, as the start of a sentence. `pipe_stuck` is true when a parallel
-/// phase already abandoned a blocked output pipe after its cancellation deadline.
-struct Halt { why: str, ended: dev.execute.Ended, pipe_stuck: bool = false }
+/// A step stopped. `why` names it, as the start of a sentence.
+struct Halt { why: str, ended: dev.execute.Ended }
 
 fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
 
@@ -76,10 +75,11 @@ fn tag_step(root: str, work: Work) -> dev.plan.Step {
 }
 
 /// The files that the public release does not have yet. Without one, those are all files.
+/// Missing pre-tag placeholders are always kept so an uploaded file named `NAME` cannot hide them.
 fn missing(work: Work) -> Vec<dev.assets.File> {
     let .Some(public) = work.public else { return work.files.clone() }
     let names = uploaded(public)
-    [file.clone() for file in work.files if !names.contains(file.name)]
+    [file.clone() for file in work.files if file.is_placeholder || !names.contains(file.name)]
 }
 
 fn uploaded(public: dev.github.Public) -> Vec<str> { [asset.name.clone() for asset in public.assets if asset.state == "uploaded"] }
@@ -426,6 +426,22 @@ fn check_notes(notes: str) fails { dev.version.Refused } {
     if "body=$notes".len() >= MOST_BYTES { fail refused("the notes have ${notes.len()} bytes, which is more than gh can take in one argument") }
 }
 
+/// Refuses a sparse checkout that omits any tracked non-excluded `dev.toml`, because project
+/// discovery would otherwise silently leave those projects out of the release.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+fn check_sparse(root: str, excluded: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+    let out = dev.checkout.ask(root, ["ls-files", "-t", "-z", "--", "dev.toml", ":(glob)**/dev.toml"]) catch {
+        dev.checkout.Refused { message } => fail refused("cannot inspect tracked dev.toml files: $message")
+    }
+    for raw in dev.checkout.fields(out) {
+        if raw.len() < 3 || raw[0] != 'S' || raw[1] != ' ' { continue }
+        let path = std.text.from_utf8_lossy(raw.slice(2, raw.len()))
+        let folder = if path == "dev.toml" { "" } else if path.ends_with("/dev.toml") { path[0..path.len() - "/dev.toml".len()].clone() } else { path.clone() }
+        if !folder.is_empty() && dev.glob.excludes(excluded, folder) { continue }
+        fail refused("this sparse checkout omits $path, so dev cannot see every project to publish. Publish from a full checkout")
+    }
+}
+
 /// Checks everything that can stop a release and needs no change, and finds out what is left to do.
 /// `args` go to the `publish` command or single publish task.
 // @mara implements REQ-RELEASE-PUBLISH
@@ -480,9 +496,12 @@ pub fn check(workspace: dev.projects.Workspace, args: Vec<str>, is_dry_run: bool
         if release.immutable { fail refused("the release $tag has no file for ${dev.call.to_shell(lacks)}, and GitHub accepts no more files, because it is immutable: ${release.html_url}. Release a new version instead") }
     }
     let .Some(now) = seen else { return .Never }
+    check_sparse(config.root, config.exclude)?
     let plan = plan_publish(workspace, declared, version, args)?
-    for i in 0..plan.pre_tag.len() { plan.pre_tag[i].expect_commit = .Some(commit.clone()) }
-    for i in 0..plan.post_tag.len() { plan.post_tag[i].expect_commit = .Some(commit.clone()) }
+    if plan.is_tasks {
+        for i in 0..plan.pre_tag.len() { plan.pre_tag[i].expect_commit = .Some(commit.clone()) }
+        for i in 0..plan.post_tag.len() { plan.post_tag[i].expect_commit = .Some(commit.clone()) }
+    }
     let (tagged, here) = check_tag(target, now, tag, version, commit)?
     if dev.changes.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
     let known = dev.history.read(config.root, declared.tag, .Some(tag.clone()))?
@@ -603,7 +622,7 @@ fn run_phase(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, is_tasks: 
         for name in report.skipped { left.push(name.clone()) }
         let detail = if left.is_empty() { "" } else { " (not finished: ${std.text.join(left, ", ")})" }
         let status = if report.status == 0 { 128 + signal.to_u8() } else { report.status }
-        fail Halt { why: "a signal stopped $phase_name$detail", ended: dev.execute.Ended { status, stopped_by: .Some(signal), reached: false, missed: .None, interrupted: report.interrupted }, pipe_stuck: report.gave_up_output }
+        fail Halt { why: "a signal stopped $phase_name$detail", ended: dev.execute.Ended { status, stopped_by: .Some(signal), reached: false, missed: .None, interrupted: report.interrupted } }
     }
     if report.status != 0 {
         let exit_status = report.first_failure_status ?? report.status
@@ -613,7 +632,7 @@ fn run_phase(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, is_tasks: 
         } else {
             "$phase_name failed with status $exit_status"
         }
-        fail Halt { why, ended: dev.execute.Ended { status: exit_status, stopped_by: .None, reached: false, missed: .None, interrupted: report.interrupted }, pipe_stuck: report.gave_up_output }
+        fail Halt { why, ended: dev.execute.Ended { status: exit_status, stopped_by: .None, reached: false, missed: .None, interrupted: report.interrupted } }
     }
 }
 
@@ -710,6 +729,25 @@ fn go_on(signals: dev.process.Signals, declared: dev.release.RootRelease, target
     now ?? fail halt
 }
 
+/// Writes `message` to stderr; after a signal, bounds each chunk with `POLLOUT` so a full,
+/// unread stderr pipe can never hang cancellation indefinitely.
+fn write_resume(message: str, cancelled: bool) needs { std.sys.Stdio, dev.process.Libc } {
+    if !cancelled {
+        std.sys.Stdio.eprintln(message)
+        return
+    }
+    let bytes = std.bytes.of_str("$message\n")
+    let at: u64 = 0
+    while at < bytes.len() {
+        let ready = dev.output.wait([dev.process.STDERR], std.os.POLLOUT, 1000)
+        if !ready[0] { return }
+        let end = std.num.min(at + 4096, bytes.len())
+        let wrote = dev.process.Libc.write(dev.process.STDERR, bytes[at..end]) catch { std.os.Errno { .. } => return }
+        if wrote <= 0 { return }
+        at += wrote.to_u64()
+    }
+}
+
 /// Finishes `work` and returns the address of the release. If a step stops, it says what is done.
 // @mara implements REQ-RELEASE-PUBLISH
 // @mara implements REQ-RELEASE-RESUME
@@ -722,14 +760,12 @@ pub fn run(config: dev.config.Config, declared: dev.release.RootRelease, work: W
     let left = work.clone()
     go_on(signals, declared, target, mut left, mut done) catch {
         dev.version.Refused { message } => fail refused(message),
-        Halt { why, ended, pipe_stuck } => {
-            if !pipe_stuck {
-                let again: Vec<str> = ["dev", "release", "publish"]
-                if !work.args.is_empty() { again.push("--") }
-                for arg in work.args { again.push(arg.clone()) }
-                let state = if done.is_empty() { "Nothing is certain to be done" } else { "Done: ${std.text.join(done, ", ")}" }
-                std.sys.Stdio.eprintln("dev: the release ${work.version} is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: ${dev.call.to_shell(again)}")
-            }
+        Halt { why, ended } => {
+            let again: Vec<str> = ["dev", "release", "publish"]
+            if !work.args.is_empty() { again.push("--") }
+            for arg in work.args { again.push(arg.clone()) }
+            let state = if done.is_empty() { "Nothing is certain to be done" } else { "Done: ${std.text.join(done, ", ")}" }
+            write_resume("dev: the release ${work.version} is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: ${dev.call.to_shell(again)}", ended.stopped_by.is_some())
             if ended.interrupted { dev.process.interrupt(signals) }
             fail dev.execute.Stopped { status: ended.status }
         }
