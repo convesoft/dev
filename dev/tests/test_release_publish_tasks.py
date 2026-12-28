@@ -1104,3 +1104,250 @@ run = "true"
         )
         legacy_ok = self.call("release", "publish", cwd=root, env=env)
         self.assertEqual(legacy_ok.returncode, 0, legacy_ok.stdout + legacy_ok.stderr)
+
+    # @mara verifies REQ-CARGO-VERSION
+    # @mara verifies REQ-CARGO-PUBLISH
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    def test_cargo_workspace_with_own_release_member_end_to_end(self):
+        base, root, bare, tools, env = self.make_repo("cargo-ws-own")
+        cargo_reg = CargoRegistry()
+        self.addCleanup(cargo_reg.close)
+        calls_log = base / "cargo-calls.jsonl"
+        real_curl = shutil.which("curl")
+        real_cargo = shutil.which("cargo")
+        self.assertIsNotNone(real_curl)
+        self.assertIsNotNone(real_cargo)
+
+        make_exec(tools / "curl", CURL_WRAPPER.format(python=sys.executable, log=str(calls_log), url=cargo_reg.url, real_curl=real_curl))
+        make_exec(tools / "cargo", CARGO_WRAPPER.format(python=sys.executable, log=str(calls_log), real_cargo=real_cargo))
+        env.update(
+            PATH=os.pathsep.join([str(tools), os.path.dirname(os.environ["DEV_CARGO"]), env["PATH"]]),
+            RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            CARGO_HOME=str(base / "cargo-home"),
+        )
+
+        write(
+            root / "Cargo.toml",
+            """[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+""",
+        )
+        write(
+            root / "crates/cli/Cargo.toml",
+            """[package]
+name = "ws-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ws-engine = { path = "../engine", version = "0.3.0" }
+""",
+        )
+        write(root / "crates/cli/src/lib.rs", "pub fn cli() -> u32 { ws_engine::v() }\n")
+        write(
+            root / "crates/engine/Cargo.toml",
+            """[package]
+name = "ws-engine"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+""",
+        )
+        write(root / "crates/engine/src/lib.rs", "pub fn v() -> u32 { 1 }\n")
+        write(
+            root / "dev.toml",
+            """format = 1
+
+[release]
+tag = "v{version}"
+version = { extension = "cargo" }
+publish = { task = "publish" }
+
+[task.publish]
+extension = "cargo"
+needs = [{ project = "crates/engine", task = "publish" }]
+""",
+        )
+        write(
+            root / "crates/engine/dev.toml",
+            """format = 1
+
+[release]
+tag = "engine-v{version}"
+
+[task.publish]
+extension = "cargo"
+""",
+        )
+        subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root, env=env, check=True, capture_output=True)
+        self.finish_setup(root, bare, message="feat: initial workspace")
+        for tag in ("v1.0.0", "engine-v0.3.0"):
+            git("tag", tag, cwd=root)
+            git("push", "-q", str(bare), f"refs/tags/{tag}", cwd=root)
+
+        # Separate commits in root (cli) and crates/engine.
+        self.merge_commit(root, bare, message="feat: cli feature", **{"crates/cli/src/lib.rs": "pub fn cli() -> u32 { ws_engine::v() + 1 }\n"})
+        self.merge_commit(root, bare, message="fix: engine bugfix", **{"crates/engine/src/lib.rs": "pub fn v() -> u32 { 2 }\n"})
+
+        # 1. `dev release plan` at the root plans BOTH releases without complaining about disagreeing versions.
+        planned = self.call("release", "plan", "--json", cwd=root, env=env)
+        self.assertEqual(planned.returncode, 0, planned.stdout + planned.stderr)
+        data = json.loads(planned.stdout)
+        by_tag = {r["pattern"]: r for r in data["releases"]}
+        self.assertEqual(by_tag["v{version}"]["current"], "1.0.0")
+        self.assertEqual(by_tag["v{version}"]["next"], "1.1.0")
+        self.assertEqual(by_tag["engine-v{version}"]["current"], "0.3.0")
+        self.assertEqual(by_tag["engine-v{version}"]["next"], "0.3.1")
+
+        # 2. `dev release apply --root` bumps root to 1.1.0, leaves engine at 0.3.0, keeps Cargo.lock valid.
+        applied_root = self.call("release", "apply", "--root", cwd=root, env=env)
+        self.assertEqual(applied_root.returncode, 0, applied_root.stdout + applied_root.stderr)
+        self.assertIn('version = "1.1.0"', (root / "Cargo.toml").read_text())
+        self.assertIn('version = "0.3.0"', (root / "crates/engine/Cargo.toml").read_text())
+        lock_after_root = (root / "Cargo.lock").read_text()
+        self.assertIn('name = "ws-cli"\nversion = "1.1.0"', lock_after_root)
+        self.assertIn('name = "ws-engine"\nversion = "0.3.0"', lock_after_root)
+        locked1 = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertEqual(locked1.returncode, 0, locked1.stderr)
+
+        # 3. `dev release apply --project crates/engine` bumps engine 0.3.0 -> 0.3.1 (compatible with "0.3.0"),
+        # updates root Cargo.lock, and leaves crates/cli/Cargo.toml untouched.
+        cli_before = (root / "crates/cli/Cargo.toml").read_text()
+        applied_eng = self.call("release", "apply", "--project", "crates/engine", cwd=root, env=env)
+        self.assertEqual(applied_eng.returncode, 0, applied_eng.stdout + applied_eng.stderr)
+        self.assertIn('version = "0.3.1"', (root / "crates/engine/Cargo.toml").read_text())
+        self.assertEqual((root / "crates/cli/Cargo.toml").read_text(), cli_before)
+        self.assertIn('name = "ws-engine"\nversion = "0.3.1"', (root / "Cargo.lock").read_text())
+        locked2 = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertEqual(locked2.returncode, 0, locked2.stderr)
+
+        # 4. Breaking engine bump 0.3.1 -> 0.4.0 updates incompatible requirement in crates/cli/Cargo.toml
+        # so Cargo can still resolve the workspace.
+        applied_break = self.call("release", "apply", "--project", "crates/engine", "--version", "0.4.0", cwd=root, env=env)
+        self.assertEqual(applied_break.returncode, 0, applied_break.stdout + applied_break.stderr)
+        self.assertIn('version = "0.4.0"', (root / "crates/engine/Cargo.toml").read_text())
+        self.assertIn('ws-engine = { path = "../engine", version = "0.4.0" }', (root / "crates/cli/Cargo.toml").read_text())
+        self.assertIn('name = "ws-engine"\nversion = "0.4.0"', (root / "Cargo.lock").read_text())
+        locked3 = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertEqual(locked3.returncode, 0, locked3.stderr)
+
+        # 5. Commit and run `dev release publish`: engine publishes first (via needs) with ONLY ws-engine@0.4.0,
+        # then root publishes with ONLY ws-cli@1.1.0.
+        git("add", "-A", cwd=root)
+        git("commit", "-q", "-m", "chore: release 1.1.0 and engine 0.4.0", cwd=root)
+        git("push", "-q", str(bare), "HEAD:refs/heads/main", cwd=root)
+        calls_log.unlink(missing_ok=True)
+        published = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(published.returncode, 0, published.stdout + published.stderr)
+        pub_calls = [
+            json.loads(line)
+            for line in calls_log.read_text().splitlines()
+            if line.strip() and json.loads(line)["cmd"] == "cargo" and json.loads(line)["argv"][:1] == ["publish"]
+        ]
+        self.assertEqual(len(pub_calls), 2, pub_calls)
+        self.assertIn("ws-engine@0.4.0", pub_calls[0]["argv"])
+        self.assertNotIn("ws-cli@1.1.0", pub_calls[0]["argv"])
+        self.assertIn("ws-cli@1.1.0", pub_calls[1]["argv"])
+        self.assertNotIn("ws-engine@0.4.0", pub_calls[1]["argv"])
+        self.assertIsNotNone(self.public_release(base, "engine-v0.4.0"))
+        self.assertIsNotNone(self.public_release(base, "v1.1.0"))
+
+        # 6. An excluded member that mistakenly inherits `version.workspace = true` (under `[package]` or
+        # legacy `[project]`) is refused cleanly.
+        for header in ("[package]", "[project]"):
+            write(
+                root / "crates/engine/Cargo.toml",
+                f'{header}\nname = "ws-engine"\nversion.workspace = true\nedition = "2021"\nlicense = "MIT"\n',
+            )
+            bad_inherit = subprocess.run([os.environ["DEV_CARGO"], "version"], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(bad_inherit.returncode, 0, header)
+            self.assertIn("belongs to another release, so it cannot use version.workspace = true", bad_inherit.stderr)
+
+        # 7. Two sibling project crates sharing the SAME release tag raise their inter-crate path+version dep
+        # on a compatible minor bump (not treated as another release).
+        base2, root2, bare2, _, env2 = self.make_repo("cargo-shared-tag")
+        env2.update(
+            PATH=os.pathsep.join([str(tools), os.path.dirname(os.environ["DEV_CARGO"]), env2["PATH"]]),
+            RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            CARGO_HOME=str(base2 / "cargo-home"),
+        )
+        write(
+            root2 / "Cargo.toml",
+            """[package]
+name = "root-other"
+version = "0.5.0"
+edition = "2021"
+
+[dependencies]
+shared-a = { path = "a", version = "1.0.0" }
+
+[workspace]
+resolver = "2"
+members = ["a", "b"]
+
+[workspace.dependencies]
+shared-a = { path = "a", version = "1.0.0" }
+other-alias = { package = "shared-a", path = "a", version = "1.0.0" }
+""",
+        )
+        write(root2 / "src/lib.rs", "pub fn r() -> u32 { shared_a::a() }\n")
+        write(root2 / "a/Cargo.toml", '[package]\nname = "shared-a"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(root2 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(
+            root2 / "b/Cargo.toml",
+            '[package]\nname = "shared-b"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nshared-a.workspace = true\n\n[dev-dependencies]\nshared-a = { path = "../a", version = "1.0.0" }\n',
+        )
+        write(root2 / "b/src/lib.rs", "pub fn b() -> u32 { shared_a::a() }\n")
+        write(root2 / "dev.toml", 'format = 1\n[release]\nversion = { extension = "cargo" }\n')
+        write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "lib-v{version}"\n')
+        write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "lib-v{version}"\n')
+        subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root2, env=env2, check=True, capture_output=True)
+        self.finish_setup(root2, bare2, message="feat: shared tag init")
+        git("tag", "lib-v1.0.0", cwd=root2)
+        git("push", "-q", str(bare2), "refs/tags/lib-v1.0.0", cwd=root2)
+        self.merge_commit(root2, bare2, message="feat: bump shared release", **{"a/src/lib.rs": "pub fn a() -> u32 { 2 }\n"})
+        applied_shared = self.call("release", "apply", "--project", "a", cwd=root2, env=env2)
+        self.assertEqual(applied_shared.returncode, 0, applied_shared.stdout + applied_shared.stderr)
+        self.assertIn('version = "1.1.0"', (root2 / "a/Cargo.toml").read_text())
+        self.assertIn('version = "1.1.0"', (root2 / "b/Cargo.toml").read_text())
+        root2_manifest = (root2 / "Cargo.toml").read_text()
+        self.assertIn('[dependencies]\nshared-a = { path = "a", version = "1.0.0" }', root2_manifest)
+        self.assertIn('shared-a = { path = "a", version = "1.1.0" }', root2_manifest)
+        self.assertIn('other-alias = { package = "shared-a", path = "a", version = "1.0.0" }', root2_manifest)
+        self.assertIn('shared-a = { path = "../a", version = "1.1.0" }', (root2 / "b/Cargo.toml").read_text())
+        locked_shared = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root2, env=env2, capture_output=True, text=True)
+        self.assertEqual(locked_shared.returncode, 0, locked_shared.stderr)
+
+        # 8. Single-member virtual workspace with distinct root and member tags keeps root's compatible
+        # [workspace.dependencies] requirement untouched on a compatible bump.
+        base3, root3, bare3, _, env3 = self.make_repo("cargo-one-member")
+        env3.update(
+            PATH=os.pathsep.join([str(tools), os.path.dirname(os.environ["DEV_CARGO"]), env3["PATH"]]),
+            RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            CARGO_HOME=str(base3 / "cargo-home"),
+        )
+        write(
+            root3 / "Cargo.toml",
+            '[workspace]\nresolver = "2"\nmembers = ["a"]\n\n[workspace.dependencies]\nsolo-a = { path = "a", version = "1.0.0" }\n',
+        )
+        write(root3 / "a/Cargo.toml", '[package]\nname = "solo-a"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(root3 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(root3 / "VERSION", "0.1.0\n")
+        write(root3 / "dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write(root3 / "a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\nversion = { extension = "cargo" }\n')
+        subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root3, env=env3, check=True, capture_output=True)
+        self.finish_setup(root3, bare3, message="feat: solo init")
+        git("tag", "a-v1.0.0", cwd=root3)
+        git("push", "-q", str(bare3), "refs/tags/a-v1.0.0", cwd=root3)
+        self.merge_commit(root3, bare3, message="feat: bump solo", **{"a/src/lib.rs": "pub fn a() -> u32 { 2 }\n"})
+        applied_solo = self.call("release", "apply", "--project", "a", cwd=root3, env=env3)
+        self.assertEqual(applied_solo.returncode, 0, applied_solo.stdout + applied_solo.stderr)
+        self.assertIn('version = "1.1.0"', (root3 / "a/Cargo.toml").read_text())
+        self.assertIn('solo-a = { path = "a", version = "1.0.0" }', (root3 / "Cargo.toml").read_text())

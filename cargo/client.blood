@@ -45,6 +45,51 @@ fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
     std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
 }
 
+/// Whether environment variable `name` holds a Cargo registry token.
+fn is_cargo_token_name(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name).replace("-", "_")
+    lower == "cargo_registry_token" || (lower.starts_with("cargo_registries_") && lower.ends_with("_token"))
+}
+
+/// Environment layer that hides Cargo registry token variables when calling `dev.projects` (which runs `git`).
+// @mara implements REQ-CARGO-TOKEN
+pub layer NoCargoTokenEnv(entries: Vec<std.sys.EnvEntryBytes>): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        if is_cargo_token_name(name) { return .None }
+        for e in entries {
+            if (try e.key.to_str()) is .Ok(k) && k == name {
+                return if (try e.value.to_str()) is .Ok(v) { .Some(v) } else { .None }
+            }
+        }
+        .None
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        if is_cargo_token_name(name) { return .None }
+        for e in entries {
+            if (try e.key.to_str()) is .Ok(k) && k == name { return .Some(e.value.clone()) }
+        }
+        .None
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { entries.clone() }
+    fn arg(i: u64) -> Option<str> { let _ = i; .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
+    fn hostname() -> str fails { std.sys.IoError } { "" }
+}
+
+/// Captures the current environment without Cargo registry token variables.
+// @mara implements REQ-CARGO-TOKEN
+pub fn filtered_env_entries() -> Vec<std.sys.EnvEntryBytes> needs { std.sys.Env } {
+    let out: Vec<std.sys.EnvEntryBytes> = []
+    for e in std.sys.Env.vars_bytes() {
+        let keep = match (try e.key.to_str()) {
+            .Ok(name) => !is_cargo_token_name(name),
+            .Err(_) => true,
+        }
+        if keep { out.push(e.clone()) }
+    }
+    out
+}
+
 /// Whether an inherited environment entry `NAME=value` stays when starting a child process.
 /// Cargo registry tokens are kept only for commands that legitimately authenticate with crates.io
 /// (such as `cargo publish`), never for `curl`, `cargo metadata`, or `--dry-run`.
@@ -54,10 +99,8 @@ priv fn stays(entry: std.bytes.Bytes, allow_token: bool) -> bool {
     if allow_token { return true }
     let end: u64 = 0
     while end < entry.len() && entry.byte(end) != '=' { end += 1 }
-    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(entry.view_range(0, end))).replace("-", "_")
-    if name == "cargo_registry_token" { return false }
-    if name.starts_with("cargo_registries_") && name.ends_with("_token") { return false }
-    true
+    let name = std.text.from_utf8_lossy(entry.view_range(0, end))
+    !is_cargo_token_name(name)
 }
 
 /// The end of this program after `signal`, as if the signal had ended it.

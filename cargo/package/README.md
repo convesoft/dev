@@ -23,13 +23,15 @@ With [`dev`](https://github.com/convesoft/dev), run them as `dev cargo version`,
 ## Version
 
 - Works on a single crate or a Cargo workspace in the current directory.
-- Updates `[workspace.package].version`, member `[package].version` fields that are not inherited from the workspace, internal path dependencies between workspace crates where `Cargo.toml` names a version, and `Cargo.lock` if one exists.
+- Updates `[workspace.package].version`, member `[package].version` fields that are not inherited from the workspace, internal path dependencies between workspace crates where `Cargo.toml` names a version, and `Cargo.lock` at the workspace root if one exists.
+- In a Cargo workspace where a member belongs to another release (a project whose nearest `dev.toml` sets a different `[release]` `tag`), `version` leaves that member out of its read and write scope. A member with its own release must declare its own `version` rather than `version.workspace = true`. When bumping a crate, path-and-version dependency requirements in manifests of another release are updated only when Cargo could not otherwise resolve the workspace (for example an exact pin or a breaking bump), leaving compatible requirements untouched.
 - Preserves comments, formatting and all other entries in `Cargo.toml` and `Cargo.lock`, works offline, creates no commit or tag, and runs no build script.
 - Known limits: `[patch.<git-url>]` and index-URL patch keys are not rewritten automatically. A `[patch]` dependency locked to a newer registry version, or bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock`, can rewrite an external dependency pin or lock entry incorrectly and require manual repair.
 
 ## Publish
 
-- Skips crates with `publish = false` or restricted to other registries.
+- Skips crates with `publish = false`, restricted to other registries, or belonging to another release in `dev.toml`.
+- When a crate in one release depends on an unpublished version of a crate in another release, declare that publish order with `needs` on the publish task in `dev.toml`; `dev-cargo` does not order across releases itself.
 - Checks the crates.io sparse index (`https://index.crates.io/`) for every publishable crate before uploading anything, retrying transient errors without using a stale cache.
 - Skips crates that crates.io already has in their current version (including yanked versions), so a stopped release can be repeated safely.
 - Passes the remaining crates together to `cargo publish --registry crates-io`, so Cargo orders them by their dependencies and verifies each before uploading.
@@ -50,7 +52,7 @@ steps:
 
 ## Set up Trusted Publishing
 
-Declare the GitHub Actions workflow (and optional environment) in `dev.toml`:
+Declare the GitHub Actions workflow (and optional environment) in `dev.toml` at the repository root (in a monorepo with projects, `[extension.cargo]` belongs only in the root `dev.toml` and applies to project folders as well):
 
 ```toml
 [extension.cargo]
@@ -58,7 +60,7 @@ workflow = "release.yml"
 environment = "release"                  # only if the workflow uses one
 ```
 
-Then run `dev cargo init`, or `dev cargo init --dry-run` to inspect the plan without a terminal or token.
+Then run `dev cargo init`, or `dev cargo init --dry-run` to inspect the plan without a terminal or token. At the root of a repository without a `Cargo.toml` there, `dev cargo init` names the project folders that contain a `Cargo.toml`.
 
 - crates.io requires a crate to exist before configuring Trusted Publishing. Create a temporary API token at `https://crates.io/settings/tokens` with the scopes `publish-new` and `trusted-publishing`, and either pass it in `CARGO_REGISTRY_TOKEN` or log in with `cargo login`.
 - For each publishable crate that crates.io lacks, `dev cargo init` publishes a minimal `0.0.0` placeholder from a private temporary directory without modifying your repository. The first real release replaces it.

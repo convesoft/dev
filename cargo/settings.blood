@@ -1,9 +1,18 @@
 /// Reads `[extension.cargo]` in `dev.toml`.
 namespace cargo
 
-/// What `dev.toml` says about Cargo. `folder` is that of the file, or where the program started without one.
+/// What `dev.toml` says about Cargo for the repository around `start`.
+/// `folder` is the repository root (when any `dev.toml` exists), or `start` without one.
+/// `in_project` is true when `start` is inside a discovered project.
+/// `cargo_projects` lists discovered project names (sorted) whose folder contains a `Cargo.toml`.
 @derive(std.Eq, std.Show)
-pub struct Settings { pub folder: str, pub workflow: Option<str>, pub environment: Option<str> }
+pub struct Settings {
+    pub folder: str,
+    pub workflow: Option<str>,
+    pub environment: Option<str>,
+    pub in_project: bool = false,
+    pub cargo_projects: Vec<str> = [],
+}
 
 fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { message: "$at $problem" } }
 
@@ -43,18 +52,69 @@ fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid 
     fail invalid(at, "must be the name of an environment on GitHub, such as \"release\" (at most 255 bytes, without ' \" ` , ; \\). Without one, remove the key.")
 }
 
-/// The settings for the repository around the directory `start`.
+/// Empty Cargo settings when no `dev.toml` exists around `start`.
+pub fn empty_settings(start: str) -> Settings {
+    Settings { folder: start.clone(), workflow: .None, environment: .None, in_project: false, cargo_projects: [] }
+}
+
+/// Reads `[extension.cargo]` from a discovered repository layout.
+/// `workflow` and `environment` belong only in the root `dev.toml` and apply to projects as well;
+/// placing them in a project's `dev.toml` is an error.
 // @mara implements REQ-CARGO-SETTINGS
-pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
-    let found = dev.config.extension_settings(start, "cargo")?
-    let at = found.label
-    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), workflow: .None, environment: .None }
-    for entry in found.entries {
-        match entry.key {
-            "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
-            "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
-            _ => fail unknown_key(at, entry.key, "workflow, environment"),
+pub fn settings_from(found: dev.projects.Found) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let settings = Settings {
+        folder: found.root.clone(),
+        workflow: .None,
+        environment: .None,
+        in_project: found.current.is_some(),
+        cargo_projects: [],
+    }
+    if found.has_root_config {
+        let ext = dev.config.extension_in(found.root, "cargo")?
+        let at = ext.label
+        for entry in ext.entries {
+            match entry.key {
+                "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
+                "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
+                _ => fail unknown_key(at, entry.key, "workflow, environment"),
+            }
+        }
+    }
+    for project in found.projects {
+        let ext = dev.config.extension_in(project.root, "cargo")?
+        let at = ext.label
+        for entry in ext.entries {
+            match entry.key {
+                "workflow" | "environment" => fail invalid("$at.${entry.key}", "belongs only in the dev.toml at the root of the repository."),
+                _ => fail unknown_key(at, entry.key, "workflow, environment"),
+            }
+        }
+        if std.sys.Fs.exists(std.path.join(project.root, "Cargo.toml")) ?? false {
+            settings.cargo_projects.push(project.name.clone())
         }
     }
     settings
+}
+
+/// Discovers the repository root and projects around `start` using `dev.projects`, hiding Cargo
+/// registry tokens from any `git` subprocesses.
+// @mara implements REQ-CARGO-SETTINGS
+// @mara implements REQ-CARGO-TOKEN
+pub fn discover_repo(start: str) -> Option<dev.projects.Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, Failure } {
+    let env_entries = filtered_env_entries()
+    provide { NoCargoTokenEnv(env_entries) } {
+        dev.projects.discover(start) catch {
+            dev.checkout.Unknown { message } => fail failure(message)
+            dev.config.Invalid { message } => fail dev.config.Invalid { message }
+        }
+    }
+}
+
+/// The settings for the repository around the directory `start`.
+// @mara implements REQ-CARGO-SETTINGS
+pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, Failure } {
+    match discover_repo(start)? {
+        .Some(found) => settings_from(found)?,
+        .None => empty_settings(start),
+    }
 }

@@ -116,3 +116,32 @@ test "edit_cargo_lock updates only matching workspace crate versions and leaves 
     stale.insert("my-core", "0.1.1")
     assert (try edit_cargo_lock("/ws/Cargo.lock", lock, stale, "0.2.0")).is_err()
 }
+
+// @mara verifies REQ-CARGO-VERSION
+test "only_incompatible_deps leaves compatible requirements alone and updates breaking ones" {
+    provide { std.sys.MemFs } {
+        let members: Map<str, str> = Map.new()
+        members.insert("/ws/crates/engine", "engine")
+        let no_patch: Map<str, Map<str, str>> = Map.new()
+        let cli = "[package]\nname = \"cli\"\nversion = \"1.0.0\"\n[dependencies]\nengine = { path = \"../engine\", version = \"0.3.0\" }\n"
+
+        // 0.3.1 satisfies ^0.3.0, so the other release's manifest is untouched.
+        let compat = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: cli.clone(), new_version: "0.3.1", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: false, update_package: false, only_incompatible_deps: true })?
+        assert compat == cli
+
+        // 0.4.0 breaks ^0.3.0, so the dependency requirement is updated to keep Cargo resolvable.
+        let breaking = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: cli, new_version: "0.4.0", manifest_dir: "/ws/crates/cli", member_dirs: members.clone(), patched_crates: no_patch.clone(), update_workspace_package: false, update_package: false, only_incompatible_deps: true })?
+        assert breaking.contains("version = \"0.4.0\"")
+
+        // Exact pin =0.3.0 breaks on 0.3.1, so it is updated even for a patch bump.
+        let exact = "[package]\nname = \"cli\"\nversion = \"1.0.0\"\n[dependencies]\nengine = { path = \"../engine\", version = \"=0.3.0\" }\n"
+        let updated_exact = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: exact, new_version: "0.3.1", manifest_dir: "/ws/crates/cli", member_dirs: members, patched_crates: no_patch, update_workspace_package: false, update_package: false, only_incompatible_deps: true })?
+        assert updated_exact.contains("version = \"=0.3.1\"")
+
+        // When both [package] and [project] exist, only [package].version is edited.
+        let both = "[package]\nname = \"cli\"\nversion = \"1.0.0\"\n\n[project]\nversion = \"0.2.0\"\n"
+        let edited_both = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: both, new_version: "1.1.0", manifest_dir: "/ws", member_dirs: Map.new(), patched_crates: Map.new(), update_workspace_package: false, update_package: true })?
+        assert edited_both.contains("[package]\nname = \"cli\"\nversion = \"1.1.0\"")
+        assert edited_both.contains("[project]\nversion = \"0.2.0\"")
+    }
+}

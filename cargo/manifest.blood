@@ -110,6 +110,69 @@ pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> 
     Workspace { root, cwd_manifest: cwd_manifest.clone(), is_workspace, crates, all_members }
 }
 
+/// Release ownership information for filtering Cargo workspace members belonging to another release.
+pub struct ReleaseScope {
+    pub repo_root: str,
+    pub all_projects: Vec<str>,
+    pub groups: Vec<dev.release_groups.Group>,
+    pub cwd_tag: Option<dev.version.Pattern>,
+}
+
+fn tag_for_owner(groups: Vec<dev.release_groups.Group>, owner: Option<str>) -> Option<dev.version.Pattern> {
+    for g in groups {
+        match owner {
+            .None => if g.has_root { return .Some(g.tag.clone()) },
+            .Some(name) => if g.projects.contains(name) { return .Some(g.tag.clone()) },
+        }
+    }
+    .None
+}
+
+/// Whether a crate in `dir` belongs to a different release than `scope.cwd_tag` (either setting a
+/// different `[release]` `tag`, or belonging to no release when `cwd` belongs to one).
+// @mara implements REQ-CARGO-VERSION
+// @mara implements REQ-CARGO-PUBLISH
+pub fn belongs_to_other_release(scope: ReleaseScope, dir: str) -> bool needs { std.sys.Fs } {
+    let resolved = canonical_path(dir)
+    let prefix = if scope.repo_root == "/" { "/" } else { "${scope.repo_root}/" }
+    let owner: Option<str> = if resolved == scope.repo_root {
+        .None
+    } else if resolved.starts_with(prefix) {
+        dev.projects.current_name(scope.repo_root, resolved, scope.all_projects)
+    } else {
+        return false
+    }
+    let member_tag = tag_for_owner(scope.groups, owner)
+    member_tag != scope.cwd_tag
+}
+
+/// Resolves the release groups around `cwd` using `dev.projects` and `dev.release_groups`.
+/// Returns `None` when there is no `dev.toml`, no discovered projects, or no `[release]` anywhere.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements REQ-CARGO-PUBLISH
+pub fn load_release_scope(cwd: str, found: Option<dev.projects.Found>) -> Option<ReleaseScope> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, Failure } {
+    let .Some(discovered) = found else { return .None }
+    if discovered.projects.is_empty() { return .None }
+    let env_entries = filtered_env_entries()
+    let workspace = provide { NoCargoTokenEnv(env_entries) } {
+        dev.projects.load(cwd) catch {
+            dev.checkout.Unknown { message } => fail failure(message)
+            dev.config.Invalid { message } => fail dev.config.Invalid { message }
+        }
+    }
+    let has_release = if workspace.root_config is .Some(rc) { rc.release.is_some() } else { false }
+    for loaded in workspace.projects {
+        if loaded.config.release.is_some() { has_release = true }
+    }
+    if !has_release { return .None }
+    let groups = dev.release_groups.resolve(workspace) catch {
+        dev.version.Refused { message } => fail failure(message)
+    }
+    let cwd_owner: Option<str> = if workspace.current is .Some(cur) { .Some(cur.name.clone()) } else { .None }
+    let cwd_tag = tag_for_owner(groups, cwd_owner)
+    .Some(ReleaseScope { repo_root: workspace.root, all_projects: workspace.all_projects, groups, cwd_tag })
+}
+
 /// Discovers the Cargo package or workspace in `cwd` using `cargo metadata --no-deps --format-version 1`.
 // @mara implements REQ-CARGO-VERSION
 // @mara implements ADR-CARGO-TOML-EDIT
@@ -127,4 +190,30 @@ pub fn discover(cwd: str) -> Workspace needs { std.sys.Fs, Machine } fails { Fai
         fail failure("cargo metadata failed: $why")
     }
     parse_metadata(std.text.from_utf8_lossy(answer.out), manifest_path, is_workspace)?
+}
+
+/// Discovers the Cargo package or workspace in `cwd`, resolves release ownership once when needed,
+/// and for a workspace leaves out members belonging to another release while keeping `all_members` complete.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements REQ-CARGO-PUBLISH
+pub fn discover_with_scope(cwd: str, found: Option<dev.projects.Found>) -> (Workspace, Option<ReleaseScope>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, Machine } fails { dev.config.Invalid, Failure, Stopped } {
+    let ws = discover(cwd)?
+    Machine.check_stopped()?
+    let in_parent_workspace = canonical_path(std.path.join(ws.root, "Cargo.toml")) != canonical_path(ws.cwd_manifest)
+    if !ws.is_workspace && ws.all_members.len() <= 1 && !in_parent_workspace { return (ws, .None) }
+    let scope = load_release_scope(cwd, found)?
+    Machine.check_stopped()?
+    if !ws.is_workspace { return (ws, scope) }
+    let .Some(sc) = scope else { return (ws, .None) }
+    let filtered = [c.clone() for c in ws.crates if !belongs_to_other_release(sc, c.dir)]
+    (Workspace { crates: filtered, ..ws }, .Some(sc))
+}
+
+/// Discovers the Cargo package or workspace in `cwd` and, for a workspace, leaves out members
+/// belonging to another release while keeping `all_members` complete.
+// @mara implements REQ-CARGO-VERSION
+// @mara implements REQ-CARGO-PUBLISH
+pub fn discover_for_release(cwd: str, found: Option<dev.projects.Found>) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, Machine } fails { dev.config.Invalid, Failure, Stopped } {
+    let (ws, _) = discover_with_scope(cwd, found)?
+    ws
 }
