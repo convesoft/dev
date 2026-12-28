@@ -224,6 +224,10 @@ fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>,
     if diff_res is .Ok(got) {
         collect_raw_diff(got.out, prefix, mut files, mut dirs)
         collect_diagnostics(got.said, prefix, mut dirs, mut unknown_change)
+    } else if (try asked(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])).is_ok() {
+        let _ = diff_res?
+    } else {
+        push_unique(mut dirs, rel)
     }
     let untracked = asked(dir, ["ls-files", "--others", "--exclude-standard", "-z"])?
     collect_untracked(untracked.out, prefix, mut files, mut dirs)

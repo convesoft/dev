@@ -453,11 +453,26 @@ run = "echo web-test"
         self.assertEqual(steps, [])
         git("checkout", "--", "README", cwd="server/lib")
 
-        # Git tracing env vars (GIT_TRACE, GIT_TRACE2_EVENT) on a clean checkout run nothing.
-        for trace_env in ({"GIT_TRACE": "1"}, {"GIT_TRACE2_EVENT": "1"}):
+        # Git tracing env vars (GIT_TRACE, GIT_TRACE_REFS, GIT_TRACE2_EVENT) and global trace2 config
+        # on a clean checkout run nothing.
+        trace_cfg = os.path.join(self.base, "trace2.gitconfig")
+        pathlib.Path(trace_cfg).write_text("[trace2]\neventTarget = 1\nnormalTarget = 1\nperfTarget = 1\n")
+        for trace_env in ({"GIT_TRACE": "1"}, {"GIT_TRACE_REFS": "1"}, {"GIT_TRACE2_EVENT": "1"}, {"GIT_CONFIG_GLOBAL": trace_cfg}):
             with self.subTest(trace_env), unittest.mock.patch.dict(os.environ, trace_env):
                 steps, _ = self.plan("test", "--project", "web", "--changed", "--base", base)
                 self.assertEqual(steps, [])
+
+        # A failing `git diff` inside a submodule (e.g. broken diff.orderFile) refuses instead of skipping.
+        git("config", "diff.orderFile", "missing-order-file", cwd="server/lib")
+        pathlib.Path("server/lib/api.json").write_text('{"v":3}\n')
+        pathlib.Path("server/lib/untracked").write_text("x\n")
+        try:
+            ran = self.call("test", "--project", "web", "--changed", "--base", base, "--plan")
+            self.assertEqual(ran.returncode, 2, ran.stderr)
+        finally:
+            git("config", "--unset", "diff.orderFile", cwd="server/lib")
+            git("checkout", "--", "api.json", cwd="server/lib")
+            os.unlink("server/lib/untracked")
 
         # Unreadable directory inside submodule `server/lib/closed` is attributed to `server/lib/closed`,
         # selecting `server` (and NOT unrelated `apps`).
