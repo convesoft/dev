@@ -197,6 +197,7 @@ fn replace_version_in(commands: Vec<dev.config.Command>, version: str) -> Vec<de
 /// Adds the step of `(project, task, variant)` with everything it needs, unless the plan has it
 /// already. Returns its place. When `release_version` is set, replaces `{version}` in declared
 /// `run`/`args` (leaving caller `args` untouched) and adds `DEV_VERSION` to the step environment.
+/// `base` is the commit that `--changed` compared with, or empty, and becomes `DEV_BASE`.
 /// Any `need` whose `(project, task)` appears in `skip` (a foreign release's publish task) is
 /// omitted because release-level ordering guarantees it already finished.
 // @mara implements REQ-NEEDS
@@ -206,7 +207,8 @@ fn replace_version_in(commands: Vec<dev.config.Command>, version: str) -> Vec<de
 // @mara implements REQ-PROJECT-NEEDS
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara implements REQ-RELEASE-OWN-VERSION
-fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool, release_version: Option<str>, skip: Vec<TargetTask>) -> u64 fails { Refused } {
+// @mara implements REQ-BASE-VARIABLE
+fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool, release_version: Option<str>, skip: Vec<TargetTask>, base: str) -> u64 fails { Refused } {
     for i in 0..steps.len() {
         if steps[i].project == project && steps[i].task == task.name && steps[i].variant == variant { return i }
     }
@@ -264,10 +266,12 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
             fail Refused { message: "$display needs ${dev.config.need_label(need)}, which is not available" }
         }
         let need_task = find(need_cfg, need.task)?
-        after.push(add_step(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope, release_version, skip)?)
+        after.push(add_step(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope, release_version, skip, base)?)
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
     let env = settings.env.clone()
+    // Also when it is empty, so that the value of a call around this one does not stay.
+    env.push(dev.config.Variable { name: "DEV_BASE", value: base.clone() })
     // @mara implements REQ-EXTENSION-TASK
     if settings.extension.is_some() {
         env.push(dev.config.Variable { name: "DEV_PROJECT", value: project.clone() ?? "" })
@@ -279,8 +283,8 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
     steps.len() - 1
 }
 
-fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool) -> u64 fails { Refused } {
-    add_step(workspace, mut steps, project, config, task, variant, args, explicit_scope, .None, [])?
+fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<str>, config: dev.config.Config, task: dev.config.Task, variant: Option<str>, args: Vec<str>, explicit_scope: bool, base: str) -> u64 fails { Refused } {
+    add_step(workspace, mut steps, project, config, task, variant, args, explicit_scope, .None, [], base)?
 }
 
 /// Resolves which project(s) and/or root a `call` selects.
@@ -375,8 +379,8 @@ fn task_has_variant(task: dev.config.Task, name: str) -> bool {
 pub struct Planned { pub steps: Vec<Step>, pub notes: Vec<str> }
 
 /// Plans `call` over `targets`. `allow_fallback` enables `REQ-PROJECT-VARIANT` fallback to the
-/// plain task when a project lacks a requested variant.
-fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: Vec<Selected>, allow_fallback: bool) -> Vec<Step> fails { Refused } {
+/// plain task when a project lacks a requested variant. `base` is as in `add_step`.
+fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: Vec<Selected>, allow_fallback: bool, base: str) -> Vec<Step> fails { Refused } {
     let variants = call.variants.clone()
     let args = call.args.clone()
     // @mara implements REQ-VARIANT-WORD
@@ -426,18 +430,18 @@ fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: V
     let steps: Vec<Step> = []
     for target in targets {
         if variants.is_empty() {
-            let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, args, explicit_scope)?
+            let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, args, explicit_scope, base)?
         } else if !allow_fallback {
             for variant in variants {
-                let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), args, explicit_scope)?
+                let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), args, explicit_scope, base)?
             }
         } else {
             for variant in variants {
                 if task_has_variant(target.task, variant) {
-                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), [], explicit_scope)?
+                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), [], explicit_scope, base)?
                 } else if !is_variant_only(target.task) {
                     // A project whose task lacks the variant runs the task without it.
-                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, [], explicit_scope)?
+                    let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, [], explicit_scope, base)?
                 } else {
                     let display = dev.config.step_label(target.project, target.task.name, .None)
                     fail Refused { message: "$display runs only as a variant and has no variant $variant. ${variant_list(target.task)}" }
@@ -479,7 +483,7 @@ pub fn plan_targets_skipping(workspace: dev.projects.Workspace, targets: Vec<Tar
             fail Refused { message: "$where has no dev.toml" }
         }
         let task = find(cfg, target.task)?
-        let idx = add_step(workspace, mut steps, target.project, cfg, task, .None, args, false, ver, skip)?
+        let idx = add_step(workspace, mut steps, target.project, cfg, task, .None, args, false, ver, skip, "")?
         indices.push(idx)
     }
     (steps, indices)
@@ -505,7 +509,7 @@ pub fn plan_targets(workspace: dev.projects.Workspace, targets: Vec<TargetTask>,
 // @mara enforces ADR-ONE-PLANNER
 pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step> fails { Refused } {
     let targets = select_targets(workspace, call)?
-    build_plan(workspace, call, targets, targets.len() > 1)?
+    build_plan(workspace, call, targets, targets.len() > 1, "")?
 }
 
 /// Plans `call` filtered by `--changed` against `changes` from `base_commit`.
@@ -516,7 +520,7 @@ pub fn plan_changed(workspace: dev.projects.Workspace, call: dev.call.Call, base
     let all_targets = select_targets(workspace, call)?
     let allow_fallback = all_targets.len() > 1
     // A call that cannot run is refused even when nothing changed.
-    let _ = build_plan(workspace, call, all_targets, allow_fallback)?
+    let _ = build_plan(workspace, call, all_targets, allow_fallback, base_commit)?
     if dev.changes.is_empty(changes) {
         return Planned { steps: [], notes: ["nothing changed since the commit $base_commit, so nothing runs"] }
     }
@@ -537,7 +541,7 @@ pub fn plan_changed(workspace: dev.projects.Workspace, call: dev.call.Call, base
     if kept.is_empty() {
         return Planned { steps: [], notes: ["no selected project changed since the commit $base_commit, so nothing runs"] }
     }
-    Planned { steps: build_plan(workspace, call, kept, allow_fallback)?, notes }
+    Planned { steps: build_plan(workspace, call, kept, allow_fallback, base_commit)?, notes }
 }
 
 /// The step of `dev setup` or `dev cleanup`, which `name` tells apart. Without a main checkout the

@@ -225,6 +225,46 @@ showUntrackedFiles = no
         self.assertIn("--changed [--base REVISION]", shown)
         self.assertIn("  dev test --changed --base main\n", shown)
 
+    # @mara verifies REQ-BASE-VARIABLE
+    def test_commands_get_the_base_commit(self):
+        say = """run = "sh -c 'echo $0:${DEV_BASE-unset}' %s"\n"""
+        pathlib.Path("dev.toml").write_text(
+            "format = 1\n[task.needed]\n" + say % "needed"
+            + '[task.test]\nneeds = ["needed"]\n' + say % "test"
+            + "[task.test.variant.affected]\n" + say % "affected"
+            + f"""[task.outer]\nrun = ["sh -c 'echo outer:$DEV_BASE'", "{self.dev} test", "{self.dev} test --changed --base HEAD"]\n"""
+        )
+        parent = commit("parent")
+        git("checkout", "-qb", "other")
+        pathlib.Path("file").write_text("other\n")
+        other = commit("other")
+        git("checkout", "-qb", "child", parent)
+        pathlib.Path("new").write_text("")
+        child = commit("child")
+        pathlib.Path("untracked").write_text("")
+        stale = {**os.environ, "DEV_BASE": "stale"}
+
+        def both(base, name="test"):
+            return f"needed:{base}\n{name}:{base}\n"
+
+        for words, shown in (
+            (("test", "--changed"), both(self.first)),
+            # The merge base counts, and not the revision.
+            (("test", "--changed", "--base", "other"), both(parent)),
+            (("test", "--changed", "--base", "other", "--variant", "affected"), both(parent, "affected")),
+            (("test",), both("")),
+            (("outer", "--changed", "--base", "other"), f"outer:{parent}\n" + both("") + both(child)),
+        ):
+            with self.subTest(words):
+                self.assertNotIn(other, shown)
+                ran = self.call(*words, env=stale)
+                self.assertEqual((ran.returncode, ran.stdout), (0, shown), ran.stderr)
+        steps = json.loads(self.ran("test", "--changed", "--base", "other", "--plan", "--json"))["steps"]
+        self.assertEqual([step["env"] for step in steps], [{"DEV_BASE": parent}] * 2)
+        # For people, a plan leaves out the empty value.
+        self.assertEqual(self.ran("test", "--changed", "--plan").count(f"  env: DEV_BASE={self.first}\n"), 2)
+        self.assertNotIn("DEV_BASE=''", self.ran("test", "--plan"))
+
     def unknown_base(self, problem, *words, **options):
         for flags in ([], ["--plan"], ["--plan", "--json"]):
             error = self.refused("test", "--changed", *flags, *words, **options)

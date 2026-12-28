@@ -1,6 +1,6 @@
 ---
 title: Pass the base commit of --changed to commands in DEV_BASE
-status: todo
+status: in-progress
 type: feature
 related:
   - dev-sxh41p

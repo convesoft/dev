@@ -254,6 +254,15 @@ test "shared variables and those of setup follow the rules of env" {
     refuses("[setup]\nenv.B = \"b\"", "setup", "has nothing to run")
 }
 
+// @mara verifies REQ-BASE-VARIABLE
+test "no table of variables can declare DEV_BASE" {
+    let task = "[task.a]\nrun = \"a\"\n"
+    refuses("[env]\nDEV_BASE = \"b\"", "env.DEV_BASE", "cannot be declared")
+    refuses("[setup]\nrun = \"a\"\nenv.DEV_BASE = \"b\"", "setup.env.DEV_BASE", "cannot be declared")
+    refuses("${task}env.DEV_BASE = \"b\"", "task.a.env.DEV_BASE", "cannot be declared")
+    refuses("${task}[task.a.variant.v]\nenv.DEV_BASE = \"b\"", "task.a.variant.v.env.DEV_BASE", "cannot be declared")
+}
+
 // @mara verifies REQ-COMMAND-WORDS
 test "a command that is empty or needs a shell is refused" {
     for run in ["\"\"", "\"  \"", "\"''\"", "[\"a\", \"\"]"] {

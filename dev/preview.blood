@@ -42,7 +42,11 @@ pub fn text_subset(steps: Vec<dev.plan.Step>, indices: Vec<u64>) -> str {
             lines.push("  needs: ${std.text.join(names, ", ")}")
         }
         lines.push("  cwd: ${dev.call.to_shell([shown.cwd.clone()])}")
-        for name in shown.env.keys_view() { lines.push("  env: ${dev.call.to_shell([name.clone()])}=${dev.call.to_shell([shown.env.lookup(name) ?? ""])}") }
+        for name in shown.env.keys_view() {
+            // Without --changed, it is empty in every step and says nothing to a person.
+            if name == "DEV_BASE" && shown.env.lookup(name) == .Some("") { continue }
+            lines.push("  env: ${dev.call.to_shell([name.clone()])}=${dev.call.to_shell([shown.env.lookup(name) ?? ""])}")
+        }
         for words in shown.run { lines.push("  run: ${dev.call.to_shell(words)}") }
         lines.push("  weight: $weight")
     }

@@ -47,6 +47,7 @@ pub fn general(docs: str) -> str {
     With --changed, dev compares the working tree with the base commit (the merge base with the
     remote's default branch, or REVISION with --base) and keeps only affected projects (by folder,
     affected_by, cross-project needs, or unclaimed files). Without a change, nothing runs.
+    The commands get the full ID of the base commit in DEV_BASE, which is empty without --changed.
 
     Examples:
       dev list
