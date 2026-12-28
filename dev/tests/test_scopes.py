@@ -210,10 +210,17 @@ class Scopes(Machine):
     # @mara verifies REQ-SCOPE-FAILURE
     def test_one_report_for_all_commands_of_a_call(self):
         self.busctl(REFUSES)
+        # Steps that run side by side can ask at the same moment, but only one reports.
         ran = self.call("group", env=self.environment)
         self.assertEqual((ran.returncode, self.times_run()), (0, 3))
         self.assertEqual(ran.stderr.count(OUTSIDE), 1)
-        self.assertEqual(len(self.asked()), 1)
+        self.assertLessEqual(len(self.asked()), 2)
+        asked = len(self.asked())
+        self.configure(self.nested() + "slots = 1\n")
+        ran = self.call("group", env=self.environment)
+        self.assertEqual((ran.returncode, self.times_run()), (0, 6))
+        self.assertEqual(ran.stderr.count(OUTSIDE), 1)
+        self.assertEqual(len(self.asked()), asked + 1)
 
     # @mara verifies REQ-SCOPE-FAILURE
     # @mara verifies REQ-EXIT-STATUS
@@ -329,7 +336,7 @@ class UserManager(Machine):
         self.assertEqual(len([line for line in self.asked() if "StartTransientUnit" in line]), 2)
         # `dev` itself does not move, so a light command after a queued one has no scope.
         ran = self.inside("mixed")
-        queued, light = ran.stdout.splitlines()
+        light, queued = sorted(ran.stdout.splitlines(), key=lambda line: "-dev" in line)
         self.assertRegex(queued, slices + "$")
         self.assertNotIn("-dev", light)
 

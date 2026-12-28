@@ -4,6 +4,9 @@ namespace cargo
 /// The crates.io sparse index base URL.
 pub const SPARSE_INDEX: str = "https://index.crates.io/"
 
+/// The crates.io API base URL.
+pub const CRATES_IO_API: str = "https://crates.io/"
+
 /// User-Agent header sent to crates.io services per crates.io crawler policy.
 pub fn user_agent() -> str { "dev-cargo/${dev.help.VERSION} (+https://github.com/convesoft/dev)" }
 
@@ -176,7 +179,10 @@ pub fn read_index_answer(crate_name: str, answer: Answer) -> IndexLookup fails {
     if status == 404 || status == 410 {
         return .Missing
     }
-    let can_pass = status == 408 || status == 429 || (status >= 500 && status < 600)
+    if status == 429 {
+        fail NoAnswer { why: ": crates.io rate-limited the request (HTTP 429). Wait for the cooldown and run the command again.", can_pass: true }
+    }
+    let can_pass = status == 408 || (status >= 500 && status < 600)
     fail NoAnswer { why: ": it answered with HTTP $status.", can_pass }
 }
 

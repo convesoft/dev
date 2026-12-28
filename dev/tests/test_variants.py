@@ -78,7 +78,7 @@ class Variants(DevTest):
         ran = self.call("only", "--variant", "one,bad,two,one")
         self.assertEqual(ran.returncode, 1)
         self.assertTrue(os.path.exists("one") and os.path.exists("two"))
-        lines = ran.stderr.splitlines()
+        lines = [line for line in ran.stderr.splitlines() if not line.endswith(": started")]
         self.assertEqual([line.split(": ")[1] for line in lines], [f"only --variant {name}" for name in ("one", "bad", "two")])
         self.assertIn("5", lines[1])
         self.assertEqual(self.call("only", "--variant", "one,two").returncode, 0)

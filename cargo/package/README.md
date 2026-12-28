@@ -1,6 +1,6 @@
 # dev-cargo
 
-Reads and sets the version of Rust crates and workspaces, and publishes them to crates.io. It is a static program for Linux on x86-64 and ARM64, and needs `cargo` and `curl`. Publishing multiple crates in one workspace needs Cargo 1.90 or later.
+Reads and sets the version of Rust crates and workspaces, publishes them to crates.io, and sets up Trusted Publishing with GitHub Actions. It is a static program for Linux on x86-64 and ARM64, and needs `cargo` and `curl`. Publishing multiple crates in one workspace needs Cargo 1.90 or later.
 
 ```sh
 npm install -g --allow-scripts=@convesoft/dev-cargo @convesoft/dev-cargo@VERSION
@@ -14,9 +14,11 @@ dev-cargo version              # prints the version of the package or workspace 
 dev-cargo version 1.2.3        # writes it to Cargo.toml, workspace dependencies and Cargo.lock
 dev-cargo publish --dry-run    # checks crates.io and runs cargo publish --dry-run
 dev-cargo publish              # publishes the crates that crates.io does not have yet
+dev-cargo init --dry-run       # shows missing crates to create and the workflow to connect
+dev-cargo init                 # creates missing crates and connects Trusted Publishing
 ```
 
-With [`dev`](https://github.com/convesoft/dev), run it as `dev cargo version` and `dev cargo publish`.
+With [`dev`](https://github.com/convesoft/dev), run them as `dev cargo version`, `dev cargo publish`, and `dev cargo init`.
 
 ## Version
 
@@ -46,12 +48,22 @@ steps:
       CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 ```
 
-## Settings in dev.toml
+## Set up Trusted Publishing
 
-`version` and `publish` need no settings in `dev.toml`. A repository can declare its publishing workflow for `dev-cargo`:
+Declare the GitHub Actions workflow (and optional environment) in `dev.toml`:
 
 ```toml
 [extension.cargo]
 workflow = "release.yml"
 environment = "release"                  # only if the workflow uses one
 ```
+
+Then run `dev cargo init`, or `dev cargo init --dry-run` to inspect the plan without a terminal or token.
+
+- crates.io requires a crate to exist before configuring Trusted Publishing. Create a temporary API token at `https://crates.io/settings/tokens` with the scopes `publish-new` and `trusted-publishing`, and either pass it in `CARGO_REGISTRY_TOKEN` or log in with `cargo login`.
+- For each publishable crate that crates.io lacks, `dev cargo init` publishes a minimal `0.0.0` placeholder from a private temporary directory without modifying your repository. The first real release replaces it.
+- Then it connects the declared workflow and environment to each crate through the crates.io Trusted Publishing API. The token is never prompted for, printed, stored or passed in command-line arguments; it is sent to `curl` only over standard input.
+- If no token is found (for example when Cargo uses an OS keychain) or the token lacks the `trusted-publishing` scope, `dev cargo init` prints the crates.io settings URL and the exact values to enter for each crate.
+- If crates.io rate-limits new crate creation, `dev cargo init` stops creating further crates, connects those that are ready, and tells you to run `dev cargo init` again after the cooldown to finish the rest.
+- It never overwrites another existing Trusted Publisher on a crate, and repeating it skips crates that already exist and match.
+- Revoke the temporary crates.io API token at `https://crates.io/settings/tokens` once `dev cargo init` finishes.

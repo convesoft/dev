@@ -1,0 +1,9 @@
+namespace dev.parallel
+
+// @mara verifies REQ-PARALLEL-STEPS
+test "a step fails with its own status, or if its output is lost" {
+    assert end_of(0, true) is .Passed
+    assert end_of(0, false) is .Failed { status: 1 }
+    assert end_of(4, true) is .Failed { status: 4 }
+    assert end_of(4, false) is .Failed { status: 4 }
+}

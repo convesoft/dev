@@ -80,20 +80,27 @@ class Needs(DevTest):
     def setUp(self):
         self.repository(self.dir.name, TASKS)
         pathlib.Path("say").write_text(SAY)
-        pathlib.Path("handle").write_text("trap 'exit 0' TERM; kill -TERM $PPID; while :; do sleep .05; done")
+        pathlib.Path("handle").write_text("trap 'exit 0' TERM; read -r _ _ _ dev _ </proc/$PPID/stat; kill -TERM $dev; while :; do sleep .05; done")
 
     def order(self, *words, status=0):
-        """Runs `dev` and returns what ran, in order, and the lines about results."""
+        """Runs `dev` and returns what ran, in order, and the lines about results. Without a settings file, one step runs at a time."""
         pathlib.Path("log").write_text("")
         ran = self.call(*words)
         self.assertEqual((ran.returncode, ran.stdout), (status, ""), ran.stderr)
-        return pathlib.Path("log").read_text().splitlines(), ran.stderr.splitlines()
+        results = [line for line in ran.stderr.splitlines() if not line.endswith(": started")]
+        return pathlib.Path("log").read_text().splitlines(), results
+
+    def assert_top_order(self, ran, top):
+        """Each step ran once and after what it needs. `gen x` needs nothing, so it can run before or after `left`."""
+        self.assertEqual(sorted(ran), sorted(["base", "left", "gen x", "right", top]))
+        for first, then in (("base", "left"), ("base", "right"), ("gen x", "right"), ("left", top), ("right", top)):
+            self.assertLess(ran.index(first), ran.index(then), ran)
 
     # @mara verifies REQ-NEEDS
     # @mara verifies REQ-NEEDS-ONCE
     def test_needs_run_first_and_once(self):
         ran, results = self.order("top")
-        self.assertEqual(ran, ["base", "left", "gen x", "right", "top"])
+        self.assert_top_order(ran, "top")
         self.assertEqual(results[2], "dev: gen --variant x: passed")
         self.assertEqual(len(results), 5)
         self.assertEqual(self.order("both")[0], ["gen x", "gen y", "gen"])
@@ -102,7 +109,7 @@ class Needs(DevTest):
     # @mara verifies REQ-ARGUMENTS-ONE-STEP
     def test_variant_and_arguments_reach_only_the_called_task(self):
         ran, _ = self.order("top", "--variant", "y", "arg")
-        self.assertEqual(ran, ["base", "left", "gen x", "right", "top y arg"])
+        self.assert_top_order(ran, "top y arg")
         self.assertEqual(self.order("choice")[0], ["base", "choice"])
         self.assertEqual(self.order("choice", "--variant", "alone")[0], ["choice"])
 
@@ -122,7 +129,7 @@ class Needs(DevTest):
     # @mara verifies REQ-GROUP-FAILURE
     # @mara verifies REQ-SIGNALS
     def test_handled_signal_does_not_hide_a_failure(self):
-        ran, results = self.order("signalled", status=1)
+        ran, results = self.order("signalled", status=143)
         self.assertEqual(results, ["dev: bad: failed with status 4", "dev: handles: passed"])
 
     # @mara verifies REQ-GROUP-ARGUMENTS
