@@ -1,0 +1,827 @@
+/// Creates missing crates on crates.io with a 0.0.0 placeholder and connects GitHub Trusted Publishing.
+namespace cargo
+
+/// The GitHub Actions workflow authorized to publish to crates.io.
+@derive(std.Eq, std.Show)
+pub struct Publisher { pub owner: str, pub name: str, pub workflow: str, pub environment: Option<str> }
+
+/// A crate scheduled for `init`.
+struct Target { crate_info: Crate, is_missing: bool }
+
+/// One GitHub Trusted Publishing configuration returned by crates.io.
+@derive(std.Eq, std.Show)
+pub struct TrustedConfig { pub id: str, pub owner: str, pub name: str, pub workflow: str, pub environment: Option<str> }
+
+/// Result of a crates.io Trusted Publishing API call.
+enum ApiOutcome<T> {
+    Ok { value: T },
+    Unauthorized { detail: str },
+    NotFound { detail: str },
+    RateLimited { detail: str },
+    Conflict { existing: Vec<TrustedConfig> },
+}
+
+/// Formats the JSON payload for `POST /api/v1/trusted_publishing/github_configs`.
+pub fn create_trusted_body(crate_name: str, publisher: Publisher) -> str {
+    let env_json = match publisher.environment {
+        .Some(e) => std.json.encode(e),
+        .None => "null",
+    }
+    "{\"github_config\":{\"crate\":${std.json.encode(crate_name)},\"repository_owner\":${std.json.encode(publisher.owner)},\"repository_name\":${std.json.encode(publisher.name)},\"workflow_filename\":${std.json.encode(publisher.workflow)},\"environment\":$env_json}}"
+}
+
+/// Whether `cfg` and `publisher` name the same GitHub Trusted Publisher (owner/repo case-insensitive on GitHub).
+pub fn config_matches(cfg: TrustedConfig, publisher: Publisher) -> bool {
+    std.text.ascii_lower_str(cfg.owner) == std.text.ascii_lower_str(publisher.owner) &&
+    std.text.ascii_lower_str(cfg.name) == std.text.ascii_lower_str(publisher.name) &&
+    cfg.workflow == publisher.workflow &&
+    cfg.environment == publisher.environment
+}
+
+/// Validates that `token` is a non-empty printable ASCII Cargo API token with no newlines or NULs.
+/// Accepts an optional leading `Bearer ` prefix.
+// @mara implements REQ-CARGO-TOKEN
+pub fn validate_token(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("Bearer ") || trimmed.starts_with("bearer ") {
+        trimmed = trimmed[7..trimmed.len()].trim()
+    }
+    if trimmed.is_empty() { return .None }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 0x21u8 || b > 0x7eu8 { return .None }
+    }
+    .Some(trimmed)
+}
+
+/// Scrubs any secret tokens from diagnostic text before printing or returning errors.
+// @mara implements REQ-CARGO-TOKEN
+pub fn redact_secrets(text: str, secrets: Vec<str>) -> str {
+    let out = text.clone()
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]")
+        }
+    }
+    out
+}
+
+/// Formats the `curl --config -` stdin payload that sets `Authorization` without placing the token
+/// in argv, environment variables, or files on disk.
+// @mara implements REQ-CARGO-TOKEN
+// @mara implements ADR-CARGO-INIT-PLACEHOLDER
+pub fn curl_auth_config(token: str) -> Vec<u8> {
+    let escaped = token.replace("\\", "\\\\").replace("\"", "\\\"")
+    std.bytes.of_str("header = \"Authorization: $escaped\"\n")
+}
+
+/// Reads Cargo's crates.io token from `CARGO_REGISTRY_TOKEN` or `$CARGO_HOME/credentials` (falling back
+/// to `credentials.toml`, matching Cargo's own precedence).
+/// Returns `None` when no token is present (for example when using an OS keychain credential provider).
+/// Never prompts for or prints the token.
+// @mara implements REQ-CARGO-TOKEN
+pub fn read_cargo_token() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_bytes("CARGO_REGISTRY_TOKEN") is .Some(raw) {
+        let text = raw.to_str() catch { std.Malformed { .. } => return .None }
+        return validate_token(text)
+    }
+    let cargo_home: Option<str> = match std.sys.Env.var_bytes("CARGO_HOME") {
+        .Some(raw) => {
+            let text = raw.to_str() catch { std.Malformed { .. } => return .None }
+            if text.is_empty() { return .None }
+            .Some(text)
+        }
+        .None => match std.sys.Env.var_bytes("HOME") {
+            .Some(raw) => {
+                let text = raw.to_str() catch { std.Malformed { .. } => return .None }
+                if text.is_empty() { .None } else { .Some(std.path.join(text, ".cargo")) }
+            }
+            .None => .None,
+        },
+    }
+    let .Some(home) = cargo_home else { return .None }
+    // Cargo selects extensionless `credentials` exclusively when present, falling back to `credentials.toml`
+    // only when `credentials` does not exist. Legacy extensionless `credentials` may use a top-level `token`.
+    let cred_path = std.path.join(home, "credentials")
+    let has_legacy = std.sys.Fs.exists(cred_path) ?? false
+    let path = if has_legacy { cred_path } else { std.path.join(home, "credentials.toml") }
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let text = read_regular_file(path) catch { Failure { .. } => return .None }
+    let parsed = toml.parse(text) catch { toml.Error { .. } => return .None }
+    if toml_field(parsed, "registry") is .Some(reg) {
+        if toml_field(reg, "token") is .Some(.Str { v }) {
+            return validate_token(v)
+        }
+    }
+    if has_legacy {
+        if toml_field(parsed, "token") is .Some(.Str { v }) {
+            return validate_token(v)
+        }
+    }
+    .None
+}
+
+/// Collects non-empty secret strings known in this process so error diagnostics can never echo them.
+fn known_secrets(active_token: Option<str>) -> Vec<str> needs { std.sys.Env } {
+    let secrets: Vec<str> = []
+    if active_token is .Some(t) && !t.is_empty() { secrets.push(t.clone()) }
+    for env_name in ["CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_CRATES_IO_TOKEN"] {
+        if std.sys.Env.var_bytes(env_name) is .Some(raw) {
+            if (try raw.to_str()) is .Ok(text) {
+                let trimmed = text.trim()
+                if !trimmed.is_empty() && !secrets.contains(trimmed) { secrets.push(trimmed) }
+                if !text.is_empty() && !secrets.contains(text) { secrets.push(text) }
+            }
+        }
+    }
+    secrets
+}
+
+/// Builds the `curl` command for `GET /api/v1/trusted_publishing/github_configs...`.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+pub fn curl_api_get_call(url: str) -> Vec<str> {
+    [
+        "curl",
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--connect-timeout", "15",
+        "--max-time", "60",
+        "-A", user_agent(),
+        "-H", "Accept: application/json",
+        "-H", "Cache-Control: no-cache",
+        "--config", "-",
+        "--write-out", "\n%{http_code}",
+        url.clone(),
+    ]
+}
+
+/// Builds the `curl` command for `POST /api/v1/trusted_publishing/github_configs`.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+pub fn curl_api_post_call(url: str, body: str) -> Vec<str> {
+    [
+        "curl",
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--connect-timeout", "15",
+        "--max-time", "60",
+        "-X", "POST",
+        "-A", user_agent(),
+        "-H", "Content-Type: application/json",
+        "-H", "Accept: application/json",
+        "--config", "-",
+        "--data-raw", body.clone(),
+        "--write-out", "\n%{http_code}",
+        url.clone(),
+    ]
+}
+
+/// Extracts crates.io's `{"errors":[{"detail":"..."}]}` message if present, with any secrets scrubbed.
+pub fn crates_io_error_detail(raw_body: Vec<u8>, secrets: Vec<str>) -> str {
+    let text = std.text.from_utf8_lossy(raw_body).trim()
+    let decoded: std.json.Value = std.json.decode(text) ?? .Null
+    if (decoded.get("errors") ?? .Null) is .List { items } && items.len() > 0 {
+        if (items.get(0).get("detail") ?? .Null) is .Str { value } && !value.is_empty() {
+            return redact_secrets(value, secrets)
+        }
+    }
+    ""
+}
+
+fn parse_trusted_config(obj: std.json.Value) -> Option<TrustedConfig> {
+    let id = match (try obj.get("id")) {
+        .Ok(.Number { value }) => value.text.clone(),
+        _ => return .None,
+    }
+    let owner = match (try obj.get("repository_owner")) {
+        .Ok(.Str { value }) => value,
+        _ => return .None,
+    }
+    let name = match (try obj.get("repository_name")) {
+        .Ok(.Str { value }) => value,
+        _ => return .None,
+    }
+    let workflow = match (try obj.get("workflow_filename")) {
+        .Ok(.Str { value }) => value,
+        _ => return .None,
+    }
+    let environment: Option<str> = match (try obj.get("environment")) {
+        .Ok(.Str { value }) if !value.is_empty() => .Some(value),
+        .Ok(.Null) => .None,
+        .Err(_) => .None,
+        _ => return .None,
+    }
+    .Some(TrustedConfig { id, owner, name, workflow, environment })
+}
+
+/// Parses a `GET /api/v1/trusted_publishing/github_configs` 200 JSON body into `(configs, next_page)`.
+pub fn parse_trusted_list(body: str) -> (Vec<TrustedConfig>, Option<str>) fails { NoAnswer } {
+    let doc: std.json.Value = std.json.decode(body) catch {
+        std.json.Bad { .. } => fail NoAnswer { why: ": crates.io response is not valid JSON.", can_pass: false }
+    }
+    let .Ok(.List { items }) = (try doc.get("github_configs")) else {
+        fail NoAnswer { why: ": crates.io response is missing github_configs.", can_pass: false }
+    }
+    let configs: Vec<TrustedConfig> = []
+    for i in 0..items.len() {
+        let .Some(cfg) = parse_trusted_config(items.get(i)) else {
+            fail NoAnswer { why: ": crates.io returned an unreadable github_config entry.", can_pass: false }
+        }
+        configs.push(cfg)
+    }
+    let next_page: Option<str> = match (try doc.get("meta")) {
+        .Ok(meta) => match (try meta.get("next_page")) {
+            .Ok(.Str { value }) if !value.is_empty() => .Some(value),
+            _ => .None,
+        }
+        _ => .None,
+    }
+    (configs, next_page)
+}
+
+/// Validates a pagination `next_page` query string from crates.io (must start with `?` and stay on the same path).
+fn is_safe_query(query: str) -> bool {
+    if !query.starts_with("?") { return false }
+    for i in 0..query.len() {
+        let b = query.byte(i)
+        if b <= 0x20u8 || b >= 0x7fu8 || b == '#' { return false }
+    }
+    true
+}
+
+/// Fetches all GitHub Trusted Publishing configs for `crate_name` from crates.io.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+fn list_trusted_configs(crate_name: str, token: str, secrets: Vec<str>, retry_404: bool) -> ApiOutcome<Vec<TrustedConfig>> needs { Machine } fails { Failure, Stopped } {
+    let base = "${CRATES_IO_API}api/v1/trusted_publishing/github_configs"
+    let auth = curl_auth_config(token)
+    let all: Vec<TrustedConfig> = []
+    let query = "?crate=$crate_name"
+    let page: u64 = 0
+    while page < 20 {
+        page += 1
+        let url = "$base$query"
+        let call = curl_api_get_call(url)
+        let pause = SECOND
+        let got: Option<(Vec<TrustedConfig>, Option<str>)> = .None
+        loop {
+            Machine.check_stopped()?
+            let answer = Machine.ask_with_stdin(call, auth)?
+            let parsed = try parse_http_response(answer)
+            match parsed {
+                .Ok((status, raw_body)) => {
+                    if status == 200 {
+                        let body = std.text.from_utf8(raw_body) catch {
+                            std.Malformed { .. } => fail failure("crates.io returned non-UTF-8 JSON for $crate_name.")
+                        }
+                        match (try parse_trusted_list(body)) {
+                            .Ok(pair) => {
+                                got = .Some(pair)
+                                break
+                            }
+                            .Err(problem) => fail failure("Cannot read Trusted Publishing settings for $crate_name${problem.why}"),
+                        }
+                    }
+                    if status == 401 || status == 403 {
+                        return .Unauthorized { detail: crates_io_error_detail(raw_body, secrets) }
+                    }
+                    if status == 404 {
+                        if retry_404 && pause <= 4 * SECOND {
+                            Machine.pause(pause)?
+                            pause *= 2
+                            continue
+                        }
+                        return .NotFound { detail: crates_io_error_detail(raw_body, secrets) }
+                    }
+                    if status == 429 && pause > 4 * SECOND {
+                        return .RateLimited { detail: crates_io_error_detail(raw_body, secrets) }
+                    }
+                    let transient = status == 408 || status == 429 || (status >= 500 && status < 600)
+                    if !transient || pause > 4 * SECOND {
+                        let detail = crates_io_error_detail(raw_body, secrets)
+                        let why = if detail.is_empty() { "HTTP $status" } else { "HTTP $status: $detail" }
+                        fail failure("Cannot read Trusted Publishing settings for $crate_name ($why).")
+                    }
+                }
+                .Err(problem) => {
+                    if !problem.can_pass || pause > 4 * SECOND {
+                        fail failure("Cannot read Trusted Publishing settings for $crate_name${redact_secrets(problem.why, secrets)}")
+                    }
+                }
+            }
+            Machine.pause(pause)?
+            pause *= 2
+        }
+        let .Some((configs, next)) = got else { break }
+        for cfg in configs { all.push(cfg.clone()) }
+        match next {
+            .Some(q) if is_safe_query(q) => {
+                if page >= 20 { fail failure("crates.io returned too many pages of Trusted Publishing settings for $crate_name.") }
+                query = q
+            }
+            .Some(_) => fail failure("crates.io returned an unexpected pagination link for $crate_name."),
+            .None => break,
+        }
+    }
+    .Ok { value: all }
+}
+
+/// Reconciles server state via bounded `GET` retries after an ambiguous `POST` failure (5xx, 408, or
+/// transport error) so a committed write is never duplicated even under read-after-write lag.
+/// Always preserves the settings-first uncertain-write warning if reconciliation cannot confirm state
+/// (whether due to empty/404 reads, HTTP 429, or further server errors).
+fn reconcile_trusted_config(crate_name: str, publisher: Publisher, token: str, secrets: Vec<str>, reason: str) -> ApiOutcome<TrustedConfig> needs { Machine } fails { Failure, Stopped } {
+    let pause = SECOND
+    while pause <= 4 * SECOND {
+        Machine.pause(pause)?
+        pause *= 2
+        let listed = list_trusted_configs(crate_name, token, secrets, false) catch {
+            Failure { message } => fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and reconciliation failed ($message). Check https://crates.io/crates/$crate_name/settings first; only run `dev cargo init` again if the publisher is not listed there.")
+            _ => ?
+        }
+        match listed {
+            .Ok { value: existing } => {
+                for cfg in existing {
+                    if config_matches(cfg, publisher) { return .Ok { value: cfg.clone() } }
+                }
+                if !existing.is_empty() {
+                    return .Conflict { existing }
+                }
+            }
+            .Unauthorized { detail } => return .Unauthorized { detail },
+            .RateLimited { detail } => {
+                let extra = if detail.is_empty() { "" } else { " ($detail)" }
+                fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and reconciliation was rate-limited$extra. Wait for the cooldown, check https://crates.io/crates/$crate_name/settings first, and only run `dev cargo init` again if the publisher is not listed there.")
+            }
+            .Conflict { existing } => return .Conflict { existing },
+            .NotFound { .. } => (),
+        }
+    }
+    fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and the publisher did not appear on reconciliation. Check https://crates.io/crates/$crate_name/settings first; only run `dev cargo init` again if the publisher is not listed there.")
+}
+
+/// Creates a GitHub Trusted Publishing config on crates.io for `crate_name`.
+/// Retries `POST` only when the server definitively rejected creation (404 on a freshly created crate or 429).
+/// On an ambiguous response (5xx, 408, or transport error), reconciles via bounded `GET` without issuing a
+/// second `POST`, so duplicates can never be created.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+fn create_trusted_config(crate_name: str, publisher: Publisher, token: str, secrets: Vec<str>, retry_404: bool) -> ApiOutcome<TrustedConfig> needs { Machine } fails { Failure, Stopped } {
+    let url = "${CRATES_IO_API}api/v1/trusted_publishing/github_configs"
+    let payload = create_trusted_body(crate_name, publisher)
+    let call = curl_api_post_call(url, payload)
+    let auth = curl_auth_config(token)
+    let pause = SECOND
+    loop {
+        Machine.check_stopped()?
+        let answer = Machine.ask_with_stdin(call, auth)?
+        let parsed = try parse_http_response(answer)
+        match parsed {
+            .Ok((status, raw_body)) => {
+                if status == 200 || status == 201 {
+                    let body = std.text.from_utf8(raw_body) catch {
+                        std.Malformed { .. } => fail failure("crates.io returned non-UTF-8 JSON when connecting $crate_name.")
+                    }
+                    let doc: std.json.Value = std.json.decode(body) catch {
+                        std.json.Bad { .. } => fail failure("crates.io returned invalid JSON when connecting $crate_name.")
+                    }
+                    let cfg_val = doc.get("github_config") catch {
+                        NotFound { .. } => fail failure("crates.io response is missing github_config for $crate_name.")
+                    }
+                    let .Some(cfg) = parse_trusted_config(cfg_val) else {
+                        fail failure("crates.io returned an unreadable github_config for $crate_name.")
+                    }
+                    if !config_matches(cfg, publisher) {
+                        fail failure("crates.io accepted Trusted Publishing for $crate_name, but returned different settings.")
+                    }
+                    return .Ok { value: cfg }
+                }
+                if status == 401 || status == 403 {
+                    return .Unauthorized { detail: crates_io_error_detail(raw_body, secrets) }
+                }
+                if status == 404 {
+                    if retry_404 && pause <= 4 * SECOND {
+                        Machine.pause(pause)?
+                        pause *= 2
+                        continue
+                    }
+                    return .NotFound { detail: crates_io_error_detail(raw_body, secrets) }
+                }
+                if status == 429 {
+                    if pause <= 4 * SECOND {
+                        Machine.pause(pause)?
+                        pause *= 2
+                        continue
+                    }
+                    return .RateLimited { detail: crates_io_error_detail(raw_body, secrets) }
+                }
+                let detail = crates_io_error_detail(raw_body, secrets)
+                let why = if detail.is_empty() { "HTTP $status" } else { "HTTP $status: $detail" }
+                if status == 408 || (status >= 500 && status < 600) {
+                    return reconcile_trusted_config(crate_name, publisher, token, secrets, why)?
+                }
+                fail failure("crates.io refused Trusted Publishing for $crate_name ($why).")
+            }
+            .Err(problem) => {
+                let why = redact_secrets(problem.why, secrets)
+                if problem.can_pass {
+                    let clean = if why.starts_with(": ") { why[2..why.len()].clone() } else { why.clone() }
+                    return reconcile_trusted_config(crate_name, publisher, token, secrets, clean)?
+                }
+                fail failure("Cannot connect Trusted Publishing for $crate_name$why")
+            }
+        }
+    }
+}
+
+/// Validates GitHub owner and repository names against crates.io's Trusted Publishing rules
+/// (`^[a-zA-Z0-9][a-zA-Z0-9-]*$` and `^[a-zA-Z0-9-_.]+$`, <= 255 bytes) before any irreversible publish.
+fn validate_github_names(owner: str, name: str) fails { Failure } {
+    if owner.is_empty() || owner.len() > 255 {
+        fail failure("GitHub repository owner \"$owner\" is not accepted by crates.io Trusted Publishing.")
+    }
+    let first = owner.byte(0)
+    let first_ok = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9')
+    if !first_ok { fail failure("GitHub repository owner \"$owner\" is not accepted by crates.io Trusted Publishing.") }
+    for i in 1..owner.len() {
+        let b = owner.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { fail failure("GitHub repository owner \"$owner\" is not accepted by crates.io Trusted Publishing.") }
+    }
+    if name.is_empty() || name.len() > 255 {
+        fail failure("GitHub repository name \"$name\" is not accepted by crates.io Trusted Publishing.")
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { fail failure("GitHub repository name \"$name\" is not accepted by crates.io Trusted Publishing.") }
+    }
+}
+
+/// Resolves the GitHub repository and workflow declared by `settings` and the Git remote `origin`.
+/// Runs `git` through `Machine.ask` so Cargo tokens never leak into Git subprocesses.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+fn publisher_of(settings: Settings) -> Publisher needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let .Some(workflow) = settings.workflow else {
+        fail failure("dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.cargo], with the name of a file in .github/workflows.")
+    }
+    let root = settings.folder.clone()
+    while !(std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
+        let parent = std.path.parent(root) ?? root
+        if parent == root { fail failure("${settings.folder} is in no Git repository.") }
+        root = parent
+    }
+    let file = std.path.join(root, ".github/workflows/$workflow")
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
+    if !(found is .Ok(stat) && stat.kind is .File) {
+        fail failure("There is no workflow $file. Create it, or correct workflow in [extension.cargo] of dev.toml.")
+    }
+    let git_answer = Machine.ask(["git", "-C", root, "remote", "get-url", "--", "origin"])?
+    if git_answer.status != 0 {
+        let why = if git_answer.err.is_empty() { "git exited with status ${git_answer.status}." } else { git_answer.err.clone() }
+        fail failure("Cannot find the address of the remote origin: $why")
+    }
+    // The remote URL can hold a password, so never print it.
+    let wrong = "The remote origin does not lead to a repository on github.com. dev cargo init works only with GitHub Actions there."
+    let repo = dev.github.repo_of(std.text.from_utf8_lossy(git_answer.out).trim(), .None) catch { dev.github.Invalid { .. } => fail failure(wrong) }
+    if repo.host != "github.com" { fail failure(wrong) }
+    validate_github_names(repo.owner, repo.name)?
+    Publisher { owner: repo.owner, name: repo.name, workflow: workflow.clone(), environment: settings.environment.clone() }
+}
+
+/// Validates that a missing crate has `license` or an existing `license-file` so crates.io accepts the placeholder.
+fn check_placeholder_license(c: Crate) needs { std.sys.Fs } fails { Failure } {
+    if c.license.is_some() { return }
+    if c.license_file is .Some(lf) {
+        let path = if lf.starts_with("/") { lf.clone() } else { std.path.join(c.dir, lf) }
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+            std.sys.IoError { .. } => fail failure("Crate ${c.name} names license-file \"$lf\", which cannot be read.")
+        }
+        if stat.kind == .File { return }
+        fail failure("Crate ${c.name} names license-file \"$lf\", which is not a regular file.")
+    }
+    fail failure("Crate ${c.name} in ${c.manifest_path} has no license or license-file. crates.io requires one to publish.")
+}
+
+/// Whether `stderr` from `cargo publish` indicates a crates.io rate limit (HTTP 429).
+pub fn is_rate_limited(stderr: str) -> bool {
+    let lower = std.text.ascii_lower_str(stderr)
+    lower.contains("status 429") ||
+    lower.contains("http 429") ||
+    lower.contains("429 too many") ||
+    lower.contains("too many requests") ||
+    lower.contains("too many new crates") ||
+    lower.contains("rate limit exceeded") ||
+    lower.contains("rate limited")
+}
+
+/// Whether `stderr` from `cargo publish` indicates placeholder version `0.0.0` already exists on crates.io
+/// (for example during sparse-index CDN propagation delay on a quick rerun).
+pub fn is_placeholder_already_uploaded(stderr: str) -> bool {
+    let lower = std.text.ascii_lower_str(stderr)
+    lower.contains("0.0.0") && (lower.contains("already uploaded") || lower.contains("already exists"))
+}
+
+/// Builds the minimal `0.0.0` placeholder `Cargo.toml` for `c`.
+pub fn placeholder_manifest(c: Crate, publisher: Publisher, uses_license_file: bool) -> str {
+    let repo_url = "https://github.com/${publisher.owner}/${publisher.name}"
+    let license_line = if uses_license_file {
+        "license-file = \"LICENSE\""
+    } else {
+        "license = ${toml.format_toml_string(c.license ?? "")}"
+    }
+    "[package]\nname = ${toml.format_toml_string(c.name)}\nversion = \"0.0.0\"\nedition = \"2021\"\ndescription = \"Placeholder. The first release follows.\"\nrepository = ${toml.format_toml_string(repo_url)}\n$license_line\n"
+}
+
+/// A private temporary directory (`0700`) for placeholder staging.
+fn private_folder() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, dev.process.Libc } fails { Failure } {
+    let usual = dev.process.Libc.umask(0o077)
+    defer { let _ = dev.process.Libc.umask(usual) }
+    std.r#test.TempDir.with_prefix("dev-cargo") catch { std.sys.IoError { path, kind } => fail failure("Cannot make a temporary folder in $path: $kind.") }
+}
+
+/// Result of publishing one placeholder crate.
+enum CreateResult { Created, RateLimited { detail: str }, Failed { message: str } }
+
+/// Publishes a minimal `0.0.0` placeholder crate from `staging_root` using Cargo's own login.
+// @mara implements REQ-CARGO-INIT
+// @mara implements ADR-CARGO-INIT-PLACEHOLDER
+fn create_placeholder(staging_root: str, c: Crate, publisher: Publisher, secrets: Vec<str>) -> CreateResult needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let crate_dir = std.path.join(staging_root, c.name)
+    let src_dir = std.path.join(crate_dir, "src")
+    let uses_license_file = c.license.is_none()
+    try {
+        std.sys.Fs.make_dir_all(src_dir)?
+        if uses_license_file {
+            let lf = c.license_file ?? ""
+            let src_lf = if lf.starts_with("/") { lf } else { std.path.join(c.dir, lf) }
+            let license_bytes = std.sys.Fs.read(src_lf)?
+            std.sys.Fs.write(std.path.join(crate_dir, "LICENSE"), license_bytes)?
+        }
+        std.sys.write_text(std.path.join(src_dir, "lib.rs"), "//! Placeholder crate. The first release follows.\n")?
+        std.sys.write_text(std.path.join(crate_dir, "Cargo.toml"), placeholder_manifest(c, publisher, uses_license_file))?
+    } catch {
+        std.sys.IoError { path, kind } => fail failure("Cannot prepare placeholder for ${c.name} at $path: $kind.")
+    }
+    let manifest = std.path.join(crate_dir, "Cargo.toml")
+    let call: Vec<str> = ["cargo", "publish", "--manifest-path", manifest, "--registry", "crates-io", "--no-verify", "--allow-dirty"]
+    let answer = Machine.ask_with_token(call)?
+    if answer.status == 0 {
+        print("created ${c.name} 0.0.0")?
+        return .Created
+    }
+    let raw_detail = if answer.err.is_empty() { std.text.from_utf8_lossy(answer.out).trim() } else { answer.err.clone() }
+    let detail = redact_secrets(raw_detail, secrets)
+    if is_placeholder_already_uploaded(detail) {
+        print("${c.name} 0.0.0 already exists on crates.io")?
+        return .Created
+    }
+    if is_rate_limited(detail) {
+        return .RateLimited { detail }
+    }
+    let why = if detail.is_empty() { "status ${answer.status}" } else { detail }
+    .Failed { message: "cargo publish could not create placeholder for ${c.name}: $why\nLog in with a crates.io token that has the publish-new and trusted-publishing scopes, or set CARGO_REGISTRY_TOKEN." }
+}
+
+fn show_plan(publisher: Publisher, targets: Vec<Target>) needs { std.sys.Stdio } fails { Failure } {
+    print("May publish    ${publisher.workflow} in ${publisher.owner}/${publisher.name} on GitHub")?
+    print("Environment    ${publisher.environment ?? "any, because dev.toml names none"}")?
+    print("crates.io compares these names exactly.\n")?
+    let zero_crates: Vec<str> = []
+    for target in targets {
+        print("${if target.is_missing { "create   " } else { "exists   " }}${target.crate_info.name}")?
+        if target.is_missing && target.crate_info.version == "0.0.0" {
+            zero_crates.push(target.crate_info.name.clone())
+        }
+    }
+    let missing_count: u64 = 0
+    for target in targets { if target.is_missing { missing_count += 1 } }
+    print("")?
+    if missing_count > 0 { print("A new crate starts with a minimal 0.0.0 placeholder, which the first release replaces.")? }
+    if !zero_crates.is_empty() {
+        print("Warning: ${std.text.join(zero_crates, ", ")} currently use version 0.0.0, which collides with the placeholder. Raise the version before the first release (for example with `dev cargo version 0.1.0`).")?
+    }
+    if missing_count < targets.len() { print("If a crate already has another Trusted Publisher, nothing changes there.")? }
+}
+
+/// Prints the crates.io settings URL and exact values to enter when Trusted Publishing cannot be set via API.
+// @mara implements REQ-CARGO-TOKEN
+fn print_manual_instructions(crates: Vec<str>, publisher: Publisher, reason: str) needs { std.sys.Stdio } fails { Failure } {
+    print("\n$reason")?
+    print("Configure Trusted Publishing manually on crates.io for each crate below:")?
+    for name in crates {
+        print("  https://crates.io/crates/$name/settings")?
+    }
+    print("Enter these values under Trusted Publishing (GitHub):")?
+    print("  Repository owner:  ${publisher.owner}")?
+    print("  Repository name:   ${publisher.name}")?
+    print("  Workflow filename: ${publisher.workflow}")?
+    print("  Environment:       ${publisher.environment ?? "(leave empty)"}")?
+}
+
+fn conflict_message(crate_name: str, existing: Vec<TrustedConfig>) -> str {
+    let lines: Vec<str> = ["$crate_name already has another Trusted Publisher, so nothing changed there:"]
+    for cfg in existing {
+        let env_part = if cfg.environment is .Some(e) { " (environment $e)" } else { "" }
+        lines.push("  ${cfg.workflow} in ${cfg.owner}/${cfg.name}$env_part (id ${cfg.id})")
+    }
+    lines.push("Review or remove it at https://crates.io/crates/$crate_name/settings and run `dev cargo init` again.")
+    std.text.join(lines, "\n")
+}
+
+/// Sets up the publishable crates in `cwd` on crates.io and connects GitHub Trusted Publishing.
+// @mara implements REQ-CARGO-INIT
+// @mara implements REQ-CARGO-TOKEN
+// @mara implements ADR-CARGO-INIT-PLACEHOLDER
+pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped } {
+    if !dry_run && !Machine.has_terminal() {
+        fail failure("init needs a terminal for its input and output. To only see what it would do, add --dry-run.")
+    }
+    let publisher = publisher_of(settings)?
+    let ws = discover(cwd)?
+    Machine.check_stopped()?
+    let publishable = validate_publishable(ws, .None)?
+    let targets: Vec<Target> = []
+    for c in publishable {
+        let is_missing = lookup_crate(c.name)? is .Missing
+        if is_missing { check_placeholder_license(c)? }
+        targets.push(Target { crate_info: c.clone(), is_missing })
+    }
+    show_plan(publisher, targets)?
+    if dry_run { return }
+    std.sys.Stdio.write_out("\nContinue? [y/N] ") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
+    let reply = Machine.read_line()
+    Machine.check_stopped()?
+    if !(std.text.ascii_lower_str(reply) is "y" | "yes") { fail failure("Nothing changed.") }
+
+    // Read token and collect secret strings once after confirmation so diagnostics can never leak them.
+    let token_opt = read_cargo_token()
+    let secrets = known_secrets(token_opt)
+
+    // Phase 1: publish 0.0.0 placeholders for missing crates in a private temporary directory.
+    // Already-existing crates stay in `ready` so Phase 2 still connects them or prints manual setup even
+    // if a missing crate cannot be created (for example when not logged in to Cargo).
+    let ready: Vec<str> = []
+    for t in targets { if !t.is_missing { ready.push(t.crate_info.name.clone()) } }
+    let newly_created: Set<str> = Set.new()
+    let rate_limited: Vec<str> = []
+    let rate_limit_detail = ""
+    let create_error: Option<str> = .None
+    let has_missing = false
+    for t in targets { if t.is_missing { has_missing = true } }
+    if has_missing {
+        let tmp = private_folder()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let staging = tmp.path().clone()
+        for t in targets {
+            if !t.is_missing { continue }
+            if !rate_limited.is_empty() {
+                rate_limited.push(t.crate_info.name.clone())
+                continue
+            }
+            if create_error.is_some() { continue }
+            Machine.check_stopped()?
+            match create_placeholder(staging, t.crate_info, publisher, secrets)? {
+                .Created => {
+                    ready.push(t.crate_info.name.clone())
+                    let _ = newly_created.insert(t.crate_info.name.clone())
+                }
+                .RateLimited { detail } => {
+                    rate_limited.push(t.crate_info.name.clone())
+                    rate_limit_detail = detail
+                }
+                .Failed { message } => {
+                    create_error = .Some(message)
+                }
+            }
+        }
+    }
+
+    // Phase 2: connect GitHub Trusted Publishing for all ready crates.
+    let conflicts: Vec<str> = []
+    let phase2_errors: Vec<str> = []
+    let connected: u64 = 0
+    let manual_crates: Vec<str> = []
+    let manual_reason = ""
+    let api_rate_limited: Vec<str> = []
+    let api_rate_limit_detail = ""
+    if !ready.is_empty() {
+        match token_opt {
+            .None => {
+                manual_crates = ready.clone()
+                manual_reason = "No crates.io API token was found in CARGO_REGISTRY_TOKEN or Cargo's credentials file (for example when using an OS keychain)."
+            }
+            .Some(token) => {
+                for i in 0..ready.len() {
+                    let name = ready[i].clone()
+                    let is_new = newly_created.contains(name)
+                    let listed = list_trusted_configs(name, token, secrets, is_new) catch {
+                        Failure { message } => {
+                            phase2_errors.push(message)
+                            break
+                        }
+                        _ => ?
+                    }
+                    match listed {
+                        .Unauthorized { detail } => {
+                            let why = if detail.is_empty() { "your crates.io token was refused (it needs the trusted-publishing scope and cannot be a legacy unscoped token)." } else { "crates.io refused the token ($detail)." }
+                            manual_reason = "Could not configure Trusted Publishing via the API: $why"
+                            for j in i..ready.len() { manual_crates.push(ready[j].clone()) }
+                            break
+                        }
+                        .NotFound { detail } => {
+                            let why = if detail.is_empty() { "crate not found yet" } else { detail }
+                            let when = if rate_limited.is_empty() { "shortly" } else { "after the cooldown" }
+                            phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again $when.")
+                            break
+                        }
+                        .RateLimited { detail } => {
+                            api_rate_limit_detail = detail
+                            for j in i..ready.len() { api_rate_limited.push(ready[j].clone()) }
+                            break
+                        }
+                        .Conflict { existing } => conflicts.push(conflict_message(name, existing)),
+                        .Ok { value: existing } => {
+                            let already = false
+                            for cfg in existing { if config_matches(cfg, publisher) { already = true } }
+                            if already {
+                                print("${publisher.workflow} may already publish $name")?
+                                connected += 1
+                            } else if !existing.is_empty() {
+                                conflicts.push(conflict_message(name, existing))
+                            } else {
+                                let created = create_trusted_config(name, publisher, token, secrets, is_new) catch {
+                                    Failure { message } => {
+                                        phase2_errors.push(message)
+                                        break
+                                    }
+                                    _ => ?
+                                }
+                                match created {
+                                    .Ok { .. } => {
+                                        print("connected ${publisher.workflow} to $name")?
+                                        connected += 1
+                                    }
+                                    .Conflict { existing: seen } => conflicts.push(conflict_message(name, seen)),
+                                    .Unauthorized { detail } => {
+                                        let why = if detail.is_empty() { "your crates.io token was refused (it needs the trusted-publishing scope and cannot be a legacy unscoped token)." } else { "crates.io refused the token ($detail)." }
+                                        manual_reason = "Could not configure Trusted Publishing via the API: $why"
+                                        for j in i..ready.len() { manual_crates.push(ready[j].clone()) }
+                                        break
+                                    }
+                                    .NotFound { detail } => {
+                                        let why = if detail.is_empty() { "crate not found yet" } else { detail }
+                                        let when = if rate_limited.is_empty() { "shortly" } else { "after the cooldown" }
+                                        phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again $when.")
+                                        break
+                                    }
+                                    .RateLimited { detail } => {
+                                        api_rate_limit_detail = detail
+                                        for j in i..ready.len() { api_rate_limited.push(ready[j].clone()) }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !manual_crates.is_empty() {
+        print_manual_instructions(manual_crates, publisher, manual_reason)?
+    }
+    if !rate_limited.is_empty() {
+        print("\ncrates.io rate-limited new crate creation: ${std.text.join(rate_limited, ", ")}")?
+        if !rate_limit_detail.is_empty() { print("$rate_limit_detail")? }
+        print("Wait for the cooldown, then run `dev cargo init` again to finish the remaining crates.")?
+    }
+    if !api_rate_limited.is_empty() {
+        print("\ncrates.io rate-limited Trusted Publishing requests: ${std.text.join(api_rate_limited, ", ")}")?
+        if !api_rate_limit_detail.is_empty() { print("$api_rate_limit_detail")? }
+        print("Wait for the cooldown, then run `dev cargo init` again to finish the remaining crates.")?
+    }
+    if connected > 0 {
+        print("\nDone: ${publisher.workflow} in ${publisher.owner}/${publisher.name} may publish ${if connected == 1 { "1 crate" } else { "$connected crates" }}.")?
+        print("Revoke your temporary crates.io API token (publish-new, trusted-publishing) at https://crates.io/settings/tokens.")?
+    }
+    let fatal_errors: Vec<str> = []
+    if create_error is .Some(msg) { fatal_errors.push(msg) }
+    for msg in phase2_errors { fatal_errors.push(msg.clone()) }
+    for msg in conflicts { fatal_errors.push(msg.clone()) }
+    if !fatal_errors.is_empty() {
+        fail failure(std.text.join(fatal_errors, "\n"))
+    }
+    if !manual_crates.is_empty() {
+        fail failure("Trusted Publishing still needs to be configured manually for ${manual_crates.len()} ${if manual_crates.len() == 1 { "crate" } else { "crates" }}.")
+    }
+    if !rate_limited.is_empty() || !api_rate_limited.is_empty() {
+        fail failure("Stopped by crates.io rate limit. Wait for the cooldown and run `dev cargo init` again to finish the remaining crates.")
+    }
+    print("Next, start the workflow ${publisher.workflow} on GitHub.")?
+}

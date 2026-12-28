@@ -20,16 +20,27 @@ fn has_hidden(text: str) -> bool {
 /// Whether `name` is plain text without surrounding spaces, leading `-`, or hidden characters.
 fn is_plain(name: str) -> bool { !name.is_empty() && name.trim() == name && !name.starts_with("-") && !has_hidden(name) }
 
+/// Whether `name` is valid for crates.io GitHub Trusted Publishing `environment`
+/// (1..=255 bytes, trimmed, no leading `-`, no control/hidden chars, and none of `' " ` , ; \`).
+fn is_valid_environment(name: str) -> bool {
+    if !is_plain(name) || name.len() > 255 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '\'' || b == '"' || b == '`' || b == ',' || b == ';' || b == '\\' { return false }
+    }
+    true
+}
+
 // @mara implements REQ-CARGO-SETTINGS
 fn workflow_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && !name.contains("/") && !name.contains("\\") && is_plain(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
+    if value is .Str { v: name } && name.len() <= 255 && !name.contains("/") && !name.contains("\\") && is_plain(name) && (name.ends_with(".yml") || name.ends_with(".yaml")) { return name.clone() }
     fail invalid(at, "must be the name of a file in .github/workflows, such as \"release.yml\".")
 }
 
 // @mara implements REQ-CARGO-SETTINGS
 fn environment_of(at: str, value: toml.Value) -> str fails { dev.config.Invalid } {
-    if value is .Str { v: name } && is_plain(name) { return name.clone() }
-    fail invalid(at, "must be the name of an environment on GitHub, such as \"release\". Without one, remove the key.")
+    if value is .Str { v: name } && is_valid_environment(name) { return name.clone() }
+    fail invalid(at, "must be the name of an environment on GitHub, such as \"release\" (at most 255 bytes, without ' \" ` , ; \\). Without one, remove the key.")
 }
 
 /// The settings for the repository around the directory `start`.

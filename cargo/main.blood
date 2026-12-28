@@ -1,10 +1,11 @@
-/// The command line of `dev-cargo`, which versions and publishes Rust crates.
+/// The command line of `dev-cargo`, which versions, publishes and initializes Rust crates.
 namespace cargo
 
 const HELP: str = """
     Usage:
       dev-cargo version [VERSION]
       dev-cargo publish [VERSION] [--dry-run]
+      dev-cargo init [--dry-run]
 
     version  Prints the version of the Cargo package or workspace in the current directory, or writes
              VERSION to Cargo.toml, workspace dependencies and Cargo.lock.
@@ -12,6 +13,9 @@ const HELP: str = """
              that crates.io already has in this version and crates with publish = false. Cargo orders
              the remaining crates by their dependencies. With --dry-run, runs cargo publish --dry-run
              without uploading.
+    init     Creates publishable crates in the current directory that crates.io lacks (as minimal
+             0.0.0 placeholders) and connects the workflow in dev.toml for Trusted Publishing.
+             With --dry-run, only shows what it would do.
 
     Options:
       --help     Shows this text
@@ -25,7 +29,7 @@ const HELP: str = """
 
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Publish { version: Option<str>, dry_run: bool } }
+pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Publish { version: Option<str>, dry_run: bool }, Init { dry_run: bool } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -75,6 +79,10 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             }
             .Publish { version: .None, dry_run }
         }
+        "init" => {
+            if !given.is_empty() { fail usage("init takes no arguments. It reads Cargo.toml in the current directory.") }
+            .Init { dry_run }
+        }
         _ => fail usage("Not a command: ${rest[0]}"),
     }
 }
@@ -110,7 +118,6 @@ fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.
         .Help => print(HELP.trim())?,
         .SelfVersion => print("dev-cargo ${dev.help.VERSION}")?,
         .Version { set } => {
-            // Validate `[extension.cargo]` in dev.toml if present, even though version needs no keys there.
             let _ = settings_of(cwd)?
             match set {
                 .None => print(read_version(cwd)?)?,
@@ -121,6 +128,10 @@ fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.
             let _ = settings_of(cwd)?
             let expected = expected_version_of(version)?
             publish(cwd, expected, dry_run)?
+        }
+        .Init { dry_run } => {
+            let settings = settings_of(cwd)?
+            init(cwd, settings, dry_run)?
         }
     }
 }

@@ -8,6 +8,10 @@ test "options stand anywhere before --" {
     assert parse(["publish", "--dry-run"])? == Request.Publish { version: .None, dry_run: true }
     assert parse(["--dry-run", "publish", "1.2.3"])? == Request.Publish { version: .Some("1.2.3"), dry_run: true }
     assert parse(["publish", "1.2.3-rc.1", "--dry-run"])? == Request.Publish { version: .Some("1.2.3-rc.1"), dry_run: true }
+    assert parse(["init"])? == Request.Init { dry_run: false }
+    assert parse(["init", "--dry-run"])? == Request.Init { dry_run: true }
+    assert parse(["--dry-run", "init"])? == Request.Init { dry_run: true }
+    assert (try parse(["init", "extra"])) == .Err(usage("init takes no arguments. It reads Cargo.toml in the current directory."))
     assert parse(["version", "--help", "wrong"])? == .Help
     assert parse(["--version"])? == .SelfVersion
     assert (try parse([])) == .Err(usage("A command is missing."))

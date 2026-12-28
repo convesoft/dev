@@ -3,7 +3,7 @@ namespace cargo
 
 /// One Cargo crate in the current package or workspace.
 @derive(std.Eq, std.Show)
-pub struct Crate { pub name: str, pub version: str, pub manifest_path: str, pub dir: str, pub publish_to_crates_io: bool }
+pub struct Crate { pub name: str, pub version: str, pub manifest_path: str, pub dir: str, pub publish_to_crates_io: bool, pub license: Option<str> = .None, pub license_file: Option<str> = .None }
 
 /// The package or workspace declared by `Cargo.toml` in the current directory.
 /// `crates` holds the target crates in scope for `cwd`; `all_members` holds every member of the
@@ -44,6 +44,11 @@ pub fn canonical_path(path: str) -> str needs { std.sys.Fs } {
 fn json_str(value: std.json.Value, key: str) -> str {
     let found = value.get(key) catch { NotFound { .. } => return "" }
     if found is .Str(text) { text.clone() } else { "" }
+}
+
+fn json_opt_str(value: std.json.Value, key: str) -> Option<str> {
+    let found = value.get(key) catch { NotFound { .. } => return .None }
+    if found is .Str(text) && !text.is_empty() { .Some(text.clone()) } else { .None }
 }
 
 /// Whether a `publish` field from `cargo metadata` allows publishing to crates.io.
@@ -88,7 +93,9 @@ pub fn parse_metadata(json_text: str, cwd_manifest: str, is_workspace: bool) -> 
             if name.is_empty() || manifest_path.is_empty() { continue }
             let dir = std.path.parent(manifest_path) ?? "."
             let publish = pkg.get("publish") ?? .Null
-            let item = Crate { name, version, manifest_path: manifest_path.clone(), dir, publish_to_crates_io: allows_crates_io(publish) }
+            let license = json_opt_str(pkg, "license")
+            let license_file = json_opt_str(pkg, "license_file")
+            let item = Crate { name, version, manifest_path: manifest_path.clone(), dir, publish_to_crates_io: allows_crates_io(publish), license, license_file }
             if member_ids.contains(id) { all_members.push(item.clone()) }
             let included = if is_workspace {
                 member_ids.contains(id)
