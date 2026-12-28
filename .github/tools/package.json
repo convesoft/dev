@@ -2,8 +2,8 @@
 	"private": true,
 	"description": "The npm programs that the workflows use, in fixed versions",
 	"dependencies": {
-		"@convesoft/dev": "0.5.0-rc.1",
-		"@convesoft/dev-npm": "0.5.0-rc.1",
+		"@convesoft/dev": "0.5.0",
+		"@convesoft/dev-npm": "0.5.0",
 		"@convesoft/mara": "0.4.1-rc.4",
 		"@convesoft/zban": "1.0.0"
 	},
