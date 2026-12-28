@@ -395,6 +395,39 @@ priv fn emit_para_line(mut out: Vec<str>, lead: str, text: str) {
     out.push("$lead$safe")
 }
 
+/// Whether `text` (already `plain`) is an underline bar (`===` or `---`, 3+ chars).
+priv fn is_underline_bar(text: str) -> bool {
+    if text.len() < 3 { return false }
+    let first = text.byte(0)
+    if first != '=' && first != '-' { return false }
+    run_at(text, 0) == text.len()
+}
+
+/// Whether `text` (already `plain`) is a structural line (bare list marker, ATX heading at any
+/// indentation, underline/thematic break, or blockquote) that must not be joined into a paragraph's
+/// inline code spans.
+priv fn breaks_paragraph(text: str) -> bool {
+    if text.is_empty() { return true }
+    let first = text.byte(0)
+    if text.len() == 1 && (first == '-' || first == '*' || first == '+') { return true }
+    let digits: u64 = 0
+    while digits < text.len() && is_digit(text.byte(digits).to_u32()) { digits += 1 }
+    if digits > 0 && digits <= 9 && digits + 1 == text.len() {
+        let sign = text.byte(digits)
+        if sign == '.' || sign == ')' { return true }
+    }
+    if first == '#' {
+        let size = run_at(text, 0)
+        if size <= 6 && (size == text.len() || text.byte(size) == ' ') { return true }
+    }
+    if is_underline_bar(text) { return true }
+    if first == '*' || first == '_' {
+        let size = run_at(text, 0)
+        if size >= 3 && size == text.len() { return true }
+    }
+    first == '>'
+}
+
 /// Renders one paragraph whose lines were collected in `para`, preserving inline code spans that
 /// wrap across consecutive lines of the same paragraph (e.g. GitHub's 72-character squash wrap)
 /// by joining the wrapped lines of each matched span with a single space. Unmatched backticks
@@ -453,6 +486,13 @@ priv fn flush_paragraph(mut out: Vec<str>, mut para: Vec<ParaLine>) {
                     glue_end += 1
                 }
                 if glue_end > close_end { cur_out.push(escaped(joined[close_end..glue_end])) }
+                // If another backtick immediately follows without whitespace (e.g. `` `a\nb`/`c` ``),
+                // keep scanning on the same output line so no spurious space is introduced.
+                if glue_end < close_limit && joined.byte(glue_end) == '`' {
+                    at = glue_end
+                    seg_start = glue_end
+                    continue
+                }
                 let rest = glue_end
                 while rest < close_limit && (joined.byte(rest) == ' ' || joined.byte(rest) == '\t') { rest += 1 }
                 if rest < close_limit {
@@ -513,9 +553,13 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
         let sentence = open && depth == levels.len() && marker is .Some(sign) && is_digit(sign.byte(0).to_u32()) && sign != "1." && sign != "1)"
         if sentence { marker = .None }
         let fence = fence_of(text)
+        let next_underlines = at < lines.len() && is_underline_bar(plain(lines[at]))
+        let pre_break = breaks_paragraph(text) || next_underlines
         if !open || marker.is_some() || fence.is_some() {
             flush_paragraph(mut out, mut para)
             levels.truncate(depth)
+        } else if pre_break {
+            flush_paragraph(mut out, mut para)
         }
         if gap && !out.is_empty() { out.push("") }
         gap = false
@@ -565,12 +609,8 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
             continue
         }
         para.push(ParaLine { lead, body: trimmed(raw, true) })
-        if fence.is_some() {
-            flush_paragraph(mut out, mut para)
-            open = false
-        } else {
-            open = true
-        }
+        if fence.is_some() || pre_break || breaks_paragraph(text) { flush_paragraph(mut out, mut para) }
+        open = true
     }
     flush_paragraph(mut out, mut para)
     at

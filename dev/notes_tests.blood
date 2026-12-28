@@ -248,6 +248,13 @@ test "inline code spans wrapped across lines of one paragraph stay code" {
         ("a `b\n<b> @name", "a \\`b\n  \\<b\\> @&#8203;name"),
         // Backticks never pair across list items, blank lines, headings, or unclosed fences.
         ("b\n\n- one `a\n- b` two", "b\n\n  - one \\`a\n  - b\\` two"),
+        ("b\n\n- first `a\n-\n  <b> @name`", "b\n\n  - first \\`a\n    \\-\n    \\<b\\> @&#8203;name\\`"),
+        ("b\n\n- first `a\n-\n    <b> @name`", "b\n\n  - first \\`a\n    \\-\n    \\<b\\> @&#8203;name\\`"),
+        ("b\n\n1. first `a\n2.\n   <b> @name`", "b\n\n  1. first \\`a\n     2\\.\n     \\<b\\> @&#8203;name\\`"),
+        ("b\n\n- parent\n  - first `a\n    ## Heading\n    <b> @name`", "b\n\n  - parent\n    - first \\`a\n      \\#\\# Heading\n      \\<b\\> @&#8203;name\\`"),
+        ("b\n\n- parent\n  - first `a\n    Sub\n    ===\n    <b> @name`", "b\n\n  - parent\n    - first \\`a\n      Sub\n      \\===\n      \\<b\\> @&#8203;name\\`"),
+        // Adjacent code span after punctuation stays adjacent with no inserted space.
+        ("Open `a\nb`/`c` now", "Open `a b`/`c` now"),
         ("one `a\n\nb` two", "one \\`a\n\n  b\\` two"),
         ("one `a\n```sh\nb` two", "one \\`a\n  \\`\\`\\`sh\n  b\\` two"),
     ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
