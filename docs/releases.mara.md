@@ -96,6 +96,10 @@ publish = { task = "publish" }
 # packages/web/dev.toml
 format = 1
 
+[[extension.npm.package]]
+name = "@me/web"
+from = "."
+
 [task.pack]
 extension = "npm"
 
@@ -498,7 +502,7 @@ Arguments after `--` go to the `publish` command or single publish task, such as
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of the declared commands, except that each named publish task calling an extension runs with `--dry-run`. If tasks run before the tag, missing `assets` are named instead of stopping the dry run. Because tasks before the tag do not run during `--dry-run`, files read by an extension publish task (such as packed npm tarballs) must already exist for the planned version; otherwise the extension dry run fails rather than passing unchecked. It changes no tag, no branch and nothing on GitHub.
+`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of the declared commands except version readers (`read_version` or extension readers in `version`) and each named publish task calling an extension with `--dry-run`. If tasks run before the tag, missing `assets` are named instead of stopping the dry run. Because tasks before the tag do not run during `--dry-run`, files read by an extension publish task (such as packed npm tarballs) must already exist for the planned version; otherwise the extension dry run fails rather than passing unchecked. It changes no tag, no branch and nothing on GitHub.
 
 ---
 

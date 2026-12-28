@@ -1,6 +1,6 @@
 # Configuration
 
-`dev.toml` is in the root of the repository, and each [project](projects.mara.md) of a monorepo has its own `dev.toml`. This example is for a Rust repository:
+`dev.toml` usually sits in the root of the repository, and each [project](projects.mara.md) of a monorepo can have its own `dev.toml` (a repository can also have only project `dev.toml` files). This example is for a Rust repository:
 
 ```toml
 format = 1

@@ -183,10 +183,11 @@ fn settings_for(cwd: str, request: Request) -> Settings needs { std.sys.Env, std
 
 /// Builds a copyable pack command for `publish` error messages when tarballs are missing or hold
 /// another version. Includes `DEV_PROJECT=...` only when needed to keep the active project scope
-/// (such as at the root of a monorepo whose projects also declare npm packages).
+/// (such as at the root of a monorepo whose projects also declare npm packages, or when `cwd` is
+/// inside a different project folder than `DEV_PROJECT`).
 // @mara implements REQ-NPM-PUBLISH
 fn publish_pack_hint(cwd: str, version: str, directory: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
-    let words: Vec<str> = ["dev", "npm", "pack", version.clone()]
+    let words: Vec<str> = ["dev-npm", "pack", version.clone()]
     if directory is .Some(dir) && dir != DEFAULT_DIRECTORY {
         if dir.starts_with("-") && dir != "-" { words.push("--") }
         words.push(dir.clone())
@@ -200,7 +201,7 @@ fn publish_pack_hint(cwd: str, version: str, directory: Option<str>) -> str need
                     let has_project_npm = for project in repo.projects {
                         if !project.declared.is_empty() { break true }
                     } else { false }
-                    if has_project_npm { env_prefix = "DEV_PROJECT=\"\" " }
+                    if repo.current.is_some() || has_project_npm { env_prefix = "DEV_PROJECT=\"\" " }
                 } else if repo.current != .Some(scope.clone()) {
                     env_prefix = "DEV_PROJECT=${dev.call.to_shell([scope])} "
                 }

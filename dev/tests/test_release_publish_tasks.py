@@ -694,9 +694,9 @@ needs = ["pack"]
         dry_before = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(dry_before.returncode, 1)
         self.assertIn("were not checked", dry_before.stderr)
-        self.assertIn(f'Run `DEV_PROJECT="" dev npm pack 1.0.0` in {root} first.', dry_before.stderr)
-        self.assertIn(f"Run `dev npm pack 1.0.0` in {root / 'packages/a'} first.", dry_before.stderr)
-        self.assertIn(f"Run `dev npm pack 1.0.0` in {root / 'packages/b'} first.", dry_before.stderr)
+        self.assertIn(f'Run `DEV_PROJECT="" dev-npm pack 1.0.0` in {root} first.', dry_before.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.0.0` in {root / 'packages/a'} first.", dry_before.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.0.0` in {root / 'packages/b'} first.", dry_before.stderr)
 
         # Real `dev release publish` packs each scope separately and publishes all 3 packages once.
         ran = self.call("release", "publish", cwd=root, env=env)
@@ -719,17 +719,26 @@ needs = ["pack"]
         dry_stale = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(dry_stale.returncode, 1)
         self.assertIn("has the version 1.0.0, not 1.1.0.", dry_stale.stderr)
-        self.assertIn(f'Run `DEV_PROJECT="" dev npm pack 1.1.0` in {root} first.', dry_stale.stderr)
-        self.assertIn(f"Run `dev npm pack 1.1.0` in {root / 'packages/a'} first.", dry_stale.stderr)
-        self.assertIn(f"Run `dev npm pack 1.1.0` in {root / 'packages/b'} first.", dry_stale.stderr)
+        self.assertIn(f'Run `DEV_PROJECT="" dev-npm pack 1.1.0` in {root} first.', dry_stale.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.1.0` in {root / 'packages/a'} first.", dry_stale.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.1.0` in {root / 'packages/b'} first.", dry_stale.stderr)
 
         # Follow the exact suggested pack commands in each folder and verify dry-run now passes.
+        dev_npm = shutil.which("dev-npm", path=env["PATH"])
+        assert dev_npm is not None
         for cmd_cwd, extra_env in (
             (root, {"DEV_PROJECT": ""}),
             (root / "packages/a", {}),
             (root / "packages/b", {}),
         ):
-            packed = self.call("npm", "pack", "1.1.0", cwd=cmd_cwd, env={**env, **extra_env})
+            packed = subprocess.run(
+                [dev_npm, "pack", "1.1.0"],
+                cwd=cmd_cwd,
+                env={**env, **extra_env},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
             self.assertEqual(packed.returncode, 0, packed.stderr)
         npm_uploads.unlink()
         dry_after = self.call("release", "publish", "--dry-run", cwd=root, env=env)
@@ -742,6 +751,21 @@ needs = ["pack"]
         published_after = json.loads(npm_state.read_text())
         for pkg in ("@me/root", "@me/a", "@me/b"):
             self.assertNotIn("1.1.0", published_after[pkg])
+
+        # Root extension task running with custom cwd inside a project without npm packages still
+        # preserves DEV_PROJECT="" in its pack hint so running the printed command succeeds.
+        ui = root / "apps/ui"
+        write(ui / "dev.toml", 'format = 1\n[task.test]\nrun = "true"\n')
+        root_custom_cwd = subprocess.run(
+            [dev_npm, "publish", "--dry-run"],
+            cwd=ui,
+            env={**env, "DEV_VERSION": "1.1.0", "DEV_PROJECT": ""},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(root_custom_cwd.returncode, 1)
+        self.assertIn(f'Run `DEV_PROJECT="" dev-npm pack 1.1.0` in {ui} first.', root_custom_cwd.stderr)
         self.assertEqual(self.remote_tag(bare, "v1.1.0"), "")
 
     # @mara verifies REQ-RELEASE-VERSION

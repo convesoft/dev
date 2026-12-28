@@ -998,14 +998,23 @@ class Publish(NpmTest):
         ran = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran.returncode, ran.stdout), (1, ""))
         self.assertIn("were not checked", ran.stderr)
-        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran.stderr)
 
         # Empty dist/npm directory also fails clearly with the same pack command.
         (self.repository / "dist/npm").mkdir(parents=True)
         ran_empty = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran_empty.returncode, ran_empty.stdout), (1, ""))
         self.assertIn("were not checked", ran_empty.stderr)
-        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran_empty.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran_empty.stderr)
+
+        # Directory with non-tarball files (e.g. .gitkeep) warns that pack only replaces tarballs.
+        (self.repository / "dist/npm/.gitkeep").write_text("")
+        ran_other = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_other.returncode, ran_other.stdout), (1, ""))
+        self.assertIn("were not checked", ran_other.stderr)
+        self.assertIn("Remove other files", ran_other.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran_other.stderr)
+        (self.repository / "dist/npm/.gitkeep").unlink()
 
         # Stale tarballs from an earlier version also name the working pack command and folder.
         self.write_tarball("old", "@me/tool", "1.2.2")
@@ -1013,13 +1022,13 @@ class Publish(NpmTest):
         ran_stale = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran_stale.returncode, ran_stale.stdout), (1, ""))
         self.assertIn("has the version 1.2.2, not 1.2.3.", ran_stale.stderr)
-        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran_stale.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran_stale.stderr)
 
         # Custom directory argument is preserved in the suggested pack command.
         ran_custom = self.run_program("publish", "1.2.3", "out/tarballs", "--dry-run")
         self.assertEqual((ran_custom.returncode, ran_custom.stdout), (1, ""))
         self.assertIn("were not checked", ran_custom.stderr)
-        self.assertIn(f"Run `dev npm pack 1.2.3 out/tarballs` in {self.repository} first.", ran_custom.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3 out/tarballs` in {self.repository} first.", ran_custom.stderr)
 
         # An unsupported client is still reported first even before tarballs exist.
         (self.repository / "dev.toml").write_text('format = 1\n[extension.npm]\nclient = "pnpm"\n')

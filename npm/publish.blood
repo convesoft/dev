@@ -131,7 +131,10 @@ pub fn publish(client: Client, version: str, directory: str, dry_run: bool, pack
             std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind."),
         }
         let has_tgz = for entry in entries { if entry.name.ends_with(".tgz") { break true } } else { false }
-        if !has_tgz { fail failure("$directory has no packed tarballs yet, so the tarballs were not checked. $advice") }
+        if !has_tgz {
+            let non_empty = if !entries.is_empty() { " Remove other files from $directory first (pack only replaces a directory of tarballs), or pack into another directory." } else { "" }
+            fail failure("$directory has no packed tarballs yet, so the tarballs were not checked.$non_empty $advice")
+        }
         read_tarballs_with_hint(directory, version, pack_hint)?
     } else {
         let found = read_tarballs_with_hint(directory, version, pack_hint)?
