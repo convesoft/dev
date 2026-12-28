@@ -290,3 +290,53 @@ needs = [{{ project = "server", task = "test" }}]
         self.assertIn("dev: server: test: failed with status 3", err2)
         self.assertIn("dev: mobile: test: skipped", err2)
         self.assertIn("dev: web: test: passed", err2)
+
+    # @mara verifies REQ-PROJECT-RUN
+    # @mara verifies REQ-PROJECT-NEEDS
+    def test_scoped_root_needs_validation_extension_typo_and_targeted_help(self):
+        # 1. Valid scoped calls succeed even when root has a task needing another project.
+        self.write("dev.toml", '''format = 1
+[task.ci]
+needs = [{ project = "b", task = "build" }]
+[task.npm]
+run = "echo root-npm"
+''')
+        self.write("a/dev.toml", '''format = 1
+[task.test]
+run = "echo a-test"
+[task.full]
+run = "echo a-full"
+needs = [{ root = true, task = "ci" }]
+''')
+        self.write("b/dev.toml", 'format = 1\n[task]\nbuild = "echo b-build"\ny = "echo b-y"\n')
+        self.assertEqual(self.ok("test", "--project", "a"), "a-test\n")
+        self.assertEqual(self.ok("test", cwd="a"), "a-test\n")
+        self.assertEqual(sorted(self.ok("full", cwd="a").splitlines()), ["a-full", "b-build"])
+
+        # 2. Mistyped --project with a task matching an extension reports the missing project.
+        self.assertIn("no project named typo", self.refused("npm", "--project", "typo", "--plan"))
+
+        # 3. Task --help honors explicit --project and avoids broken plain examples for variant-only tasks.
+        self.assertIn("Usage:", self.ok("y", "--project", "b", "--help", cwd="a"))
+        self.write("a/dev.toml", 'format = 1\n[task.only.variant.unit]\nrun = "echo a-unit"\n')
+        self.write("b/dev.toml", 'format = 1\n[task]\nbuild = "echo b-build"\n[task.only.variant.unit]\nrun = "echo b-unit"\n')
+        help_text = self.ok("only", "--help")
+        self.assertIn("  dev only unit\n", help_text)
+        self.assertNotIn("  dev only\n", help_text)
+        self.assertIn("Example: dev only unit", help_text)
+
+        # 4. Invalid cross-project needs stop setup and release commands before starting anything.
+        marker = os.path.join(self.root, "ran")
+        self.write("dev.toml", f'''format = 1
+[task.test]
+run = "true"
+needs = [{{ project = "missing", task = "build" }}]
+[setup]
+run = "touch {shlex.quote(marker)}"
+[release]
+tag = "v{{version}}"
+read_version = "sh -c 'touch {shlex.quote(marker)} && echo 1.0.0'"
+''')
+        self.assertIn("no project named missing", self.refused("setup"))
+        self.assertIn("no project named missing", self.refused("release", "plan"))
+        self.assertFalse(os.path.exists(marker))

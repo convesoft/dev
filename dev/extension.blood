@@ -37,6 +37,11 @@ fn explicit_targets(raw: Vec<std.bytes.Bytes>) -> (Vec<str>, bool) {
     (projects, root)
 }
 
+fn has_task(config: dev.config.Config, name: str) -> bool {
+    for task in config.tasks { if task.name == name { return true } }
+    false
+}
+
 /// Whether the targeted project(s) or repository around `cwd` declare the task `name`. There can be
 /// no repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
 fn is_task(name: str, raw: Vec<std.bytes.Bytes>, cwd: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
@@ -44,29 +49,35 @@ fn is_task(name: str, raw: Vec<std.bytes.Bytes>, cwd: str) -> bool needs { std.s
     let (projects, root) = explicit_targets(raw)
     if !projects.is_empty() || root {
         let root_cfg: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
-        if root {
-            if root_cfg is .Some(cfg) {
-                for task in cfg.tasks { if task.name == name { return true } }
-            }
-        }
+        if root_cfg is .Some(cfg) && has_task(cfg, name) { return true }
         let shared: Vec<dev.config.Variable> = if root_cfg is .Some(cfg) { cfg.env.clone() } else { [] }
+        let missing = root && root_cfg.is_none()
         for target in projects {
+            let matched = false
             for project in found.projects {
                 if project.name == target {
-                    for task in dev.config.load_project(project.root, shared)?.tasks { if task.name == name { return true } }
+                    matched = true
+                    if has_task(dev.config.load_project(project.root, shared)?, name) { return true }
                 }
+            }
+            if !matched { missing = true }
+        }
+        // If a requested target does not exist, still let the planner report it when any project declares `name`.
+        if missing {
+            let ws = dev.projects.load(cwd)?
+            for (_, config) in dev.projects.configs(ws, false) {
+                if has_task(config, name) { return true }
             }
         }
         return false
     }
     if found.current is .Some(project) {
         let shared: Vec<dev.config.Variable> = if found.has_root_config { dev.config.load_root(found.root)?.env } else { [] }
-        for task in dev.config.load_project(project.root, shared)?.tasks { if task.name == name { return true } }
-        return false
+        return has_task(dev.config.load_project(project.root, shared)?, name)
     }
     let ws = dev.projects.load(cwd)?
     for (_, config) in dev.projects.configs(ws, false) {
-        for task in config.tasks { if task.name == name { return true } }
+        if has_task(config, name) { return true }
     }
     false
 }

@@ -10,7 +10,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>,
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -63,7 +63,31 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     if words[0] == "exec" { return parse_exec(words)? }
     for word in words[1..words.len()] {
         if word == "--" { break }
-        if word == "--help" { return .Help { topic: .Some(words[0].clone()) } }
+        if word == "--help" {
+            if words[0] is "list" | "exec" | "status" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
+                return .Help { topic: .Some(words[0].clone()) }
+            }
+            let projects: Vec<str> = []
+            let root = false
+            let project_next = false
+            for w in words[1..words.len()] {
+                if project_next {
+                    project_next = false
+                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0])?
+                    continue
+                }
+                if w == "--" { break }
+                if w == "--root" {
+                    root = true
+                } else if w == "--project" {
+                    project_next = true
+                } else if w.starts_with("--project=") {
+                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0])?
+                }
+            }
+            if project_next { add_project(mut projects, "", words[0])? }
+            return .HelpTask { task: words[0].clone(), projects, root }
+        }
     }
     if words[0] is "setup" | "cleanup" {
         if words.len() > 1 { fail Usage { message: "${words[0]} takes no arguments and no variants. Call: dev ${words[0]}" } }

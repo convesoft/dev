@@ -192,14 +192,36 @@ pub fn release() -> str {
     """
 }
 
+/// Why the planner refuses `call`, or `None` if it works.
+fn refusal_call(workspace: dev.projects.Workspace, call: dev.call.Call) -> Option<str> {
+    try {
+        let _ = dev.plan.plan(workspace, call)?
+        .None
+    } catch { dev.plan.Refused { message } => .Some(message) }
+}
+
 /// Why the planner refuses a call of `task`, or `None` if the call works.
 fn refusal(workspace: dev.projects.Workspace, project: Option<str>, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
     let projects: Vec<str> = if project is .Some(name) { [name.clone()] } else { [] }
     let root = project.is_none() && !workspace.projects.is_empty()
-    try {
-        let _ = dev.plan.plan(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false })?
-        .None
-    } catch { dev.plan.Refused { message } => .Some(message) }
+    refusal_call(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false })
+}
+
+/// A working call of `task` on `project` (`None` = root) for multi-project help.
+fn working_target_call(project: Option<str>, t: dev.config.Task, use_root_flag: bool) -> str {
+    let variant: Option<str> = if dev.plan.is_variant_only(t) && !t.variants.is_empty() { .Some(t.variants[0].name.clone()) } else { .None }
+    let words: Vec<str> = ["dev", t.name.clone()]
+    if project is .Some(p) {
+        words.push("--project")
+        words.push(p.clone())
+    } else if use_root_flag {
+        words.push("--root")
+    }
+    if variant is .Some(v) {
+        words.push("--variant")
+        words.push(v.clone())
+    }
+    dev.call.to_shell(words)
 }
 
 /// Help for one task declared in one configuration (`project` is `None` for the root).
@@ -247,38 +269,88 @@ fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev
 
 /// The variants differ in what they accept, so each call that works has a line of its own.
 // @mara implements REQ-HELP
-pub fn task(workspace: dev.projects.Workspace, name: str) -> str fails { dev.plan.Refused } {
-    if workspace.current is .Some(cur) {
+pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, root: bool) -> str fails { dev.plan.Refused } {
+    let explicit = !projects.is_empty() || root
+    let matches: Vec<(Option<str>, dev.config.Config, dev.config.Task)> = []
+    if explicit {
+        for p in projects {
+            if !workspace.all_projects.contains(p) {
+                let list = if workspace.all_projects.is_empty() { "This repository has no projects" } else { "Projects: ${std.text.join(workspace.all_projects, ", ")}" }
+                fail dev.plan.Refused { message: "there is no project named $p. $list" }
+            }
+        }
+        if root {
+            let .Some(root_cfg) = workspace.root_config else {
+                fail dev.plan.Refused { message: "--root was given, but there is no dev.toml at the repository root" }
+            }
+            let found = dev.plan.find(root_cfg, name)?
+            matches.push((.None, root_cfg.clone(), found))
+        }
+        for p in projects {
+            let cfg_opt: Option<dev.config.Config> = .None
+            for loaded in workspace.projects { if loaded.name == p { cfg_opt = .Some(loaded.config.clone()) } }
+            let .Some(cfg) = cfg_opt else { fail dev.plan.Refused { message: "there is no project named $p" } }
+            let found = dev.plan.find(cfg, name) catch {
+                dev.plan.Refused { .. } => {
+                    let known = [t.name.clone() for t in cfg.tasks]
+                    let list = if known.is_empty() { "project $p declares no tasks" } else { "Tasks: ${std.text.join(known, ", ")}" }
+                    fail dev.plan.Refused { message: "project $p has no task $name. $list" }
+                }
+            }
+            matches.push((.Some(p.clone()), cfg, found))
+        }
+    } else if workspace.current is .Some(cur) {
         for loaded in workspace.projects {
             if loaded.name == cur.name { return task_one(workspace, .Some(cur.name.clone()), loaded.config, name)? }
         }
-    }
-    let matches: Vec<(Option<str>, dev.config.Config, dev.config.Task)> = []
-    for (proj, cfg) in dev.projects.configs(workspace, false) {
-        for t in cfg.tasks { if t.name == name { matches.push((proj.clone(), cfg.clone(), t.clone())) } }
-    }
-    if matches.is_empty() {
-        let known: Vec<str> = []
-        for (_, cfg) in dev.projects.configs(workspace, false) {
-            for t in cfg.tasks { if !known.contains(t.name) { known.push(t.name.clone()) } }
+    } else {
+        for (proj, cfg) in dev.projects.configs(workspace, false) {
+            for t in cfg.tasks { if t.name == name { matches.push((proj.clone(), cfg.clone(), t.clone())) } }
         }
-        let list = if known.is_empty() { "dev.toml declares no tasks" } else { "Tasks: ${std.text.join(known, ", ")}" }
-        fail dev.plan.Refused { message: "there is no task $name. $list" }
+        if matches.is_empty() {
+            let known: Vec<str> = []
+            for (_, cfg) in dev.projects.configs(workspace, false) {
+                for t in cfg.tasks { if !known.contains(t.name) { known.push(t.name.clone()) } }
+            }
+            let list = if known.is_empty() { "dev.toml declares no tasks" } else { "Tasks: ${std.text.join(known, ", ")}" }
+            fail dev.plan.Refused { message: "there is no task $name. $list" }
+        }
     }
     if matches.len() == 1 {
         let (proj, cfg, _) = matches[0]
         return task_one(workspace, proj, cfg, name)?
     }
-    let usage: Vec<str> = [dev.call.to_shell(["dev", name.clone()])]
+    let usage: Vec<str> = []
+    if !explicit {
+        let plain_ok = refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [], projects: [], root: false, args: [], bare: false }).is_none()
+        if plain_ok {
+            usage.push(dev.call.to_shell(["dev", name.clone()]))
+        } else {
+            // Find the first variant that works across all matched projects (e.g. variant-only tasks).
+            let candidate_variants: Vec<str> = []
+            for (_, _, t) in matches {
+                for v in t.variants { if !candidate_variants.contains(v.name) { candidate_variants.push(v.name.clone()) } }
+            }
+            for v in candidate_variants {
+                if refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [v.clone()], projects: [], root: false, args: [], bare: false }).is_none() {
+                    let all_vo = true
+                    for (_, _, t) in matches { all_vo = all_vo && dev.plan.is_variant_only(t) }
+                    let words: Vec<str> = if all_vo && !v.starts_with("-") { ["dev", name.clone(), v.clone()] } else { ["dev", name.clone(), "--variant", v.clone()] }
+                    usage.push(dev.call.to_shell(words))
+                    break
+                }
+            }
+        }
+    }
     let sections: Vec<str> = []
     for (proj, _, t) in matches {
         if proj is .Some(p) {
-            usage.push(dev.plan.call_of(.Some(p.clone()), name, .None))
+            usage.push(working_target_call(.Some(p.clone()), t, true))
             let lines: Vec<str> = ["project $p"]
             for line in dev.list.text_of(t).lines() { lines.push("  $line") }
             sections.push(std.text.join(lines, "\n"))
         } else {
-            usage.push(dev.call.to_shell(["dev", name.clone(), "--root"]))
+            usage.push(working_target_call(.None, t, true))
             sections.push(dev.list.text_of(t))
         }
     }
