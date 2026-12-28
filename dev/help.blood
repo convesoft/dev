@@ -204,7 +204,7 @@ fn refusal_call(workspace: dev.projects.Workspace, call: dev.call.Call) -> Optio
 fn refusal(workspace: dev.projects.Workspace, project: Option<str>, task: str, variants: Vec<str>, args: Vec<str>) -> Option<str> {
     let projects: Vec<str> = if project is .Some(name) { [name.clone()] } else { [] }
     let root = project.is_none() && !workspace.all_projects.is_empty()
-    refusal_call(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false })
+    refusal_call(workspace, dev.call.Call { task: task.clone(), variants: variants.clone(), projects, root, args: args.clone(), bare: false, mode: .Run })
 }
 
 /// Formats a call of `found` (`variant` optional), keeping `--project` / `--root` when `explicit` is true.
@@ -341,7 +341,7 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
     let usage: Vec<str> = []
     let example = ""
     if !explicit {
-        let plain_ok = refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [], projects: [], root: false, args: [], bare: false }).is_none()
+        let plain_ok = refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [], projects: [], root: false, args: [], bare: false, mode: .Run }).is_none()
         if plain_ok {
             let call = dev.call.to_shell(["dev", name.clone()])
             usage.push(call.clone())
@@ -353,7 +353,7 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
                 for v in t.variants { if !candidate_variants.contains(v.name) { candidate_variants.push(v.name.clone()) } }
             }
             for v in candidate_variants {
-                if refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [v.clone()], projects: [], root: false, args: [], bare: false }).is_none() {
+                if refusal_call(workspace, dev.call.Call { task: name.clone(), variants: [v.clone()], projects: [], root: false, args: [], bare: false, mode: .Run }).is_none() {
                     let all_vo = true
                     for (_, _, t) in matches { all_vo = all_vo && dev.plan.is_variant_only(t) }
                     let words: Vec<str> = if all_vo && !v.starts_with("-") { ["dev", name.clone(), v.clone()] } else { ["dev", name.clone(), "--variant", v.clone()] }

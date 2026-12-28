@@ -490,3 +490,9 @@ run = "echo web-check"
         os.unlink("broken/dev.toml")
         self.assertIn("--project needs a name", self.refused("npm", "--project", "", cwd="web"))
         self.assertIn("--project needs a name", self.refused("npm", "--project=", cwd="web"))
+
+        # 11. Preview refusal preserves `--plan` and `--json` in suggested corrections.
+        self.write("dev.toml", 'format = 1\n')
+        self.write("api/dev.toml", 'format = 1\n[task]\ndeploy = "touch"\n')
+        self.write("web/dev.toml", 'format = 1\n[task]\ndeploy = "touch"\n')
+        self.assertIn("dev deploy --project api --plan --json production", self.refused("deploy", "production", "--plan", "--json"))

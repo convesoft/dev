@@ -313,6 +313,7 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
                     root: call.root,
                     args: [],
                     bare: false,
+                    mode: .Run,
                 }
                 if (try plan(workspace, candidate)).is_ok() {
                     common = .Some(v.name.clone())
@@ -326,6 +327,8 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
                     ex_words.push(p.clone())
                 }
                 if call.root { ex_words.push("--root") }
+                if call.mode is .Plan | .PlanJson { ex_words.push("--plan") }
+                if call.mode is .PlanJson { ex_words.push("--json") }
                 if !v.starts_with("-") {
                     ex_words.push(v)
                 } else {
@@ -361,6 +364,7 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
                     root: target.project.is_none(),
                     args: args.clone(),
                     bare: false,
+                    mode: .Run,
                 }
                 if (try plan(workspace, single_call)).is_ok() {
                     chosen = .Some(target.project.clone())
@@ -380,6 +384,8 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
                 ex_words.push("--variant")
                 ex_words.push(std.text.join(variants, ","))
             }
+            if call.mode is .Plan | .PlanJson { ex_words.push("--plan") }
+            if call.mode is .PlanJson { ex_words.push("--json") }
             let needs_sep = !call.bare
             for arg in args { if arg.starts_with("-") { needs_sep = true } }
             if needs_sep { ex_words.push("--") }

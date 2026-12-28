@@ -52,7 +52,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
                 .Help { topic: .Some(name) } => show(dev.help.task(workspace()?, name, [], false)?),
                 .HelpTask { task, projects, root } => {
-                    let call = dev.call.Call { task: task.clone(), variants: [], projects: projects.clone(), root, args: [], bare: false }
+                    let call = dev.call.Call { task: task.clone(), variants: [], projects: projects.clone(), root, args: [], bare: false, mode: .Run }
                     show(dev.help.task(dev.projects.load_for_call(std.sys.cwd()?, call)?, task, projects, root)?)
                 },
                 .Version => show("dev ${dev.help.VERSION}"),
