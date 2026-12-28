@@ -33,14 +33,6 @@ fn read_regular_file(file: str) -> str needs { std.sys.Fs } fails { Failure } {
     }
 }
 
-/// Whether `path` exists as an entry on disk (including a broken symlink, so it is reported instead of skipped).
-fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) {
-        .Ok(_) => true,
-        .Err(e) => !(e.kind is .NotFound | .NotDir),
-    }
-}
-
 /// Resolves `file` inside `cwd`, verifying it is a regular file whose canonical path stays inside `cwd`.
 fn resolve_in_dir(cwd: str, file: str) -> str needs { std.sys.Fs } fails { Failure } {
     let full = std.path.join(cwd, file)
