@@ -113,21 +113,20 @@ Proof: `dev checks` passed, and the tests of steps passed 24 times in a row, 6 s
 
 The twelfth review found one blocking defect, fixed with a test: after a signal to the process of one step and a later one to `dev`, the exit status came from the first. Now a step counts for the status only if `dev` had a signal when the step ended. Two findings that do not block became issues.
 
-## Open: blocks the merge
+## Ctrl-C while only printing is left
 
 The thirteenth review found that Ctrl-C can count as success. If all commands have ended and `dev` still prints, no step is left that the signal could stop, so `dev` exits with 0, and `dev all && echo CONTINUED` goes on. On `main`, the command itself waits for the terminal, and Ctrl-C ends it.
 
 Reproduction: `a` runs `sh -c 'seq 100000; touch a-done'`, `b` runs `touch b-done`, both `light`, and `all` needs them. Start `bash -c 'dev all && echo CONTINUED'` in a pseudoterminal, read nothing for 0.6 seconds, write the byte 3 to it, and read the rest after 0.1 seconds.
 
-It is not patched, because most defects of the reviews were in the part that prints through helper processes. The operator decides about a simpler design first.
+It was not patched, because most defects of the reviews were in the part that prints through helper processes. The operator decided for a simpler design instead.
 
-## The simpler design: written, not tested yet
+## The simpler design
 
 The operator approved the simpler design, including its downside: after SIGKILL to `dev`, output that is not printed yet is lost, and what still runs can fail at its next write. ADR-ONE-PRINTER records it.
 
 - `dev` reads the output of all steps, keeps it in files without a name, and sets the order. For each block it starts one short process that writes it, one at a time. The old printers, the `herald`, `Board` and the lock are gone.
 - A signal that comes when only printing is left cancels the call.
-- `blood check`, `blood lint` and `mara project validate` pass. No test ran against this design yet.
 
 Tests that changed because they only made sense for the old design:
 
@@ -137,8 +136,25 @@ Tests that changed because they only made sense for the old design:
 
 Before the merge:
 
-- [ ] Build, run all tests, and repeat those of `Parallel` and `Needs`
-- [ ] Show that `test_ctrl_c_cancels_a_call_that_only_prints` fails with a build of e06fa86
-- [ ] Close dev-7t3bs5, dev-ph1vdg and dev-pvh2zh if `test_lost_lines_of_dev_fail_no_step`, `test_dev_says_when_nothing_can_read_on` and `test_no_process_left_to_print` pass
-- [ ] After a run of the tests, no process of theirs is left. The loops of the tests waited for ever if their folder was deleted first, so they now end without `dev.toml`
-- [ ] Fresh independent review of the pushed commit
+- [x] Build, run all tests, and repeat those of `Parallel` and `Needs`
+- [x] Show that `test_ctrl_c_cancels_a_call_that_only_prints` fails with a build of e06fa86
+- [x] Close dev-7t3bs5, dev-ph1vdg and dev-pvh2zh if `test_lost_lines_of_dev_fail_no_step`, `test_dev_says_when_nothing_can_read_on` and `test_no_process_left_to_print` pass
+- [x] After a run of the tests, no process of theirs is left. The loops of the tests waited for ever if their folder was deleted first, so they now end without `dev.toml`
+- [x] Fresh independent review of the pushed commit
+
+## Reviews of the simpler design
+
+The fourteenth to eighteenth review each found that a signal at an awkward moment was lost or counted for the wrong step: just after the end of a command, during the cleanup, before the process of a step was ready, or while a server ended. Each one is fixed with a test that fails on the build before it.
+
+The cause was one premise: that `dev` can find out which command a signal hit, and excuse the call if that command handled it. It cannot, because the end of a command and the signal arrive in any order. So the rule changed, and REQ-PARALLEL-STEPS has it: after a signal, a call with several steps never succeeds. A step that failed while the signal reached it gives the status. Otherwise the signal does.
+
+- Visible change: if every command handles the signal and succeeds, the call now ends with 128 plus the signal, or by SIGINT, and no longer with 0. `dev build && dev deploy` must not go on after Ctrl-C.
+- Exception: a `long_running` step that handles the signal and succeeds, because that is how a server is stopped.
+- A signal that the caller of `dev` blocks is passed on and changes nothing else.
+
+Ruled out: marking each signal with the step that it hit. Three versions of it failed in reviews.
+
+Changed tests, because the rule changed:
+
+- `test_handled_signal_does_not_hide_a_failure` expects 143 and not 1: the step had failed before the signal.
+- `test_signal_reaches_every_step_once` and `test_ctrl_c_arrives_once_and_stops_the_calling_script` expect the end by SIGINT.
