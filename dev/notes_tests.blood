@@ -228,3 +228,27 @@ test "code in an explanation keeps its indentation" {
         ("b\n\n\u{202e}- c\n\n\u{a0}- d\n- \u{a0}\u{3000}- e", "b\n\n  - c\n\n  - d\n  - - e"),
     ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
 }
+
+// @mara verifies REQ-RELEASE-NOTES
+test "inline code spans wrapped across lines of one paragraph stay code" {
+    for (text, shown) in [
+        // Two-line span in a paragraph, including `--root` and trailing punctuation.
+        ("Run `dev test\n--root` now.", "Run `dev test --root`\n  now."),
+        ("See `version.workspace =\ntrue`.", "See `version.workspace = true`."),
+        // Two-line span inside a list item, plus a second wrapped span on the continuation line.
+        ("b\n\n- Use `dev release plan` and `dev\n  release publish` at the root, and `dev release\n  apply` requires `--root`.", "b\n\n  - Use `dev release plan` and `dev release publish`\n    at the root, and `dev release apply`\n    requires `--root`."),
+        // Three-line span in a paragraph and in a list item.
+        ("Run `dev\nrelease\npublish` now", "Run `dev release publish`\n  now"),
+        ("b\n\n- Run `dev\n  release\n  publish`.", "b\n\n  - Run `dev release publish`."),
+        // Double-backtick span wrapped across lines containing a single backtick and `<tag>`/`@name`.
+        ("See ``a `<b>`\n@name`` and <b>", "See ``a `<b>` @name``\n  and \\<b\\>"),
+        // Remainder after a wrapped span cannot inject a list item or heading.
+        ("Run `a\nb` - c\n`d\ne` ===", "Run `a b`\n  \\- c\n  `d e`\n  \\==="),
+        // Unmatched backtick followed by `<b>` or `@name` on the next line stays literal and escapes both.
+        ("a `b\n<b> @name", "a \\`b\n  \\<b\\> @&#8203;name"),
+        // Backticks never pair across list items, blank lines, headings, or unclosed fences.
+        ("b\n\n- one `a\n- b` two", "b\n\n  - one \\`a\n  - b\\` two"),
+        ("one `a\n\nb` two", "one \\`a\n\n  b\\` two"),
+        ("one `a\n```sh\nb` two", "one \\`a\n  \\`\\`\\`sh\n  b\\` two"),
+    ] { assert below("BREAKING CHANGE: $text") == "\n\n  $shown" }
+}
