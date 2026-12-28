@@ -454,3 +454,21 @@ license = "MIT OR Apache-2.0"
         r_zero = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=zero, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
         self.assertIn("collides with the placeholder", r_zero.stdout)
+
+        # 10. Phase 2 HTTP 400 error does not hide earlier placeholder 429 cooldown guidance.
+        self.registry.trusted.clear()
+        self.registry.fail_queue["api/v1/trusted_publishing/github_configs"] = [(400, b'{"errors":[{"detail":"bad request"}]}')]
+        st_p2, out_p2 = self.run_pty(cwd=mixed, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN, "RATE_LIMIT_CRATE": "init-b"})
+        self.assertEqual(st_p2, 1)
+        self.assertIn("rate-limited new crate creation: init-b", out_p2)
+        self.assertIn("Wait for the cooldown", out_p2)
+        self.assertIn("HTTP 400", out_p2)
+
+        # 11. Legacy top-level `token` in extensionless `credentials` is accepted.
+        self.registry.trusted.clear()
+        self.registry.add_version("init-b", "0.1.0")
+        write(self.cargo_home / "credentials", f'token = "{SECRET_TOKEN}"\n')
+        st_leg, out_leg = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(st_leg, 0, out_leg)
+        self.assertIn("connected release.yml to init-a", out_leg)
+        (self.cargo_home / "credentials").unlink()

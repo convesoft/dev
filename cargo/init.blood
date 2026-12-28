@@ -101,14 +101,20 @@ pub fn read_cargo_token() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     }
     let .Some(home) = cargo_home else { return .None }
     // Cargo selects extensionless `credentials` exclusively when present, falling back to `credentials.toml`
-    // only when `credentials` does not exist.
+    // only when `credentials` does not exist. Legacy extensionless `credentials` may use a top-level `token`.
     let cred_path = std.path.join(home, "credentials")
-    let path = if (std.sys.Fs.exists(cred_path) ?? false) { cred_path } else { std.path.join(home, "credentials.toml") }
+    let has_legacy = std.sys.Fs.exists(cred_path) ?? false
+    let path = if has_legacy { cred_path } else { std.path.join(home, "credentials.toml") }
     if !(std.sys.Fs.exists(path) ?? false) { return .None }
     let text = read_regular_file(path) catch { Failure { .. } => return .None }
     let parsed = toml.parse(text) catch { toml.Error { .. } => return .None }
     if toml_field(parsed, "registry") is .Some(reg) {
         if toml_field(reg, "token") is .Some(.Str { v }) {
+            return validate_token(v)
+        }
+    }
+    if has_legacy {
+        if toml_field(parsed, "token") is .Some(.Str { v }) {
             return validate_token(v)
         }
     }
@@ -345,7 +351,7 @@ fn reconcile_trusted_config(crate_name: str, publisher: Publisher, token: str, s
             .NotFound { .. } => (),
         }
     }
-    fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and the publisher did not appear on reconciliation. Check https://crates.io/crates/$crate_name/settings or run `dev cargo init` again.")
+    fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and the publisher did not appear on reconciliation. Check https://crates.io/crates/$crate_name/settings first; only run `dev cargo init` again if the publisher is not listed there.")
 }
 
 /// Creates a GitHub Trusted Publishing config on crates.io for `crate_name`.
@@ -493,6 +499,7 @@ fn check_placeholder_license(c: Crate) needs { std.sys.Fs } fails { Failure } {
 }
 
 /// Whether `stderr` from `cargo publish` indicates a crates.io rate limit (HTTP 429).
+/// Every phrase includes whitespace so no valid crate name or path can trigger a false positive.
 pub fn is_rate_limited(stderr: str) -> bool {
     let lower = std.text.ascii_lower_str(stderr)
     lower.contains("status 429") ||
@@ -500,8 +507,7 @@ pub fn is_rate_limited(stderr: str) -> bool {
     lower.contains("429 too many") ||
     lower.contains("too many requests") ||
     lower.contains("too many new crates") ||
-    lower.contains("rate limit") ||
-    lower.contains("rate-limit")
+    lower.contains("rate limit")
 }
 
 /// Whether `stderr` from `cargo publish` indicates placeholder version `0.0.0` already exists on crates.io
@@ -579,7 +585,7 @@ fn show_plan(publisher: Publisher, targets: Vec<Target>) needs { std.sys.Stdio }
     let zero_crates: Vec<str> = []
     for target in targets {
         print("${if target.is_missing { "create   " } else { "exists   " }}${target.crate_info.name}")?
-        if target.is_missing && (try version_key(target.crate_info.version)) == .Ok("0.0.0") {
+        if target.is_missing && target.crate_info.version == "0.0.0" {
             zero_crates.push(target.crate_info.name.clone())
         }
     }
@@ -688,6 +694,7 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
 
     // Phase 2: connect GitHub Trusted Publishing for all ready crates.
     let conflicts: Vec<str> = []
+    let phase2_errors: Vec<str> = []
     let connected: u64 = 0
     let manual_crates: Vec<str> = []
     let manual_reason = ""
@@ -703,7 +710,14 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                 for i in 0..ready.len() {
                     let name = ready[i].clone()
                     let is_new = newly_created.contains(name)
-                    match list_trusted_configs(name, token, secrets, is_new)? {
+                    let listed = list_trusted_configs(name, token, secrets, is_new) catch {
+                        Failure { message } => {
+                            phase2_errors.push(message)
+                            break
+                        }
+                        _ => ?
+                    }
+                    match listed {
                         .Unauthorized { detail } => {
                             let why = if detail.is_empty() { "your crates.io token was refused (it needs the trusted-publishing scope and cannot be a legacy unscoped token)." } else { "crates.io refused the token ($detail)." }
                             manual_reason = "Could not configure Trusted Publishing via the API: $why"
@@ -712,7 +726,8 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                         }
                         .NotFound { detail } => {
                             let why = if detail.is_empty() { "crate not found yet" } else { detail }
-                            fail failure("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                            phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                            break
                         }
                         .RateLimited { detail } => {
                             api_rate_limit_detail = detail
@@ -729,7 +744,14 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                             } else if !existing.is_empty() {
                                 conflicts.push(conflict_message(name, existing))
                             } else {
-                                match create_trusted_config(name, publisher, token, secrets, is_new)? {
+                                let created = create_trusted_config(name, publisher, token, secrets, is_new) catch {
+                                    Failure { message } => {
+                                        phase2_errors.push(message)
+                                        break
+                                    }
+                                    _ => ?
+                                }
+                                match created {
                                     .Ok { .. } => {
                                         print("connected ${publisher.workflow} to $name")?
                                         connected += 1
@@ -743,7 +765,8 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                                     }
                                     .NotFound { detail } => {
                                         let why = if detail.is_empty() { "crate not found yet" } else { detail }
-                                        fail failure("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                                        phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                                        break
                                     }
                                     .RateLimited { detail } => {
                                         api_rate_limit_detail = detail
@@ -776,12 +799,12 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
         print("\nDone: ${publisher.workflow} in ${publisher.owner}/${publisher.name} may publish ${if connected == 1 { "1 crate" } else { "$connected crates" }}.")?
         print("Revoke your temporary crates.io API token (publish-new, trusted-publishing) at https://crates.io/settings/tokens.")?
     }
-    if create_error is .Some(msg) {
-        if !conflicts.is_empty() { print("\n${std.text.join(conflicts, "\n")}")? }
-        fail failure(msg)
-    }
-    if !conflicts.is_empty() {
-        fail failure(std.text.join(conflicts, "\n"))
+    let fatal_errors: Vec<str> = []
+    if create_error is .Some(msg) { fatal_errors.push(msg) }
+    for msg in phase2_errors { fatal_errors.push(msg.clone()) }
+    for msg in conflicts { fatal_errors.push(msg.clone()) }
+    if !fatal_errors.is_empty() {
+        fail failure(std.text.join(fatal_errors, "\n"))
     }
     if !manual_crates.is_empty() {
         fail failure("Trusted Publishing still needs to be configured manually for ${manual_crates.len()} ${if manual_crates.len() == 1 { "crate" } else { "crates" }}.")

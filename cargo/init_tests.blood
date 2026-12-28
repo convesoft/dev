@@ -51,6 +51,7 @@ test "placeholder_manifest formats valid Cargo.toml with 0.0.0, repo and license
     assert is_rate_limited("error: status 429 Too Many Requests: You have published too many new crates")
     assert !is_rate_limited("error: failed to authenticate")
     assert !is_rate_limited("error: failed to authenticate for /tmp/init-429/Cargo.toml")
+    assert !is_rate_limited("Packaging crate-limits v0.0.0\nerror: failed to authenticate")
     assert is_placeholder_already_uploaded("error: crate version `0.0.0` is already uploaded")
     assert is_placeholder_already_uploaded("error: crate init-a@0.0.0 already exists on crates-io index")
     assert !is_placeholder_already_uploaded("error: failed to authenticate")
