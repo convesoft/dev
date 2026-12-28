@@ -183,6 +183,8 @@ class Verify(DevTest):
             "XDG_CACHE_HOME": str(isolated / "cache"),
             "XDG_CONFIG_HOME": str(isolated / "config"),
             "XDG_STATE_HOME": str(isolated / "state"),
+            "COREPACK_ENABLE_PROJECT_SPEC": "1",
+            "COREPACK_ENABLE_AUTO_PIN": "1",
         }
         self.put_library("library", "")
         (self.folder / "tarballs").mkdir()

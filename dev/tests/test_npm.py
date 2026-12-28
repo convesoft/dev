@@ -50,6 +50,9 @@ CLIENT = f"""#!{sys.executable} -IS
 import atexit, base64, hashlib, json, os, pathlib, signal, sys, tarfile, time
 fake = pathlib.Path(os.environ["FAKE"])
 client = pathlib.Path(sys.argv[0]).name
+if client in ("npm", "pnpm") and (os.environ.get("COREPACK_ENABLE_PROJECT_SPEC") != "0" or os.environ.get("COREPACK_ENABLE_AUTO_PIN") != "0"):
+    print("corepack project spec not disabled", file=sys.stderr)
+    sys.exit(9)
 if sys.argv[1:] == ["--version"] and client == "npm" or sys.argv[1:] == ["--version", "--config.pm-on-fail=ignore"] and client == "pnpm":
     print(os.environ.get("PNPM", "12.30.1"))
     sys.exit()
@@ -731,10 +734,11 @@ class Publish(NpmTest):
         self.clear()
         self.write_tarball("a", "tool")
         self.put("tool", "1.0.0")
+        cached = {**self.environment, "COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENABLE_AUTO_PIN": "0"}
         for question in (("tool@latest", "version"), ("tool@1.0.0", "dist.integrity")):
             options = ["--json", "--offline=false", "--scope=", "--registry=https://registry.npmjs.org/"]
-            self.assertEqual(self.run_script("npm", "view", *question, *options).returncode, 0)
-        self.assertEqual(self.run_script("npm", "dist-tag", "ls", "tool", *options).returncode, 0)
+            self.assertEqual(self.run_script("npm", "view", *question, *options, env=cached).returncode, 0)
+        self.assertEqual(self.run_script("npm", "dist-tag", "ls", "tool", *options, env=cached).returncode, 0)
         self.assertEqual(sorted(os.listdir(self.folder / "cache")), ["tool", "tool@1.0.0", "tool@latest"])
         # A higher version has the tag now, but the registry does not say so.
         self.put("tool", "2.0.0")
@@ -890,7 +894,7 @@ class Publish(NpmTest):
         ran = self.publish("--dry-run")
         self.assertEqual((ran.returncode, self.packages()), (0, {}), ran.stderr)
         self.reset()
-        ran = self.publish(pnpm_config_dry_run="true", PNPM_CONFIG_TAG="beta")
+        ran = self.publish(pnpm_config_dry_run="true", PNPM_CONFIG_TAG="beta", COREPACK_ENABLE_PROJECT_SPEC="1", COREPACK_ENABLE_AUTO_PIN="1")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(self.packages(), {f"{name}@1.2.3": "latest" for name in NAMES})
         self.assertEqual({call.split()[0] for call in self.calls()}, {"pnpm"})
