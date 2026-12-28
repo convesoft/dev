@@ -28,17 +28,19 @@ Checked against `main` of mara on 2026-12-27:
 
 ## The files
 
-The operator agreed to this layout on 2026-12-27. The commands come from the Nx targets of mara and were not run there, so options will change. `dev` 0.4.0 accepted an earlier form of it in one file.
+The operator agreed to this layout on 2026-12-27. The commands come from the Nx targets of mara and were not run there, so options will change. `dev doctor` and `dev checks --plan` of 0.5.0 accept it together with the files of dev-922h16, tried on 2026-12-28.
+
+dev-922h16 comes first. It adds `[release]` to the root and creates `packages/mara-npm/dev.toml` with the task `publish`. This issue keeps both and adds the tasks below. The other two files are new.
 
 | File | Language | Tasks |
 | --- | --- | --- |
 | Root | Checks for the whole repository | `checks`, `format`, `lint-js`, `assumptions` |
 | `crates` | Rust, with the tests in Node and in a browser | `checks`, `test`, `lint` and what the tests need |
-| `packages/mara-npm` | JavaScript | `checks`, `types`, `test` |
+| `packages/mara-npm` | JavaScript | `checks`, `types`, `test`, and `publish` from dev-922h16 |
 | `souffle` | C++ | `native`, `wasm` |
 
 ```toml
-# dev.toml
+# dev.toml, beside [release] from dev-922h16
 format = 1
 
 [task.checks]
@@ -106,6 +108,11 @@ weight = "light"
 
 [task.test]
 run = "vitest run"
+
+# From dev-922h16
+[task.publish]
+extension = "npm"
+args = ["{version}", "../../dist/npm"]
 ```
 
 ```toml
@@ -127,9 +134,16 @@ run = "./cached.sh wasm"
 - [ ] The three scripts, two patches and the test of Soufflé move from `scripts/` to `souffle/`. About 25 files name them, such as workflows, tests and `packages/mara-browser/project.json`. Its cache depends on the text of the scripts, so expect one new build
 - [ ] Compare the time of `dev checks` before and after. Cargo lets one build at a time write to its folder, so `lint`, `addon` and the build of the tests partly wait for each other and hold their slots meanwhile
 
+## Building the packages
+
+`release.yml` still packs and checks the packages through Nx after dev-922h16: `mara-npm:pack-dispatcher`, `mara-npm:pack-native:release` and `mara-npm:verify-install`. The plan above does not cover them yet.
+
+- [ ] Give them tasks in `packages/mara-npm/dev.toml`, with the release builds that they need, or replace them with `dev npm pack` and `dev npm verify`
+- [ ] `publish` must not need the packing, because the job that publishes takes the tarballs that the earlier jobs verified
+
 ## Selecting tests
 
-A variant `affected` of `test` runs `cargo affected run`, with the options that mara needs (dev-yw30x7). By itself it selects by coverage and applies the path rules, which `Cargo.toml` of mara already has in its format. It runs every test without usable coverage, or after a change of `Cargo.lock`, a `Cargo.toml` or the compiler.
+A variant `affected` of `test`, called as `dev test --changed --variant affected`, runs `cargo affected run`, with the options that mara needs (dev-yw30x7). By itself it selects by coverage and applies the path rules, which `Cargo.toml` of mara already has in its format. It runs every test without usable coverage, or after a change of `Cargo.lock`, a `Cargo.toml` or the compiler.
 
 - [ ] A path rule runs every test for files that coverage cannot see, such as fixtures and templates. Without a rule, such a change selects no test
 - [ ] `scripts/refresh-coverage-baseline.sh` and the nightly workflow collect with cargo-affected itself, and decide when `--diff` is enough. nx-rust also leaves the dependencies out of the instrumentation, which about halved the time of a collection in another repository. Measure whether mara needs that
