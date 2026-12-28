@@ -188,6 +188,9 @@ pub fn main() -> u8 {
                     0
                 },
                 .ReleasePublish { args, dry_run, projects, root } => {
+                    // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+                    // @mara implements REQ-RELEASE-PUBLISH-TASKS
+                    // @mara implements REQ-RELEASE-OWN-VERSION
                     dev.publish.publish_workspace(workspace()?, dev.release_groups.Selection { projects, root }, args, dry_run)?
                 },
                 .Hook { agent } => {
