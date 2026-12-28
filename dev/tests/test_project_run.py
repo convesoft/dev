@@ -413,3 +413,43 @@ needs = [{ root = true, task = "generate" }]
 ''')
         self.assertIn("dev deploy --project web prod", self.refused("deploy", "--project", "web"))
         self.assertIn("dev generate --root", self.refused("checks", "xyz", cwd="web"))
+
+        # 7. Hook for `env -C web ...` from root recommends `--project web`, and skips unplannable tasks.
+        self.write("dev.toml", 'format = 1\n[task]\nbuild = "echo root"\n')
+        self.write("web/dev.toml", 'format = 1\n[guard]\nrefuse = ["echo web"]\n[task]\nbuild = "echo web"\n')
+        hook_sub = self.call("hook", "codex", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "env -C web echo web"}}))
+        self.assertEqual(hook_sub.returncode, 0, hook_sub.stderr)
+        self.assertIn("`dev build --project web`", hook_sub.stdout)
+
+        self.write("dev.toml", '''format = 1
+[guard]
+refuse = ["echo bundle"]
+[task.bundle]
+run = "echo bundle"
+needs = [{ project = "api", task = "wrap" }]
+''')
+        self.write("api/dev.toml", 'format = 1\n[task]\nwrap = "{args}"\n')
+        hook_broken_dep = self.call("hook", "codex", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo bundle foo"}}))
+        self.assertEqual(hook_broken_dep.returncode, 0, hook_broken_dep.stderr)
+        self.assertNotIn("dev bundle", hook_broken_dep.stdout)
+
+        # 8. Argument ambiguity keeps --variant and args; malformed bare variant keeps explicit scope.
+        self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "echo root"\n')
+        self.write("api/dev.toml", '''format = 1
+[task.deploy]
+run = "echo production"
+[task.deploy.variant.staging]
+run = "echo staging"
+[task.ship.variant.prod]
+run = "echo api-prod"
+''')
+        self.write("web/dev.toml", '''format = 1
+[task.deploy]
+run = "echo production"
+[task.deploy.variant.staging]
+run = "echo staging"
+[task.ship.variant.prod]
+run = "echo web-prod"
+''')
+        self.assertIn("dev deploy --project api --variant staging build42", self.refused("deploy", "--variant", "staging", "build42"))
+        self.assertIn("dev ship --project api --project web prod", self.refused("ship", "--project", "api", "--project", "web", "prod,"))

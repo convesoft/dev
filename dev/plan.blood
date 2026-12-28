@@ -82,14 +82,6 @@ pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.
     place(run, args, "") ?? run.clone()
 }
 
-/// Whether a single step with `settings` accepts caller arguments.
-pub fn accepts_args(settings: dev.config.Settings) -> bool {
-    let .Some(run) = settings.run else { return false }
-    let all = settings.args.clone()
-    all.push("ARGUMENT")
-    (try place(run, all, "")).is_ok()
-}
-
 fn variant_list(task: dev.config.Task) -> str {
     if task.variants.is_empty() { return "It has no variants" }
     let names = [variant.name.clone() for variant in task.variants]
@@ -312,9 +304,20 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     for target in targets { all_variant_only = all_variant_only && is_variant_only(target.task) }
     if variants.is_empty() && call.bare && all_variant_only {
         dev.call.add_variants(mut variants, args[0], call.task) catch { dev.call.Usage { message: _ } => {
-            let ex_proj: Option<str> = if targets.len() == 1 { targets[0].project.clone() } else { .None }
-            let ex_root = targets.len() == 1 && ex_proj.is_none() && !workspace.all_projects.is_empty()
-            fail Refused { message: "a variant of ${call.task} needs a name. ${variant_list(targets[0].task)}. For example: ${shortest_for(ex_proj, ex_root, targets[0].task, .Some(targets[0].task.variants[0].name.clone()))}" }
+            let ex_words: Vec<str> = ["dev", call.task.clone()]
+            for p in call.projects {
+                ex_words.push("--project")
+                ex_words.push(p.clone())
+            }
+            if call.root { ex_words.push("--root") }
+            let v = targets[0].task.variants[0].name.clone()
+            if !v.starts_with("-") {
+                ex_words.push(v)
+            } else {
+                ex_words.push("--variant")
+                ex_words.push(v)
+            }
+            fail Refused { message: "a variant of ${call.task} needs a name. ${variant_list(targets[0].task)}. For example: ${dev.call.to_shell(ex_words)}" }
         } }
         args = args.slice(1, args.len())
     }
@@ -323,17 +326,35 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     if targets.len() > 1 && !args.is_empty() {
         let names: Vec<str> = []
         let has_root = false
-        let first_project: Option<str> = .None
+        let chosen: Option<Option<str>> = .None
         for target in targets {
             if target.project is .Some(p) {
                 names.push(p.clone())
-                if first_project.is_none() { first_project = .Some(p.clone()) }
             } else {
                 names.push("root")
                 has_root = true
             }
+            let fits_variants = true
+            for v in variants { fits_variants = fits_variants && task_has_variant(target.task, v) }
+            if chosen.is_none() && fits_variants { chosen = .Some(target.project.clone()) }
         }
-        let example = if first_project is .Some(p) { call_of(.Some(p), call.task, .None) } else { dev.call.to_shell(["dev", call.task.clone(), "--root"]) }
+        let ex_target = chosen ?? targets[0].project.clone()
+        let ex_words: Vec<str> = ["dev", call.task.clone()]
+        if ex_target is .Some(p) {
+            ex_words.push("--project")
+            ex_words.push(p)
+        } else {
+            ex_words.push("--root")
+        }
+        if !variants.is_empty() {
+            ex_words.push("--variant")
+            ex_words.push(std.text.join(variants, ","))
+        }
+        let needs_sep = false
+        for arg in args { if arg.starts_with("-") { needs_sep = true } }
+        if needs_sep { ex_words.push("--") }
+        for arg in args { ex_words.push(arg.clone()) }
+        let example = dev.call.to_shell(ex_words)
         let how = if has_root { "--root or --project NAME" } else { "--project NAME" }
         fail Refused { message: "arguments need one project, and this call selects ${targets.len()}: ${std.text.join(names, ", ")}. Choose one with $how, for example: $example" }
     }
