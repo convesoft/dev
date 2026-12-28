@@ -165,4 +165,4 @@ Running monorepos without Nx is not part of it, nor is any feature that no named
 | Status | Accepted |
 | Justifies | [GOAL-NATIVE-TOOLS](#01MAT5N01PYARN41ZQCC1CHX0R) |
 
-A repository whose build needs Nx keeps it, such as an Angular monorepo. Mara keeps Nx and nx-rust, pinned together, until it moves to Blood. `dev` sees Nx as one command, and Nx keeps its graph, plugins and cache. Rejected: special support for Nx in `dev`.
+A repository whose build needs Nx keeps it, such as an Angular monorepo. Mara used Nx only to order, cache and select its commands, so since 2026-12-28 its `dev.toml` files call Cargo, TypeScript and the other tools directly. `dev` sees Nx as one command, and Nx keeps its graph, plugins and cache. Rejected: special support for Nx in `dev`.
