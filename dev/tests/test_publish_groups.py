@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 from support import DevTest, commit, git
 
@@ -403,25 +404,35 @@ run = "sh -c 'echo indep-pub:$DEV_VERSION >> {log}'"
         # Commit C2 lands on main.
         c2 = self.merge_commit(root, bare, message="fix: c2", **{"c/x.txt": "1\n"})
 
-        # Dry-run on C2 keeps `--dry-run` in the stale-tag recovery command and skips `b`, while previewing `c`.
+        # Dry-run on C2 names tag and C1, tells user to run `dev release plan` on C1 (no guessed runnable publish command), skips `b`, and previews `c`.
         dry = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(dry.returncode, 2, dry.stdout + dry.stderr)
-        self.assertIn(f"git checkout {c1} && dev release publish --dry-run --project a", dry.stderr)
+        self.assertIn("a-v1.0.0", dry.stderr)
+        self.assertIn(c1, dry.stderr)
+        self.assertIn("dev release plan", dry.stderr)
+        self.assertIn("--dry-run", dry.stderr)
+        self.assertNotIn("git checkout", dry.stderr)
         self.assertIn("skipping release b-v{version} (b)", dry.stderr)
         self.assertIn("release c-v{version} (c)", dry.stdout)
 
-        # Real publish on C2: refuses `a` (naming C1 and `--project a`), skips `b`, publishes `c` on C2, exits nonzero!
+        # Real publish on C2: refuses `a` (naming a-v1.0.0 and C1 without a guessed command), skips `b`, publishes `c` on C2, exits nonzero!
         pub_c2 = self.call("release", "publish", cwd=root, env=env)
         self.assertEqual(pub_c2.returncode, 2, pub_c2.stdout + pub_c2.stderr)
-        self.assertIn(f"git checkout {c1} && dev release publish --project a", pub_c2.stderr)
+        self.assertIn("a-v1.0.0", pub_c2.stderr)
+        self.assertIn(c1, pub_c2.stderr)
+        self.assertIn("dev release plan", pub_c2.stderr)
+        self.assertNotIn("git checkout", pub_c2.stderr)
         self.assertIn("skipping release b-v{version} (b)", pub_c2.stderr)
         self.assertIn("released c-v1.0.0:", pub_c2.stdout)
         self.assertEqual(self.remote_tag(bare, "a-v1.0.0"), c1)
         self.assertEqual(self.remote_tag(bare, "b-v1.0.0"), "")
         self.assertEqual(self.remote_tag(bare, "c-v1.0.0"), c2)
 
-        # Follow the exact advice: checkout C1 and run `dev release publish --project a` -> finishes ONLY `a` on C1!
+        # Follow the advice: checkout C1, confirm with `dev release plan --project a`, and publish ONLY `a` on C1!
         git("checkout", "-q", c1, cwd=root)
+        plan_c1 = self.call("release", "plan", "--project", "a", cwd=root, env=env)
+        self.assertEqual(plan_c1.returncode, 0, plan_c1.stderr)
+        self.assertIn("release a-v{version} (a)", plan_c1.stdout)
         pub_c1 = self.call("release", "publish", "--project", "a", cwd=root, env=env)
         self.assertEqual(pub_c1.returncode, 0, pub_c1.stdout + pub_c1.stderr)
         self.assertIn("released a-v1.0.0:", pub_c1.stdout)
@@ -605,22 +616,24 @@ run = "sh -c 'echo b-pub:$DEV_VERSION >> {log}; if [ -e {base}/hold-b ]; then ec
         self.assertEqual(pub_var.returncode, 2)
         self.assertIn("cannot need variant mirror", pub_var.stderr)
 
-        # 3. Tag race during push preserves BOTH caller selector and `-- 'x y'` arguments in recovery advice.
-        base2, root2, bare2, _, env2 = self.make_repo("tag-race")
+        # 3. Tag race during push in multi-release names tag + C1 and prints no runnable command that could publish another release.
+        base2, root2, bare2, tools2, env2 = self.make_repo("tag-race")
         write(root2 / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
         write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\npublish = "echo a {version} {args}"\n')
         write(root2 / "a/VERSION", "1.0.0\n")
         write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "b-v{version}"\npublish = "echo b {version}"\n')
         write(root2 / "b/VERSION", "1.0.0\n")
         c1 = self.finish_setup(root2, bare2, message="feat: c1")
-        c2 = self.merge_commit(root2, bare2, message="fix: c2", **{"a/x.txt": "1\n"})
+        self.merge_commit(root2, bare2, message="fix: c2", **{"a/x.txt": "1\n"})
         self.inject_fault(base2, {"call": "push", "run": f"git -C {bare2} tag a-v1.0.0 {c1}"})
         raced = self.call("release", "publish", "--project", "a", "--", "x y", cwd=root2, env=env2)
         self.assertEqual(raced.returncode, 2, raced.stdout + raced.stderr)
-        self.assertIn(f"git checkout {c1} && dev release publish --project a -- 'x y'", raced.stderr)
+        self.assertIn("a-v1.0.0", raced.stderr)
+        self.assertIn(c1, raced.stderr)
+        self.assertIn("dev release plan", raced.stderr)
+        self.assertNotIn("git checkout", raced.stderr)
 
-        # 4. Stale-tag recovery after regrouping `a` into `b`'s tag keeps caller's `--project b`,
-        # and from root without a selector never guesses `--project a`.
+        # 4. Stale-tag recovery after regrouping `a` into `b`'s tag never prints a runnable command that could publish `a` on C1.
         git("tag", "b-v1.0.0", c1, cwd=bare2)
         self.merge_commit(
             root2,
@@ -628,34 +641,85 @@ run = "sh -c 'echo b-pub:$DEV_VERSION >> {log}; if [ -e {base}/hold-b ]; then ec
             message="chore: regroup a into b",
             **{"a/dev.toml": 'format = 1\n[release]\ntag = "b-v{version}"\npublish = "echo a {version}"\n'},
         )
-        regroup_b = self.call("release", "publish", "--project", "b", cwd=root2, env=env2)
-        self.assertEqual(regroup_b.returncode, 2, regroup_b.stdout + regroup_b.stderr)
-        self.assertIn(f"git checkout {c1} && dev release publish --project b", regroup_b.stderr)
-        self.assertNotIn("--project a", regroup_b.stderr)
-        regroup_all = self.call("release", "publish", cwd=root2, env=env2)
-        self.assertEqual(regroup_all.returncode, 2, regroup_all.stdout + regroup_all.stderr)
-        self.assertNotIn("--project a", regroup_all.stderr)
-        self.assertIn(c1, regroup_all.stderr)
+        for sel in (("--project", "a"), ("--project", "b"), ()):
+            res = self.call("release", "publish", *sel, cwd=root2, env=env2)
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("b-v1.0.0", res.stderr)
+            self.assertIn(c1, res.stderr)
+            self.assertIn("dev release plan", res.stderr)
+            self.assertNotIn("git checkout", res.stderr)
 
-        # 5. Overlapping asset globs (`out/*.zip` in both `a` and `b` of one shared release) still detect
-        # a missing asset (`b.zip`) on resume on the same commit!
-        base3, root3, bare3, _, env3 = self.make_repo("overlap-glob")
-        write(root3 / ".gitignore", "a/out/\nb/out/\n")
+        # 5. A finished release with glob assets (`dist/*.zip`) stays finished when an unrelated ignored
+        # local file (`dist/extra.zip`) is added on the same commit (never republishes or uploads extra.zip).
+        base3, root3, bare3, tools3, env3 = self.make_repo("finished-glob")
+        pub_log = base3 / "pub.log"
+        write(root3 / ".gitignore", "a/dist/\n")
         write(root3 / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
-        write(root3 / "a/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\nassets = ["out/*.zip"]\n')
+        write(root3 / "a/dev.toml", f'format = 1\n[release]\ntag = "a-v{{version}}"\nassets = ["dist/*.zip"]\npublish = "sh -c \'echo pub:$1 >> {pub_log}\' _ {{version}}"\n')
         write(root3 / "a/VERSION", "1.0.0\n")
-        write(root3 / "b/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\nassets = ["out/*.zip"]\n')
-        write(root3 / "b/VERSION", "1.0.0\n")
         self.finish_setup(root3, bare3)
-        write(root3 / "a/out/a.zip", "aaa\n")
-        write(root3 / "b/out/b.zip", "bbb\n")
+        write(root3 / "a/dist/release.zip", "aaa\n")
         first_pub = self.call("release", "publish", cwd=root3, env=env3)
         self.assertEqual(first_pub.returncode, 0, first_pub.stdout + first_pub.stderr)
-        # Simulate missing `b.zip` from the public release on GitHub, then resume on the same commit.
-        state = self.github(base3)
-        state["releases"][0]["assets"] = [x for x in state["releases"][0]["assets"] if x["name"] != "b.zip"]
-        (base3 / "github.json").write_text(json.dumps(state))
-        resumed = self.call("release", "publish", cwd=root3, env=env3)
-        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
-        self.assertIn("released ab-v1.0.0:", resumed.stdout)
-        self.assertEqual(sorted(x["name"] for x in self.public_release(base3, "ab-v1.0.0")["assets"]), ["a.zip", "b.zip"])
+        write(root3 / "a/dist/extra.zip", "bbb\n")
+        rerun = self.call("release", "publish", cwd=root3, env=env3)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertEqual(rerun.stdout, "")
+        self.assertIn("a-v1.0.0 is finished already", rerun.stderr)
+        self.assertEqual(pub_log.read_text().splitlines(), ["pub:1.0.0"])
+        self.assertEqual([x["name"] for x in self.public_release(base3, "a-v1.0.0")["assets"]], ["release.zip"])
+
+        # 6. Cancellation during the first release's GitHub `show` call — even when `gh` traps SIGTERM
+        # and exits 0 — must cancel the run and NEVER start the second release!
+        base4, root4, bare4, tools4, env4 = self.make_repo("sig-show")
+        real_dir = base4 / "real-tools"
+        real_dir.mkdir()
+        real_fake_gh = real_dir / "gh"
+        (tools4 / "gh").rename(real_fake_gh)
+        ready_marker = base4 / "show-ready"
+        make_exec(
+            tools4 / "gh",
+            f"""#!{sys.executable} -ES
+import os, pathlib, signal, subprocess, sys, time
+is_show = "--method" in sys.argv and "PATCH" in sys.argv and any("draft=false" in w for w in sys.argv)
+if is_show:
+    got_term = [False]
+    signal.signal(signal.SIGTERM, lambda *_: got_term.__setitem__(0, True))
+    r = subprocess.run([{str(real_fake_gh)!r}, *sys.argv[1:]], capture_output=True, text=True)
+    pathlib.Path({str(ready_marker)!r}).write_text("ready")
+    deadline = time.monotonic() + 10.0
+    while not got_term[0] and time.monotonic() < deadline:
+        time.sleep(0.01)
+    sys.stdout.write(r.stdout)
+    sys.exit(r.returncode)
+os.execv({str(real_fake_gh)!r}, [{str(real_fake_gh)!r}, *sys.argv[1:]])
+""",
+        )
+        log4 = base4 / "sig4.log"
+        write(root4 / "dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
+        write(root4 / "a/dev.toml", f'format = 1\n[release]\ntag = "a-v{{version}}"\npublish = "sh -c \'echo a:$1 >> {log4}\' _ {{version}}"\n')
+        write(root4 / "a/VERSION", "1.0.0\n")
+        write(root4 / "b/dev.toml", f'format = 1\n[release]\ntag = "b-v{{version}}"\npublish = "sh -c \'echo b:$1 >> {log4}\' _ {{version}}"\n')
+        write(root4 / "b/VERSION", "1.0.0\n")
+        self.finish_setup(root4, bare4)
+        proc = subprocess.Popen(
+            [self.dev, "release", "publish"],
+            cwd=root4,
+            env=env4,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 10.0
+        while not ready_marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready_marker.exists(), "fake gh never reached show")
+        proc.terminate()
+        out4, err4 = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, out4 + err4)
+        self.assertIn("released a-v1.0.0:", out4)
+        self.assertIn("remaining releases did not start", err4)
+        self.assertIsNotNone(self.public_release(base4, "a-v1.0.0"))
+        self.assertIsNone(self.public_release(base4, "b-v1.0.0"))
+        self.assertEqual(self.remote_tag(bare4, "b-v1.0.0"), "")
+        self.assertEqual(log4.read_text().splitlines(), ["a:1.0.0"])

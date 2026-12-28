@@ -690,14 +690,23 @@ fn reserve(signals: dev.process.Signals, target: Target, work: Work, mut done: V
     if !tagged || here.is_none() { fail failed ?? stuck("the tag ${work.tag} is gone again") }
 }
 
-/// Uploads what is missing and shows the release. Returns its address.
+/// Result of publishing a GitHub release, preserving any signal observed while the final `show`
+/// command ran so multi-release callers never start subsequent releases after cancellation.
+struct Completed {
+    url: str,
+    stopped_by: Option<i32>,
+    interrupted: bool,
+}
+
+/// Uploads what is missing and shows the release, returning its URL and any signal observed during
+/// the final `show` call.
 ///
 /// Each run fills a draft of its own and knows it by its ID. So nobody sees a release that lacks
 /// files, and the files of two runs never mix.
 // @mara implements REQ-RELEASE-DRAFT
 // @mara implements REQ-RELEASE-TAG-COMMIT
 // @mara implements ADR-RELEASE-DRAFT
-fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn complete_checked(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> Completed needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     let place = if work.public is .Some(public) {
         for asset in public.assets { if asset.state != "uploaded" { let _ = tell(signals, target, dev.github.remove_call(target.repo, asset), false)? } }
         public.place()
@@ -714,8 +723,20 @@ fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.P
     let known = dev.history.read_versions(tags, pattern) catch { dev.checkout.Refused { message } => fail stuck(message) }
     // The uploads can take minutes. GitHub shows a release with whatever its tag names by now.
     if look(signals, target, work.tag)?.tagged != .Some(work.commit.clone()) { fail stuck("the tag ${work.tag} on ${target.remote} does not name the commit ${work.commit} any more") }
-    if work.public is .Some(public) { return public.html_url.clone() }
-    std.text.from_utf8_lossy(tell(signals, target, dev.github.show_call(target.repo, place, work.tag, work.notes, work.can_be_latest && is_latest(work.version, known)), true)?).trim()
+    if work.public is .Some(public) { return Completed { url: public.html_url.clone(), stopped_by: .None, interrupted: false } }
+    let show = dev.github.show_call(target.repo, place, work.tag, work.notes, work.can_be_latest && is_latest(work.version, known))
+    let said = ask(signals, target, show, true)
+    if said.ended.status != 0 { fail halt_of(show, said) }
+    Completed {
+        url: std.text.from_utf8_lossy(said.out).trim(),
+        stopped_by: said.ended.stopped_by,
+        interrupted: said.ended.interrupted,
+    }
+}
+
+/// Uploads what is missing and shows the release. Returns its address.
+fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    complete_checked(signals, target, pattern, work)?.url
 }
 
 /// The address of the release of `work` if it is finished by now.

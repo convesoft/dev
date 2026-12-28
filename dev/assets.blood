@@ -144,7 +144,7 @@ pub fn lacking(declared: Vec<str>, stored: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Like `lacking`, across multiple asset owners in one release group.
+/// Like `lacking`, across multiple asset owners in one release group (same rule as single-release `lacking`).
 // @mara implements REQ-RELEASE-RESUME
 // @mara implements REQ-RELEASE-DEFAULTS
 pub fn lacking_scoped(owners: Vec<ScopedAssets>, stored: Vec<str>) -> Vec<str> {
@@ -153,30 +153,6 @@ pub fn lacking_scoped(owners: Vec<ScopedAssets>, stored: Vec<str>) -> Vec<str> {
         for entry in lacking(owner.entries, stored) {
             let display = if entry.starts_with("/") || owner.prefix.is_empty() { entry.clone() } else { "${owner.prefix}$entry" }
             out.push(display)
-        }
-    }
-    out
-}
-
-/// Returns local regular files matched by `owners` whose basenames are not yet in `stored`, so
-/// overlapping globs across members of a shared release (such as `out/*.zip` in two projects)
-/// cannot mask a missing asset on resume on the same commit.
-// @mara implements REQ-RELEASE-RESUME
-// @mara implements REQ-RELEASE-DEFAULTS
-pub fn missing_local_scoped(owners: Vec<ScopedAssets>, stored: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    for owner in owners {
-        for entry in owner.entries {
-            let paths = expand(owner.dir, entry) catch { std.sys.IoError { .. } => continue }
-            for path in paths {
-                let stat = stat_of(path) catch { std.sys.IoError { .. } => continue }
-                let .Some(meta) = stat else { continue }
-                if meta.kind != .File { continue }
-                let name = name_of(path)
-                if stored.contains(name) { continue }
-                let display = if owner.prefix.is_empty() { name.clone() } else { "${owner.prefix}$name" }
-                if !out.contains(display) { out.push(display) }
-            }
         }
     }
     out
