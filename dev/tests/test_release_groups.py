@@ -346,3 +346,181 @@ exit 2
         self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "1.1.0-rc.1\n")
         self.assertEqual(pathlib.Path("crates/b/VERSION").read_text(), "1.1.0-rc.1\n")
 
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-VERSION
+    def test_shared_file_distinct_lines_and_cross_group_overlap_and_rollback(self):
+        # 1. Two owners in the SAME release updating distinct lines of one file succeed atomically.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "p/SHARED", line = "one={version}" }
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+version = { file = "SHARED", line = "two={version}" }
+""",
+        )
+        write_file("p/SHARED", "one=1.0.0\ntwo=1.0.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        write_file("p/a.txt", "1\n")
+        commit("fix: patch")
+        ran = self.call("release", "apply")
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout + ran.stderr)
+        self.assertEqual(pathlib.Path("p/SHARED").read_text(), "one=1.0.1\ntwo=1.0.1\n")
+
+        # 2. Two DIFFERENT releases targeting the same version text in one file are refused before writing.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "p/VERSION", line = "{version}" }
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+version = { file = "VERSION", line = "{version}" }
+""",
+        )
+        write_file("p/VERSION", "1.0.0\n")
+        write_file("root.txt", "1\n")
+        commit("feat: split")
+        git("tag", "p-v1.0.0")
+        write_file("root.txt", "2\n")
+        write_file("p/x.txt", "2\n")
+        commit("fix: both")
+        err = self.refused("apply", "--root", "--project", "p")
+        self.assertIn("match the same text", err)
+        self.assertEqual(pathlib.Path("p/VERSION").read_text(), "1.0.0\n")
+
+        # 3. Command-based set_version rolls back when a later sibling fails verification.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo $1 > VERSION' _ {version}"
+""",
+        )
+        write_file("VERSION", "1.0.0\n")
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+read_version = "cat VERSION"
+set_version = "sh -c 'echo noop {version}'"
+""",
+        )
+        write_file("p/VERSION", "1.0.0\n")
+        commit("chore: cmd rollback setup")
+        # Preview puts all set_version steps before all read_version steps.
+        plan = self.plan_json()
+        self.assertEqual([s["task"] for s in plan["apply"]], ["set_version", "set_version", "read_version", "read_version"])
+        self.assertEqual(plan["apply"][2]["after"], [0, 1])
+        self.assertEqual(plan["apply"][3]["after"], [0, 1])
+        # Actual apply: root writes 1.1.0, p's set_version is a no-op -> verification fails -> root reverts to 1.0.0!
+        fail_apply = self.call("release", "apply")
+        self.assertEqual(fail_apply.returncode, 2, fail_apply.stdout + fail_apply.stderr)
+        self.assertIn("reverted p: set_version, root: set_version to 1.0.0", fail_apply.stderr)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-APPLY
+    def test_concurrent_file_edit_refused_and_multi_release_partial_failure_reported(self):
+        # 1. Concurrent edit to a file-line manifest during a sibling command writer is refused, not overwritten.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo $1 > VERSION; echo 4.5.6 > p/FILE_VER' _ {version}"
+""",
+        )
+        write_file("VERSION", "1.0.0\n")
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+version = { file = "FILE_VER", line = "{version}" }
+""",
+        )
+        write_file("p/FILE_VER", "1.0.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        write_file("a.txt", "1\n")
+        commit("fix: change")
+        # Dry-run shows set_version -> write p/FILE_VER -> read_version in execution order.
+        dry = self.call("release", "apply", "--dry-run")
+        self.assertEqual((dry.returncode, dry.stderr), (0, ""))
+        self.assertLess(dry.stdout.index("set_version"), dry.stdout.index("write p/FILE_VER"))
+        self.assertLess(dry.stdout.index("write p/FILE_VER"), dry.stdout.index("read_version"))
+        ran = self.call("release", "apply")
+        self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
+        self.assertIn("changed concurrently from 1.0.0 to 4.5.6", ran.stderr)
+        # The concurrent edit was NOT overwritten, and root's set_version was reverted!
+        self.assertEqual(pathlib.Path("p/FILE_VER").read_text(), "4.5.6\n")
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+
+        # 2. Multi-release apply reports earlier completed release when a second release fails,
+        # and failing initial reader names the project.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "cat VERSION"\nset_version = "false {version}"\n')
+        write_file("p/VERSION", "1.0.0\n")
+        commit("chore: two releases")
+        git("tag", "p-v1.0.0")
+        write_file("root.txt", "1\n")
+        write_file("p/f.txt", "1\n")
+        commit("fix: both")
+        partial = self.call("release", "apply", "--root", "--project", "p")
+        self.assertEqual(partial.returncode, 1, partial.stdout + partial.stderr)
+        self.assertIn("wrote version 1.0.1 for release v{version} (root)", partial.stdout)
+        self.assertIn("earlier releases were already updated", partial.stderr)
+
+        # Failing initial reader names project p.
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "false"\n')
+        bad_read = self.call("release", "plan", "--project", "p")
+        self.assertEqual(bad_read.returncode, 1)
+        self.assertIn("p: read_version: failed", bad_read.stderr)
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-PLAN
+    def test_single_release_compat_from_project_folder_and_git_config_isolation(self):
+        # 1. Single-release repo with a task-only project keeps classic JSON inside the project folder.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("sub/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        write_file("sub/x.txt", "1\n")
+        commit("fix: sub")
+        inside = self.plan_json(cwd=os.path.join(self.root, "sub"))
+        self.assertNotIn("releases", inside)
+        self.assertEqual(inside["next"], "1.0.1")
+
+        # 2. Invalid publish selector is rejected rather than ignored.
+        bad_pub = self.refused("publish", "--project", "missing")
+        self.assertIn("does not accept --project", bad_pub)
+
+        # 3. log.showRoot=false does not drop initial-commit notes in multi-release repos.
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\n')
+        write_file("p/VERSION", "0.1.0\n")
+        commit("feat: add p")
+        git("config", "log.showRoot", "false")
+        git("config", "diff.ignoreSubmodules", "all")
+        multi = {r["pattern"]: r for r in self.plan_json()["releases"]}
+        self.assertIn("add p", multi["p-v{version}"]["notes"])
+        self.assertEqual(multi["p-v{version}"]["next"], "0.1.0")
+

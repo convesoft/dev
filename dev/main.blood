@@ -176,35 +176,21 @@ pub fn main() -> u8 {
                 .ReleaseApply { want, dry_run, projects, root } => {
                     let ws = workspace()?
                     let wp = dev.release.plan_apply_workspace(ws, dev.release_groups.Selection { projects, root }, want)?
-                    if wp.single_repo && wp.items.len() == 1 {
-                        let plan = wp.items[0].plan
-                        let .Next { release } = plan.outcome else {
-                            std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
-                            return 0
-                        }
-                        // @mara implements REQ-RELEASE-DRY-RUN
-                        if dry_run { return show(dev.release.show_apply(release)) }
-                        dev.release.apply_group(ws.root, wp.items[0].group, release)?
-                        return show("wrote version ${release.version}")
-                    }
-                    // @mara implements REQ-RELEASE-DRY-RUN
-                    if dry_run { return show(dev.release.show_apply_workspace(wp)) }
-                    let lines: Vec<str> = []
-                    for item in wp.items {
-                        let heading = dev.release_groups.header(item.group)
-                        match item.plan.outcome {
-                            .Never => std.sys.Stdio.eprintln("dev: $heading: this release is not released, because the version in its manifest is 0.0.0"),
-                            .Nothing { last } => std.sys.Stdio.eprintln("dev: $heading: nothing to release, because there is no commit since $last"),
-                            .Next { release } => {
-                                dev.release.apply_group(ws.root, item.group, release)?
-                                lines.push("wrote version ${release.version} for $heading")
+                    if dry_run {
+                        if wp.single_repo && wp.items.len() == 1 {
+                            let plan = wp.items[0].plan
+                            if !(plan.outcome is .Next { .. }) {
+                                std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
+                                return 0
                             }
                         }
+                        // @mara implements REQ-RELEASE-DRY-RUN
+                        return show(dev.release.show_apply_workspace(wp))
                     }
-                    if lines.is_empty() { 0 } else { show(std.text.join(lines, "\n")) }
+                    dev.release.apply_workspace(ws.root, wp)?
+                    0
                 },
-                .ReleasePublish { args, dry_run, projects, root } => {
-                    let _ = (projects, root)
+                .ReleasePublish { args, dry_run } => {
                     let config = release_config()?
                     match dev.publish.check(config, args)? {
                         .Never => {

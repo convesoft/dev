@@ -29,12 +29,11 @@ fn describe(step: dev.plan.Step) -> Step {
     Step { project: step.project.clone(), task: step.task.clone(), variant: step.variant.clone(), run, env, cwd: step.cwd.clone(), weight, after: step.after.clone() }
 }
 
-/// Several lines about each step that has commands, or one line if there is none.
-// @mara implements REQ-PLAN
-pub fn text(steps: Vec<dev.plan.Step>) -> str {
+/// Several lines about the steps at `indices` of `steps`, resolving `needs` against `steps`.
+pub fn text_subset(steps: Vec<dev.plan.Step>, indices: Vec<u64>) -> str {
     let lines: Vec<str> = []
-    for step in steps {
-        let shown = describe(step)
+    for idx in indices {
+        let shown = describe(steps[idx])
         let .Some(weight) = shown.weight else { continue }
         lines.push(dev.config.step_label(shown.project, shown.task, shown.variant))
         if !shown.after.is_empty() {
@@ -48,6 +47,14 @@ pub fn text(steps: Vec<dev.plan.Step>) -> str {
         lines.push("  weight: $weight")
     }
     if lines.is_empty() { "nothing to run" } else { std.text.join(lines, "\n") }
+}
+
+/// Several lines about each step that has commands, or one line if there is none.
+// @mara implements REQ-PLAN
+pub fn text(steps: Vec<dev.plan.Step>) -> str {
+    let all: Vec<u64> = []
+    for i in 0..steps.len() { all.push(i) }
+    text_subset(steps, all)
 }
 
 /// Every step as one line of JSON.

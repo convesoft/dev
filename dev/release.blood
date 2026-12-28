@@ -347,7 +347,7 @@ fn rollback_sources(signals: dev.process.Signals, config: dev.config.Config, wri
 /// the signal's status (restoring Ctrl-C disposition when interrupted).
 fn finish_cancelled(signals: dev.process.Signals, status: u8, interrupted: bool, touched: Vec<str>, version: semver.Version) needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     if !touched.is_empty() {
-        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; versions may disagree until you re-run dev release apply or restore the checkout")
+        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; versions may disagree until you restore the checkout or repair them")
     }
     if interrupted { dev.process.interrupt(signals) }
     fail dev.execute.Stopped { status }
@@ -438,9 +438,16 @@ pub fn show_apply(release: Release) -> str {
     let writes = ["write ${dev.call.to_shell([u.file.clone()])}: ${u.from} -> ${u.to}" for u in release.file_updates]
     let write_block = std.text.join(writes, "\n")
     if release.apply.is_empty() { return write_block }
-    let preview = dev.preview.text(release.apply)
-    let split = preview.find("\nread_version\n") catch { NotFound { .. } => return "$preview\n$write_block" }
-    "${preview[0..split]}\n$write_block${preview[split..preview.len()]}"
+    let write_indices: Vec<u64> = []
+    let read_indices: Vec<u64> = []
+    for i in 0..release.apply.len() {
+        if release.apply[i].task == "read_version" { read_indices.push(i) } else { write_indices.push(i) }
+    }
+    let parts: Vec<str> = []
+    if !write_indices.is_empty() { parts.push(dev.preview.text_subset(release.apply, write_indices)) }
+    parts.push(write_block)
+    if !read_indices.is_empty() { parts.push(dev.preview.text_subset(release.apply, read_indices)) }
+    std.text.join(parts, "\n")
 }
 
 /// What a release command says about a repository with the version 0.0.0.

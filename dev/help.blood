@@ -22,7 +22,7 @@ pub fn general(docs: str) -> str {
       dev doctor
       dev release plan [--json] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
       dev release apply [--dry-run] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
-      dev release publish [--dry-run] [--project NAME]... [--root] [-- ARGUMENT...]
+      dev release publish [--dry-run] [-- ARGUMENT...]
       dev hook install [--dry-run]
       dev hook uninstall [--dry-run]
       dev --version
@@ -177,7 +177,7 @@ pub fn release() -> str {
     Usage:
       dev release plan [--json] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
       dev release apply [--dry-run] [--project NAME]... [--root] [--version VERSION | --pre LABEL]
-      dev release publish [--dry-run] [--project NAME]... [--root] [-- ARGUMENT...]
+      dev release publish [--dry-run] [-- ARGUMENT...]
 
       --project NAME     Select the release of this project (repeatable)
       --root             Select the release of the repository root

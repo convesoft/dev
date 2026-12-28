@@ -21,6 +21,24 @@ fn owner_source_label(owner: dev.release_groups.VersionOwner, label: str, qualif
     if owner.project is .Some(p) { "$p: $label" } else { "root: $label" }
 }
 
+/// Collects all `FileLine` version sources across every owner of `group` for canonical-path grouping.
+fn scoped_file_sources(group: dev.release_groups.Group) -> Vec<dev.version_file.ScopedSources> {
+    let qualified = group.versions.len() > 1 || !group.whole_repo
+    let out: Vec<dev.version_file.ScopedSources> = []
+    for owner in group.versions {
+        let .Sources { items } = owner.spec else { continue }
+        let prefix = if !qualified {
+            ""
+        } else if owner.project is .Some(p) {
+            "$p: "
+        } else {
+            "root: "
+        }
+        out.push(dev.version_file.ScopedSources { dir: owner.dir.clone(), label_prefix: prefix, sources: items.clone() })
+    }
+    out
+}
+
 /// Reads the current version across all `VersionOwner`s of `group`, checking that every source in
 /// every member agrees.
 // @mara implements REQ-RELEASE-OWN-VERSION
@@ -30,12 +48,16 @@ pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> sem
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
     let qualified = group.versions.len() > 1 || !group.whole_repo
+    // Validate all file-line rules across the entire group together (catching cross-owner overlaps).
+    let file_versions = dev.version_file.check_scoped_versions(scoped_file_sources(group))?
+    let file_idx: u64 = 0
     let first: Option<(str, semver.Version)> = .None
     for owner in group.versions {
         match owner.spec {
             .Commands { read, .. } => {
                 let step = dev.plan.own(owner.dir, "read_version", read, owner.env)
                 step.root = repo_root.clone()
+                step.project = owner.project.clone()
                 let label = owner_source_label(owner, "read_version", qualified)
                 let version = version_in(label, dev.execute.output(signals, step)?)?
                 if first is .Some((fl, fv)) {
@@ -47,8 +69,6 @@ pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> sem
                 }
             }
             .Sources { items } => {
-                let file_versions = dev.version_file.check_file_versions(owner.dir, items)?
-                let file_idx: u64 = 0
                 for item in items {
                     let base_label = source_label(item)
                     let label = owner_source_label(owner, base_label, qualified)
@@ -56,6 +76,7 @@ pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> sem
                         .Extension { name } => {
                             let step = dev.plan.own(owner.dir, "read_version", [dev.config.Command { words: ["dev-$name", "version"] }], owner.env)
                             step.root = repo_root.clone()
+                            step.project = owner.project.clone()
                             version_in(owner_source_label(owner, "dev-$name version", qualified), dev.execute.output(signals, step)?)?
                         }
                         .FileLine { .. } => {
@@ -80,28 +101,29 @@ pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> sem
     chosen
 }
 
-/// Apply steps for all `VersionOwner`s in `group`.
+/// Apply steps for all `VersionOwner`s in `group`, in actual execution order: every `set_version`
+/// writer first, followed by every `read_version` verification step.
 fn apply_steps_for_group(repo_root: str, group: dev.release_groups.Group, version: semver.Version) -> Vec<dev.plan.Step> {
     let steps: Vec<dev.plan.Step> = []
+    let reads: Vec<dev.plan.Step> = []
+    let write_indices: Vec<u64> = []
     let tag_project = !group.whole_repo || group.versions.len() > 1
     for owner in group.versions {
-        let base_idx = steps.len()
         match owner.spec {
             .Commands { read, set } => {
                 if set.is_empty() { continue }
                 let set_step = dev.plan.own(owner.dir, "set_version", with_version(set, version), owner.env)
                 set_step.root = repo_root.clone()
                 if tag_project { set_step.project = owner.project.clone() }
+                write_indices.push(steps.len())
+                steps.push(set_step)
                 let check_step = dev.plan.own(owner.dir, "read_version", read, owner.env)
                 check_step.root = repo_root.clone()
                 if tag_project { check_step.project = owner.project.clone() }
-                check_step.after = [base_idx]
-                steps.push(set_step)
-                steps.push(check_step)
+                reads.push(check_step)
             }
             .Sources { items } => {
                 let writes: Vec<dev.config.Command> = []
-                let reads: Vec<dev.plan.Step> = []
                 for item in items {
                     let .Extension { name } = item else { continue }
                     writes.push(dev.config.Command { words: ["dev-$name", "version", version.to_str()] })
@@ -114,14 +136,15 @@ fn apply_steps_for_group(repo_root: str, group: dev.release_groups.Group, versio
                 let w = dev.plan.own(owner.dir, "set_version", writes, owner.env)
                 w.root = repo_root.clone()
                 if tag_project { w.project = owner.project.clone() }
+                write_indices.push(steps.len())
                 steps.push(w)
-                for r in reads {
-                    let step = r.clone()
-                    step.after = [base_idx]
-                    steps.push(step)
-                }
             }
         }
+    }
+    for r in reads {
+        let step = r.clone()
+        step.after = write_indices.clone()
+        steps.push(step)
     }
     steps
 }
@@ -189,12 +212,8 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
     let note_commits = dev.history.commits_in(workspace.root, known.head, since, scope)?
     let notes_text = dev.notes.write(version.to_str(), dev.history.date(workspace.root, known.head)?, note_commits)
     let tag = tag_of(group.tag, version)?
-    // Validate file-line replacements in memory for every version owner before finishing the plan.
-    for owner in group.versions {
-        if owner.spec is .Sources { items } {
-            let _ = dev.version_file.prepare_file_versions(owner.dir, items, version)?
-        }
-    }
+    // Validate file-line replacements in memory across all owners of the group together.
+    let _ = dev.version_file.prepare_scoped_versions(scoped_file_sources(group), .None, version)?
     let apply = apply_steps_for_group(workspace.root, group, version)
     let file_updates = file_updates_for_group(group, current, version)
     let remote = known.remote ?? "origin"
@@ -245,6 +264,34 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
     }
 }
 
+/// Checks that no two distinct releases being written match the same version text or run the same
+/// extension in the same directory.
+fn check_cross_group_writes(items: Vec<GroupPlan>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    if items.len() <= 1 { return }
+    let combined_files: Vec<dev.version_file.ScopedSources> = []
+    let ext_owners: Vec<(str, str, str)> = []
+    for item in items {
+        if !(item.plan.outcome is .Next { .. }) { continue }
+        let heading = dev.release_groups.header(item.group)
+        for s in scoped_file_sources(item.group) { combined_files.push(s.clone()) }
+        for owner in item.group.versions {
+            let .Sources { items: sources } = owner.spec else { continue }
+            for src in sources {
+                let .Extension { name } = src else { continue }
+                for (prev_dir, prev_ext, prev_heading) in ext_owners {
+                    if prev_dir == owner.dir && prev_ext == name && prev_heading != heading {
+                        fail refused("$prev_heading and $heading both update extension $name in ${owner.dir}. Give them the same tag or separate version sources")
+                    }
+                }
+                ext_owners.push((owner.dir.clone(), name.clone(), heading.clone()))
+            }
+        }
+    }
+    if !combined_files.is_empty() {
+        let _ = dev.version_file.check_scoped_versions(combined_files)?
+    }
+}
+
 /// Plans all selected releases in `workspace`.
 // @mara implements REQ-RELEASE-PLAN
 // @mara implements REQ-RELEASE-OWN-VERSION
@@ -261,7 +308,10 @@ pub fn plan_workspace(workspace: dev.projects.Workspace, selection: dev.release_
         let g = groups[idx].clone()
         items.push(GroupPlan { group: g.clone(), plan: plan_group(workspace, g, want, writes)? })
     }
-    let single_repo = groups.len() == 1 && groups[0].whole_repo && selection.projects.is_empty() && !selection.root && workspace.current.is_none()
+    if writes { check_cross_group_writes(items)? }
+    // A single-release repository keeps classic text/JSON output from any working directory unless
+    // `--project` or `--root` explicitly asked for scoped output.
+    let single_repo = groups.len() == 1 && groups[0].whole_repo && selection.projects.is_empty() && !selection.root
     WorkspacePlan { single_repo, items }
 }
 

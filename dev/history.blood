@@ -272,7 +272,8 @@ pub fn commits_in(root: str, head: str, since: Option<str>, scope: Option<Scope>
     let .Some(filter) = scope else { return commits(root, head, since)? }
     let words: Vec<str> = [
         "-c", "mailmap.file=", "-c", "mailmap.blob=", "-c", "diff.relative=false", "-c", "diff.renames=false", "-c", "diff.submodule=short",
-        "log", "--no-merges", "--topo-order", "--no-renames", "--no-show-signature", "--no-textconv", "--no-ext-diff",
+        "-c", "diff.ignoreSubmodules=none", "-c", "log.showRoot=true",
+        "log", "--root", "--no-merges", "--topo-order", "--no-renames", "--ignore-submodules=none", "--no-show-signature", "--no-textconv", "--no-ext-diff",
         "--raw", "-z", "--encoding=UTF-8", "--abbrev=7", "--format=format:%h%x00%aN%x00%aE%x00%B%x00", head.clone(),
     ]
     if since is .Some(tag) { words.push("^refs/tags/$tag") }

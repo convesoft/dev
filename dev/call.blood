@@ -14,7 +14,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>,
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
 /// `undo` is `dev cleanup`.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -216,40 +216,14 @@ fn parse_release(words: Vec<str>) -> Request fails { Usage } {
 
 /// Reads the words of `dev release publish`. Everything after `--` goes to the `publish` command.
 // @mara implements REQ-RELEASE-ARGUMENTS
-// @mara implements REQ-RELEASE-OWN-VERSION
 fn parse_publish(words: Vec<str>) -> Request fails { Usage } {
     let dry_run = false
-    let projects: Vec<str> = []
-    let root = false
-    let i: u64 = 2
-    while i < words.len() {
-        let word = words[i]
-        i += 1
-        if word == "--" { return .ReleasePublish { args: words.slice(i, words.len()), dry_run, projects, root } }
-        if word == "--dry-run" {
-            dry_run = true
-            continue
-        }
-        if word == "--root" {
-            root = true
-            continue
-        }
-        if word == "--project" {
-            let next = if i < words.len() && !words[i].starts_with("-") {
-                let v = words[i].clone()
-                i += 1
-                v
-            } else { "" }
-            add_project(mut projects, next)?
-            continue
-        }
-        if word.starts_with("--project=") {
-            add_project(mut projects, word["--project=".len()..word.len()].clone())?
-            continue
-        }
-        fail Usage { message: "release publish does not accept ${to_shell([word.clone()])}. It accepts --project NAME, --root, --dry-run, and passes on what stands after --. It releases the version in the manifest" }
+    for i in 2..words.len() {
+        if words[i] == "--" { return .ReleasePublish { args: words.slice(i + 1, words.len()), dry_run } }
+        if words[i] != "--dry-run" { fail Usage { message: "release publish does not accept ${to_shell([words[i].clone()])}. It accepts --dry-run, and passes on what stands after --. It releases the version in the manifest" } }
+        dry_run = true
     }
-    .ReleasePublish { args: [], dry_run, projects, root }
+    .ReleasePublish { args: [], dry_run }
 }
 
 /// Whether `flag` stands before `--`.
