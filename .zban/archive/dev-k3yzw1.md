@@ -1,11 +1,12 @@
 ---
 title: Read npm packages from the projects of a monorepo
-status: in-progress
+status: done
 type: feature
 parent: dev-bx7y99
 blocked_by:
   - dev-a5z5we
 created_at: 2026-12-27T19:08:39Z
+closed_at: 2026-12-28T01:37:55Z
 ---
 
 Goal: in a monorepo, `dev npm` never leaves out a package without a word, and a project declares its own packages.
@@ -49,3 +50,23 @@ The paths of a package stay inside the folder of its `dev.toml`. If a program is
 `dev npm pack` runs no tasks. A repository that copies programs declares a task which needs the copying and then calls `dev npm pack`.
 
 This touches what a release publishes, so it gets `thermo-nuclear-review`.
+
+## Summary of Changes
+
+Implemented monorepo project support in `dev-npm` on top of `dev.projects.discover` and `dev.config.extension_in`:
+
+- Added `Repository`, `ProjectPackages`, `Scope`, `repository_from`, `repository_of`, `Repository.select`, `Repository.active`, `settings_of`, and `client_settings_of` in `npm/settings.blood`.
+- Enforced root-only keys (`client`, `workflow`, `environment`, `license`) in project `dev.toml` files and cross-file duplicate package name detection (including platform packages) naming both files.
+- Updated `npm/pack.blood` so each declared package resolves `program`, `files`, `platform_files`, `from`, and `README.md` relative to its own `dev.toml` folder, inherits root `LICENSE*` files when the project has none (failing with both directories if neither has one), and resolves pnpm `workspace:*` dependencies against all packages declared across the repository.
+- Ignored leftover `.dev-npm.blood-tmp-*` scratch folders in project discovery, loaded settings before `dev.process.watch()` so signals terminate discovery promptly, and kept single-root `dev.toml` repos (plus `publish`, named `check`, and named `verify`) working without a `git` executable on `PATH`.
+- Accepted `REQ-NPM-PROJECTS` in `docs/npm.mara.md`, documented extension project-reading responsibility in `docs/adapters.mara.md`, and documented monorepo usage in `npm/package/README.md`.
+- Note: `root = true` in `needs` and `--root` moved to `dev-z44d4r`.
+
+Touched Mara IDs: REQ-NPM-PROJECTS, REQ-NPM-PACK, REQ-NPM-PACK-CHECKS, REQ-NPM-SETTINGS, REQ-NPM-CLIENT, REQ-NPM-INIT, REQ-NPM-PUBLISH, REQ-EXTENSION-SETTINGS, REQ-PROJECT-FOUND.
+
+Proof:
+- `dev checks` (with real native pnpm 12.31.0): `dev check` (ok, 0 lint findings), `dev check --variant assumptions` (0 errors, 0 warnings), `dev test` (451 Python tests passed, 637 total tests in source, 0 not run, 0 without a pass).
+- `dev test test_npm_projects` after final code commit `e378def`: 10 passed, 0 failed, 0 skipped.
+- Single-`dev.toml` parity check: `dev npm pack` of this repository before (`00ba98a`) and after produced byte-for-byte identical tarballs across all 9 packages.
+- Mara `verification-changes` and `test-changes` against `71ebde0`: `complete`, 0 test losses; `mara query gate tests-passed --id REQ-NPM-PROJECTS`: passed.
+- Independent `thermo-nuclear-review` (Codex `gpt-6.3-astra`, high) across `10c4a9e`, `64ccbb3`, `919c17d`, and `e378def`: all Critical/High/Medium findings fixed and verified; 1 Low finding (`SIGQUIT` during discovery leaving Git running in `std.sys.run_bytes_batch`) filed as `dev-5m92yh`.
