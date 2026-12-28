@@ -331,12 +331,18 @@ fn list_trusted_configs(crate_name: str, token: str, secrets: Vec<str>, retry_40
 
 /// Reconciles server state via bounded `GET` retries after an ambiguous `POST` failure (5xx, 408, or
 /// transport error) so a committed write is never duplicated even under read-after-write lag.
+/// Always preserves the settings-first uncertain-write warning if reconciliation cannot confirm state
+/// (whether due to empty/404 reads, HTTP 429, or further server errors).
 fn reconcile_trusted_config(crate_name: str, publisher: Publisher, token: str, secrets: Vec<str>, reason: str) -> ApiOutcome<TrustedConfig> needs { Machine } fails { Failure, Stopped } {
     let pause = SECOND
     while pause <= 4 * SECOND {
         Machine.pause(pause)?
         pause *= 2
-        match list_trusted_configs(crate_name, token, secrets, false)? {
+        let listed = list_trusted_configs(crate_name, token, secrets, false) catch {
+            Failure { message } => fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and reconciliation failed ($message). Check https://crates.io/crates/$crate_name/settings first; only run `dev cargo init` again if the publisher is not listed there.")
+            _ => ?
+        }
+        match listed {
             .Ok { value: existing } => {
                 for cfg in existing {
                     if config_matches(cfg, publisher) { return .Ok { value: cfg.clone() } }
@@ -346,7 +352,10 @@ fn reconcile_trusted_config(crate_name: str, publisher: Publisher, token: str, s
                 }
             }
             .Unauthorized { detail } => return .Unauthorized { detail },
-            .RateLimited { detail } => return .RateLimited { detail },
+            .RateLimited { detail } => {
+                let extra = if detail.is_empty() { "" } else { " ($detail)" }
+                fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and reconciliation was rate-limited$extra. Wait for the cooldown, check https://crates.io/crates/$crate_name/settings first, and only run `dev cargo init` again if the publisher is not listed there.")
+            }
             .Conflict { existing } => return .Conflict { existing },
             .NotFound { .. } => (),
         }
@@ -499,7 +508,6 @@ fn check_placeholder_license(c: Crate) needs { std.sys.Fs } fails { Failure } {
 }
 
 /// Whether `stderr` from `cargo publish` indicates a crates.io rate limit (HTTP 429).
-/// Every phrase includes whitespace so no valid crate name or path can trigger a false positive.
 pub fn is_rate_limited(stderr: str) -> bool {
     let lower = std.text.ascii_lower_str(stderr)
     lower.contains("status 429") ||
@@ -507,7 +515,8 @@ pub fn is_rate_limited(stderr: str) -> bool {
     lower.contains("429 too many") ||
     lower.contains("too many requests") ||
     lower.contains("too many new crates") ||
-    lower.contains("rate limit")
+    lower.contains("rate limit exceeded") ||
+    lower.contains("rate limited")
 }
 
 /// Whether `stderr` from `cargo publish` indicates placeholder version `0.0.0` already exists on crates.io
@@ -726,7 +735,8 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                         }
                         .NotFound { detail } => {
                             let why = if detail.is_empty() { "crate not found yet" } else { detail }
-                            phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                            let when = if rate_limited.is_empty() { "shortly" } else { "after the cooldown" }
+                            phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again $when.")
                             break
                         }
                         .RateLimited { detail } => {
@@ -765,7 +775,8 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                                     }
                                     .NotFound { detail } => {
                                         let why = if detail.is_empty() { "crate not found yet" } else { detail }
-                                        phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again shortly.")
+                                        let when = if rate_limited.is_empty() { "shortly" } else { "after the cooldown" }
+                                        phase2_errors.push("crates.io does not show $name yet ($why). Run `dev cargo init` again $when.")
                                         break
                                     }
                                     .RateLimited { detail } => {

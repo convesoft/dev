@@ -177,7 +177,7 @@ license = "MIT OR Apache-2.0"
             os.chdir(cwd)
             os.environ.clear()
             os.environ.update(env)
-            status, shown = self.terminal([os.environ["DEV_CARGO"], "init", *words], keys, when=b"Continue? [y/N] ")
+            status, shown = self.terminal([os.environ["DEV_CARGO"], "init", *words], keys, when=b"Continue? [y/N] ", limit=20)
             return status, shown.decode("utf-8", errors="replace")
         finally:
             os.chdir(orig_cwd)
@@ -472,3 +472,29 @@ license = "MIT OR Apache-2.0"
         self.assertEqual(st_leg, 0, out_leg)
         self.assertIn("connected release.yml to init-a", out_leg)
         (self.cargo_home / "credentials").unlink()
+
+        # 12. POST 503 followed by reconciliation GET 429 preserves settings-first uncertain-write warning.
+        self.registry.trusted.clear()
+        orig_get3 = self.registry.handle_get
+        orig_post3 = self.registry.handle_post
+        post_seen = False
+        def get_429_after_post(req):
+            if post_seen and req.path.startswith("/api/v1/trusted_publishing/github_configs"):
+                return self.registry.send_json(req, 429, {"errors": [{"detail": "too fast"}]})
+            return orig_get3(req)
+        def post_503_once(req):
+            nonlocal post_seen
+            post_seen = True
+            self.registry.add_trusted("init-a", "me", "tool", "release.yml", "release")
+            return self.registry.send(req, 503, b"Service Unavailable")
+        self.registry.handle_get = get_429_after_post
+        self.registry.handle_post = post_503_once
+        try:
+            st_r429, out_r429 = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+            self.assertEqual(st_r429, 1)
+            self.assertIn("uncertain response", out_r429)
+            self.assertIn("https://crates.io/crates/init-a/settings first", out_r429)
+            self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+        finally:
+            self.registry.handle_get = orig_get3
+            self.registry.handle_post = orig_post3
