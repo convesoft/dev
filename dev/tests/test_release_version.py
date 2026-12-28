@@ -341,6 +341,26 @@ version = [
         self.assertEqual((root / "VERSION").read_text(), "1.0.0\n")
         self.assertEqual((root / "ext-ver").read_text(), "1.0.0\n")
 
+        # 1b. Verification reader exiting nonzero also rolls back BOTH extension and file.
+        ext.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            'if [ $# -eq 1 ] && [ "$1" = "version" ]; then v=$(cat ext-ver); if [ "$v" != "1.0.0" ]; then exit 7; fi; printf "%s\\n" "$v"; exit 0; fi\n'
+            'if [ $# -eq 2 ] && [ "$1" = "version" ]; then printf "%s\\n" "$2" > ext-ver; exit 0; fi\n'
+            "exit 2\n"
+        )
+        ext.chmod(0o755)
+        res_exit = self.call("release", "apply", "--version", "1.0.1", cwd=root, env=env)
+        self.assertEqual(res_exit.returncode, 7)
+        self.assertEqual((root / "VERSION").read_text(), "1.0.0\n")
+        self.assertEqual((root / "ext-ver").read_text(), "1.0.0\n")
+
+        # Preview order for mixed sources shows set_version -> write file -> read_version.
+        dry = self.call("release", "apply", "--dry-run", "--version", "1.0.1", cwd=root, env=env)
+        self.assertEqual((dry.returncode, dry.stderr), (0, ""))
+        self.assertLess(dry.stdout.index("set_version"), dry.stdout.index("write VERSION: 1.0.0 -> 1.0.1"))
+        self.assertLess(dry.stdout.index("write VERSION: 1.0.0 -> 1.0.1"), dry.stdout.index("read_version"))
+
         # 2. SIGTERM during second extension must NOT spawn the first extension for rollback,
         # and must warn that the first extension was already updated.
         sig_repo = self.init_repo("sig-no-rollback")
@@ -392,7 +412,7 @@ version = [
         out, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 128 + 15)
         self.assertEqual(out, "")
-        self.assertIn("stopped by signal after updating extension first to 1.0.1", err)
+        self.assertIn("stopped by signal after updating extension first, extension second to 1.0.1", err)
         # dev-first ran once for read and once for 1.0.1, NEVER a third time after SIGTERM.
         self.assertEqual(
             log_file.read_text().splitlines(),
