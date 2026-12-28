@@ -20,6 +20,11 @@ const PATHSPEC: [str; 4] = [
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 ]
 
+/// Trace2 targets set to `0` so global/system `[trace2]` config cannot write traces to stderr.
+const NO_TRACE2: [(str, str); 3] = [
+    ("GIT_TRACE2", "0"), ("GIT_TRACE2_EVENT", "0"), ("GIT_TRACE2_PERF", "0"),
+]
+
 const CHLD: i32 = 17
 
 /// What `git` printed. `said` is standard error, where it warns also when it succeeds.
@@ -38,6 +43,14 @@ fn answer_with(dir: str, words: [str], extra: [(str, str)]) -> Answer needs { st
     let command = std.sys.RawCommand.new(argv)
     command.cwd = dir.clone()
     let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC)
+    // Strip every `GIT_TRACE*` environment variable (including `GIT_TRACE_REFS`, etc.) and disable
+    // `[trace2]` config targets so tracing never pollutes Git's stderr.
+    for entry in std.sys.Env.vars_bytes() {
+        if (try entry.key.to_str()) is .Ok(name) && name.starts_with("GIT_TRACE") {
+            env = env.unset(name)
+        }
+    }
+    for (name, value) in NO_TRACE2 { env = env.set(name, value) catch { std.Malformed { .. } => fail Refused { message: "cannot set $name for git" } } }
     for (name, value) in extra { env = env.set(name, value) catch { std.Malformed { .. } => fail Refused { message: "cannot set $name for git" } } }
     command.env = .Some(std.sys.Env.snapshot().apply(env))
     let ran = std.sys.run_bytes_batch([command], 1) catch { std.sys.IoError { kind, .. } => fail Refused { message: "cannot run git: $kind" } }

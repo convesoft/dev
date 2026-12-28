@@ -118,7 +118,7 @@ test "one file can use both forms and keeps their order" {
 
 // @mara verifies REQ-CONFIG-VALID
 test "a file without tasks or setup is valid" {
-    assert read("")? == Config { root: "/repo", exclude: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+    assert read("")? == Config { root: "/repo", exclude: [], affected_by: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
 }
 
 // @mara verifies REQ-CONFIG-FORMAT
@@ -453,4 +453,16 @@ test "cross-project and root needs parse cleanly and refuse invalid forms" {
     refuses("[task.a]\nneeds = [{ root = \"yes\", task = \"b\" }]", "task.a.needs: root", "must be true")
     refuses("[task.a]\nneeds = [{ project = \"/abs\", task = \"b\" }]", "task.a.needs: project", "starts with")
     refuses("[task.a]\nneeds = [{ project = \"..\", task = \"b\" }]", "task.a.needs: project", "..")
+}
+
+// @mara verifies REQ-AFFECTED-PROJECTS
+test "affected_by is parsed in projects and refused at root" {
+    refuses("affected_by = [\"i18n/**\"]", "affected_by", "belongs only in a project's dev.toml")
+    let proj = parse_in("/repo/web", "format = 1\naffected_by = [\"server/helmet.json\", \"i18n/**\"]", .Project { inherited: [] })?
+    assert proj.affected_by == ["server/helmet.json", "i18n/**"]
+    let bad = match try parse_in("/repo/web", "format = 1\naffected_by = [\"/abs\"]", .Project { inherited: [] }) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message.clone(),
+    }
+    assert bad.contains("starts with")
 }

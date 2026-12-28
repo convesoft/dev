@@ -513,12 +513,12 @@ fn table_of(text: str, name: str) -> Vec<toml.Entry> fails { Invalid } {
 /// Whether a `dev.toml` is at the repository root or in a project below it.
 enum Scope { Root, Project { inherited: Vec<Variable> } }
 
-/// The patterns in `exclude` at the top level of `dev.toml`.
-fn exclude_of_value(value: toml.Value) -> Vec<str> fails { Invalid } {
-    let raw = texts_of("exclude", value)?
+/// The patterns in `exclude` or `affected_by` at the top level of `dev.toml`.
+fn patterns_of_value(key: str, value: toml.Value) -> Vec<str> fails { Invalid } {
+    let raw = texts_of(key, value)?
     let out: Vec<str> = []
     for pattern in raw {
-        out.push(dev.glob.check(pattern) catch { dev.glob.Invalid { problem } => fail invalid("an entry of exclude", problem) })
+        out.push(dev.glob.check(pattern) catch { dev.glob.Invalid { problem } => fail invalid("an entry of $key", problem) })
     }
     out
 }
@@ -528,7 +528,7 @@ fn exclude_of_value(value: toml.Value) -> Vec<str> fails { Invalid } {
 fn exclude_in_text(text: str) -> Vec<str> fails { Invalid } {
     let document = document_of(text)?
     let .Some(value) = document.get("exclude") else { return [] }
-    exclude_of_value(value)?
+    patterns_of_value("exclude", value)?
 }
 
 /// The configuration that `text` declares for the repository in `root`. A message names the place in
@@ -542,19 +542,24 @@ priv fn parse(root: str, text: str) -> Config fails { Invalid } {
 /// Like `parse`, for either the root or a project inheriting root `[env]` variables.
 // @mara implements REQ-PROJECT-FOUND
 // @mara implements REQ-PROJECT-SETTINGS
+// @mara implements REQ-AFFECTED-PROJECTS
 fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
     let document = document_of(text)?
-    let config = Config { root: root.clone(), exclude: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
+    let config = Config { root: root.clone(), exclude: [], affected_by: [], tasks: [], setup: .None, release: .None, env: [], programs: [], refused: [] }
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
     let is_root = scope is .Root
-    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, env, task, setup, doctor, guard, extension" }
+    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, affected_by, env, task, setup, doctor, guard, extension" }
     for entry in entries {
         match entry.key {
             "format" => {}
             "exclude" => {
                 if !is_root { fail invalid("exclude", "belongs only in the dev.toml at the root of the repository.") }
-                config.exclude = exclude_of_value(entry.value)?
+                config.exclude = patterns_of_value("exclude", entry.value)?
+            }
+            "affected_by" => {
+                if is_root { fail invalid("affected_by", "belongs only in a project's dev.toml, because every change already affects the root.") }
+                config.affected_by = patterns_of_value("affected_by", entry.value)?
             }
             "env" => shared = setup_variables_of("env", entry.value)?,
             "task" => {

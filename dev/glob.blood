@@ -80,8 +80,54 @@ fn match_segments(p: Vec<str>, s: Vec<str>) -> bool {
 ///
 /// `*`, `?` and `[a-z]` match within one segment. `**` as a segment of its own matches zero or more
 /// segments, except a trailing `/**` which requires at least one segment after the prefix.
-priv fn matches(pattern: str, path: str) -> bool {
+pub fn matches(pattern: str, path: str) -> bool {
     match_segments(segments(pattern, true), segments(path, false))
+}
+
+/// Whether `p[pi..]` can match `s[si..]` followed by one or more arbitrary descendant segments.
+fn matches_under(p: Vec<str>, pi: u64, s: Vec<str>, si: u64) -> bool {
+    if si == s.len() { return pi < p.len() }
+    if pi == p.len() { return false }
+    if p[pi] == "**" {
+        if pi + 1 == p.len() { return true }
+        return matches_under(p, pi + 1, s, si) || matches_under(p, pi, s, si + 1)
+    }
+    dev.assets.fits(p[pi], s[si]) && matches_under(p, pi + 1, s, si + 1)
+}
+
+/// Whether `pattern` matches `dir` itself or could match a descendant file inside `dir/`.
+/// Used when a directory cannot be read or a submodule commit pointer changed.
+pub fn matches_subtree(pattern: str, dir: str) -> bool {
+    let p = segments(pattern, true)
+    let s = segments(dir, false)
+    if p.is_empty() || s.is_empty() { return false }
+    match_segments(p, s) || matches_under(p, 0, s, 0)
+}
+
+fn is_wildcard_segment(seg: str) -> bool {
+    if seg.is_empty() { return false }
+    for b in std.bytes.of_str(seg) { if b != 42 { return false } }
+    true
+}
+
+/// Whether `pattern` matches every possible descendant file inside `dir/`.
+/// True when `pattern` is `**` / `**/*` or ends with `/**` / `/**/*` whose prefix matches `dir`
+/// or an ancestor of `dir`.
+pub fn covers_subtree(pattern: str, dir: str) -> bool {
+    let p = segments(pattern, true)
+    let s = segments(dir, false)
+    if p.is_empty() || s.is_empty() { return false }
+    let end = p.len()
+    if end >= 2 && p[end - 2] == "**" && is_wildcard_segment(p[end - 1]) { end -= 1 }
+    if p[end - 1] != "**" { return false }
+    if end == 1 { return true }
+    let base = p.slice(0, end - 1)
+    let prefix: Vec<str> = []
+    for part in s {
+        prefix.push(part.clone())
+        if match_segments(base, prefix) { return true }
+    }
+    false
 }
 
 /// Whether the project folder `folder` (relative to the repository root) is excluded by `patterns`.
