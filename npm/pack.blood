@@ -694,7 +694,7 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
     defer { let _ = dev.process.Libc.umask(usual) }
     let _ = check_directory(directory)?
     let client = settings.client
-    if client is .Pnpm { check_pnpm(["pnpm", "--version", OWN_PNPM], OLDEST_PACKING_PNPM, "dev-npm pack")? }
+    if client is .Pnpm { check_pnpm(OLDEST_PACKING_PNPM, "dev-npm pack")? }
     let origins: Vec<Option<Origin>> = []
     for package in settings.declared { origins.push(if package.from is .Some(path) { .Some(origin_of(settings, package, path, version, directory)?) } else { .None }) }
     for i in 0..origins.len() { check_apart(settings.declared[i], origins[i], directory)? }

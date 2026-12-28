@@ -164,6 +164,40 @@ class Verify(DevTest):
                 self.assertEqual(self.registry.exchanged, exchanged)
         self.assertIn("1.2.4", self.registry.manifests["library"])
 
+    # @mara verifies REQ-NPM-CLIENT
+    @unittest.skipUnless(shutil.which("pnpm"), "pnpm is not installed")
+    def test_pnpm_uses_binary_on_path_not_package_manager(self):
+        self.settings('client = "pnpm"\n')
+        repo = self.folder / "repository"
+        (repo / "package.json").write_text(json.dumps({"name": "repo", "version": "0.0.0", "packageManager": "pnpm@12.2.0"}))
+        (repo / "pnpm-workspace.yaml").write_text("pmOnFail: error\n")
+        (self.folder / "home/.npmrc").write_text("")
+        isolated = self.folder / "isolated"
+        isolated.mkdir()
+        (isolated / "home").mkdir()
+        env = {
+            **{name: value for name, value in self.environment.items() if not name.endswith("_authToken")},
+            **self.registry.workflow(),
+            "HOME": str(isolated / "home"),
+            "XDG_DATA_HOME": str(isolated / "data"),
+            "XDG_CACHE_HOME": str(isolated / "cache"),
+            "XDG_CONFIG_HOME": str(isolated / "config"),
+            "XDG_STATE_HOME": str(isolated / "state"),
+        }
+        self.put_library("library", "")
+        (self.folder / "tarballs").mkdir()
+        content = json.dumps({"name": "library", "version": "1.2.4"}).encode()
+        with tarfile.open(self.folder / "tarballs/a.tgz", "w:gz") as tar:
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(content)
+            tar.addfile(entry, io.BytesIO(content))
+        for words in (("check", "library"), ("publish", "1.2.4", self.folder / "tarballs"), ("verify", "1.2.3", "library")):
+            with self.subTest(words[0]):
+                ran = subprocess.run([os.environ["DEV_NPM"], *words], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertFalse((repo / "pnpm-lock.yaml").exists(), f"{words[0]} wrote pnpm-lock.yaml")
+                self.assertFalse((isolated / "data/pnpm/package-manager-store").exists(), f"{words[0]} downloaded another pnpm")
+
     def broken_registry(self, name, version):
         self.registry.broken = True
         return self.verify(version, name, status=1)[1]

@@ -96,5 +96,5 @@ test "each call names the registry, and only one runs install scripts" {
     assert npm[1].slice(0, 4) == ["npm", "rebuild", "@me/tool@1.2.3", "--ignore-scripts=false"]
     for words in npm { for option in ["--registry=$REGISTRY", "--@me:registry=$REGISTRY", "--userconfig=/t/npmrc", "--globalconfig=/t/globalrc", "--prefix=/t/project", "--cache=/t/cache"] { assert words.contains(option) } }
     let pnpm = install_calls(Site { client: .Pnpm, folder: "/t" }, "@me/tool", "1.2.3")
-    assert pnpm == [["pnpm", "add", "@me/tool@1.2.3", "--registry=$REGISTRY", "--config.@me:registry=$REGISTRY", "--dir=/t/project"]]
+    assert pnpm == [["pnpm", "add", "@me/tool@1.2.3", "--registry=$REGISTRY", "--config.@me:registry=$REGISTRY", OWN_PNPM, "--dir=/t/project"]]
 }
