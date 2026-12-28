@@ -1,7 +1,7 @@
 format = 1
 
 [doctor]
-programs = ["python3", "clang", "node", "mara", "zban", "curl"]
+programs = ["python3", "clang", "node", "mara", "zban", "curl", "cargo"]
 
 [setup]
 run = "scripts/setup.sh"

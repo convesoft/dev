@@ -18,7 +18,7 @@ Use `$increment` for each issue. This file takes precedence.
 
 `dev checks` runs all three. There, `test` starts after `check` has passed, because two calls of Blood at once in one checkout can fail. `dev doctor` names the programs that are missing, except Blood, because the scripts also find it in `~/.blood/bin`.
 
-They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `dev setup` once per machine. It fetches the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `dev-lint` below `$XDG_CACHE_HOME`, or `~/.cache` without it.
+They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or later, `mara` 0.4.1-rc.4 or later, `zban`, `curl`, `cargo`, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. Run `dev setup` once per machine. It fetches the grammars that `.mara/config.toml` pins. `dev check` fetches the `actionlint` and `shellcheck` that `scripts/lint-workflows.sh` pins, and keeps them in `dev-lint` below `$XDG_CACHE_HOME`, or `~/.cache` without it.
 
 In this repository, `dev` must be later than 0.4.0, because 0.4.0 refuses the table `[extension.npm]` in `dev.toml`.
 
