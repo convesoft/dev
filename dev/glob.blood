@@ -104,15 +104,24 @@ pub fn matches_subtree(pattern: str, dir: str) -> bool {
     match_segments(p, s) || matches_under(p, 0, s, 0)
 }
 
+fn is_wildcard_segment(seg: str) -> bool {
+    if seg.is_empty() { return false }
+    for b in std.bytes.of_str(seg) { if b != 42 { return false } }
+    true
+}
+
 /// Whether `pattern` matches every possible descendant file inside `dir/`.
-/// True only when `pattern` is `**` or ends with `/**` whose prefix matches `dir` or an ancestor.
+/// True when `pattern` is `**` / `**/*` or ends with `/**` / `/**/*` whose prefix matches `dir`
+/// or an ancestor of `dir`.
 pub fn covers_subtree(pattern: str, dir: str) -> bool {
     let p = segments(pattern, true)
     let s = segments(dir, false)
     if p.is_empty() || s.is_empty() { return false }
-    if p[p.len() - 1] != "**" { return false }
-    if p.len() == 1 { return true }
-    let base = p.slice(0, p.len() - 1)
+    let end = p.len()
+    if end >= 2 && p[end - 2] == "**" && is_wildcard_segment(p[end - 1]) { end -= 1 }
+    if p[end - 1] != "**" { return false }
+    if end == 1 { return true }
+    let base = p.slice(0, end - 1)
     let prefix: Vec<str> = []
     for part in s {
         prefix.push(part.clone())

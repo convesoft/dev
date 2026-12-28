@@ -551,3 +551,12 @@ run = "echo web-test"
         steps, err = self.plan("test", "--project", "apps", "--changed", "--base", base3)
         self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("apps", "test")])
         self.assertIn("unclaimed directory shared", err)
+
+        # Full coverage via `shared/**/*` DOES claim `shared`, so unrelated `apps` is skipped.
+        pathlib.Path("web/dev.toml").write_text('format = 1\naffected_by = ["shared/**/*"]\n[task]\ntest = "echo web-test"\n')
+        base4 = commit("web covers shared/**/*")
+        pathlib.Path("shared/README").write_text("toolchain v3\n")
+        commit("bump shared again", "shared")
+        commit("bump shared pointer again")
+        steps, _ = self.plan("test", "--project", "apps", "--changed", "--base", base4)
+        self.assertEqual(steps, [])

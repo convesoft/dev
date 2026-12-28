@@ -87,10 +87,14 @@ test "matches_subtree matches directories that could contain matching files" {
 test "covers_subtree only accepts patterns covering every descendant" {
     assert covers_subtree("shared/**", "shared")
     assert covers_subtree("shared/**", "shared/nested")
+    assert covers_subtree("shared/**/*", "shared")
+    assert covers_subtree("shared/**/*", "shared/nested")
     assert covers_subtree("**/shared/**", "a/shared")
     assert covers_subtree("**", "shared")
+    assert covers_subtree("**/*", "shared")
     assert !covers_subtree("shared/api.json", "shared")
     assert !covers_subtree("shared/*", "shared")
+    assert !covers_subtree("shared/**/*/*", "shared")
     assert !covers_subtree("shared/**/*.json", "shared")
     assert !covers_subtree("other/**", "shared")
 }
