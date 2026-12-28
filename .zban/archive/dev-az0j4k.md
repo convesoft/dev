@@ -158,3 +158,7 @@ Changed tests, because the rule changed:
 
 - `test_handled_signal_does_not_hide_a_failure` expects 143 and not 1: the step had failed before the signal.
 - `test_signal_reaches_every_step_once` and `test_ctrl_c_arrives_once_and_stops_the_calling_script` expect the end by SIGINT.
+
+The nineteenth review of eb8a2ac found nothing that blocks. Its findings about blocked signals are in dev-s0tm6z.
+
+Proof for eb8a2ac: all 433 program tests passed with the static program, and each of the 607 tests in the source has a pass. `dev check` and the variant `assumptions` passed, as did CI on x86-64 and ARM64. Compared with `main` at 00ba98a, no contract lost a test. PR 67 has the result of the repeats. The later merge of `main` only brought #85, which changes `cargo/` and its tests.
