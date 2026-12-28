@@ -1,0 +1,52 @@
+namespace dev.version_file
+
+fn rule(file: str, before: str, after: str) -> Rule { Rule { file: file.clone(), before: before.clone(), after: after.clone() } }
+
+// @mara verifies REQ-RELEASE-VERSION
+test "finds and replaces a version line uniquely across formats" {
+    let text = "Package {\n    name: \"demo\"\n    version: \"0.4.3\"\n}\n"
+    let m = find_in_text(rule("package.blood", "version: \"", "\""), text)?
+    assert m.version == semver.Version.new(0, 4, 3)
+    assert text[m.start..m.end] == "0.4.3"
+    assert apply_edits("package.blood", text, [SpanEdit { start: m.start, end: m.end, replacement: "0.5.0-rc.1" }])? == "Package {\n    name: \"demo\"\n    version: \"0.5.0-rc.1\"\n}\n"
+
+    // Leading prefix on the same line and trailing comment with quotes.
+    let code = "pub const VERSION: str = \"0.4.3\" // \"note\"\r\n"
+    let m2 = find_in_text(rule("command.blood", "VERSION: str = \"", "\""), code)?
+    assert m2.version == semver.Version.new(0, 4, 3)
+    assert apply_edits("command.blood", code, [SpanEdit { start: m2.start, end: m2.end, replacement: "1.0.0" }])? == "pub const VERSION: str = \"1.0.0\" // \"note\"\r\n"
+
+    // Whole-line version file with empty before and after.
+    let plain = "0.1.0\n"
+    let m3 = find_in_text(rule("VERSION", "", ""), plain)?
+    assert m3.version == semver.Version.new(0, 1, 0)
+    assert apply_edits("VERSION", plain, [SpanEdit { start: m3.start, end: m3.end, replacement: "0.2.0" }])? == "0.2.0\n"
+
+    // Empty after matches up to end of line.
+    let kv = "version: 1.2.3-beta.1\n"
+    let m4 = find_in_text(rule("meta.txt", "version: ", ""), kv)?
+    assert m4.version.to_str() == "1.2.3-beta.1"
+
+    // Non-ASCII UTF-8 before the match does not break scanning.
+    let utf8 = "café VERSION = \"2.3.4\"\n"
+    let m5 = find_in_text(rule("utf8.txt", "VERSION = \"", "\""), utf8)?
+    assert m5.version == semver.Version.new(2, 3, 4)
+}
+
+// @mara verifies REQ-RELEASE-VERSION
+test "refuses missing, duplicate, or overflowing version matches" {
+    let none = try find_in_text(rule("a.txt", "VERSION = \"", "\""), "VERSION = \"not-a-version\"\n")
+    assert none is .Err(e) && e.message.contains("found no version matching")
+
+    let dup = try find_in_text(rule("a.txt", "VERSION = \"", "\""), "VERSION = \"0.1.0\"\nVERSION = \"0.2.0\"\n")
+    assert dup is .Err(e) && e.message.contains("found 2 versions")
+
+    let same_line = try find_in_text(rule("a.txt", "v=\"", "\""), "v=\"0.1.0\" v=\"0.1.0\"\n")
+    assert same_line is .Err(e) && e.message.contains("found 2 versions")
+
+    let high = try find_in_text(rule("a.txt", "VERSION = \"", "\""), "VERSION = \"99999999999999999999999.0.0\"\n")
+    assert high is .Err(e) && e.message.contains(dev.version.TOO_HIGH)
+
+    let overlap = try apply_edits("a.txt", "0.1.0", [SpanEdit { start: 0, end: 5, replacement: "0.2.0" }, SpanEdit { start: 0, end: 5, replacement: "0.2.0" }])
+    assert overlap is .Err(e) && e.message.contains("match the same text")
+}

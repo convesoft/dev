@@ -279,13 +279,96 @@ fn setup_of(value: toml.Value) -> Setup fails { Invalid } {
     Setup { run, cleanup, env }
 }
 
-const RELEASE: str = "tag, read_version, set_version, publish, assets"
+const RELEASE: str = "tag, version, read_version, set_version, publish, assets"
+
+/// Refuses a name that cannot name an extension `dev-NAME`.
+fn check_extension_name(at: str, name: str) fails { Invalid } {
+    check_name("extension", at, name)?
+    if name.contains("/") || is_own_command(name) {
+        fail invalid(at, "cannot be the name of an extension. It is a command of dev or has a \"/\".")
+    }
+}
+
+/// A relative file path inside the directory of `dev.toml`.
+fn version_path_of(at: str, value: toml.Value) -> str fails { Invalid } {
+    let raw = text_of(at, value)?
+    let parts = [part.clone() for part in raw.split("/") if !part.is_empty() && part != "."]
+    if parts.is_empty() || raw.starts_with("/") || parts.contains("..") {
+        fail invalid(at, "has \"$raw\", but must name a file inside the directory of dev.toml, relative to it.")
+    }
+    std.text.join(parts, "/")
+}
+
+/// A single line pattern that holds `{version}` exactly once.
+fn version_line_of(at: str, value: toml.Value) -> (str, str) fails { Invalid } {
+    let text = text_of(at, value)?
+    if text.contains("\n") || text.contains("\r") {
+        fail invalid(at, "must be a single line without line breaks.")
+    }
+    let parts = text.split(dev.version.PLACE)
+    if parts.len() != 2 {
+        fail invalid(at, "must hold ${dev.version.PLACE} exactly once, as in 'VERSION = \"${dev.version.PLACE}\"'.")
+    }
+    (parts[0].clone(), parts[1].clone())
+}
+
+/// One entry of `release.version`.
+// @mara implements REQ-RELEASE-VERSION
+fn version_source_of(at: str, value: toml.Value) -> VersionSource fails { Invalid } {
+    let form = "must be { extension = \"name\" } or { file = \"path\", line = \"...{version}...\" }."
+    let .Table(entries) = value else { fail invalid(at, form) }
+    let extension: Option<str> = .None
+    let file: Option<str> = .None
+    let line: Option<(str, str)> = .None
+    for entry in entries {
+        let here = "$at.${entry.key}"
+        match entry.key {
+            "extension" => {
+                let name = text_of(here, entry.value)?
+                check_extension_name(here, name)?
+                extension = .Some(name)
+            }
+            "file" => file = .Some(version_path_of(here, entry.value)?),
+            "line" => line = .Some(version_line_of(here, entry.value)?),
+            _ => fail unknown_key(at, entry.key, "extension, file, line"),
+        }
+    }
+    if extension is .Some(name) {
+        if file.is_some() || line.is_some() {
+            fail invalid(at, "cannot combine extension with file or line. Use either { extension = \"name\" } or { file = \"path\", line = \"...\" }.")
+        }
+        return .Extension { name }
+    }
+    let .Some(path) = file else {
+        if line.is_some() { fail invalid(at, "has line but no file. Add file = \"path\".") }
+        fail invalid(at, form)
+    }
+    let .Some((before, after)) = line else {
+        fail invalid(at, "has file but no line. Add line = 'VERSION = \"{version}\"'.")
+    }
+    .FileLine { file: path, before, after }
+}
+
+/// One version source or a non-empty list of them.
+// @mara implements REQ-RELEASE-VERSION
+fn version_sources_of(at: str, value: toml.Value) -> Vec<VersionSource> fails { Invalid } {
+    if value is .Table(_) { return [version_source_of(at, value)?] }
+    let .Array(items) = value else {
+        fail invalid(at, "must be { extension = \"name\" }, { file = \"path\", line = \"...\" }, or a list of them.")
+    }
+    if items.is_empty() { fail invalid(at, "is an empty list. Add a version source, or remove the key.") }
+    let sources: Vec<VersionSource> = []
+    for item in items { sources.push(version_source_of("an entry of $at", item)?) }
+    sources
+}
 
 /// The `[release]` section.
 // @mara implements REQ-RELEASE-SECTION
+// @mara implements REQ-RELEASE-VERSION
 fn release_of(value: toml.Value) -> Release fails { Invalid } {
-    let .Table(entries) = value else { fail invalid("release", "must be a table. Write [release], and tag and read_version below it.") }
+    let .Table(entries) = value else { fail invalid("release", "must be a table. Write [release], and tag and version or read_version below it.") }
     let tag: Option<dev.version.Pattern> = .None
+    let version: Option<Vec<VersionSource>> = .None
     let read_version: Vec<Command> = []
     let set_version: Vec<Command> = []
     let publish: Vec<Command> = []
@@ -297,6 +380,7 @@ fn release_of(value: toml.Value) -> Release fails { Invalid } {
                 let text = text_of(here, entry.value)?
                 tag = .Some(dev.version.Pattern.parse(text) catch { dev.version.Invalid { problem } => fail invalid(here, problem) })
             }
+            "version" => version = .Some(version_sources_of(here, entry.value)?),
             "read_version" => read_version = commands_of(here, entry.value)?,
             "set_version" => set_version = commands_of(here, entry.value)?,
             "publish" => publish = commands_of(here, entry.value)?,
@@ -306,10 +390,21 @@ fn release_of(value: toml.Value) -> Release fails { Invalid } {
         }
     }
     let .Some(pattern) = tag else { fail invalid("release", "has no tag. Add tag = \"v{version}\".") }
-    if read_version.is_empty() { fail invalid("release", "has no read_version. Add a command that prints the version in the manifest.") }
-    if !set_version.is_empty() && !takes_version(set_version) { fail invalid("release.set_version", "has no {version}, so it could not learn the version. Add {version} where the command takes it.") }
+    let spec = match version {
+        .Some(items) => {
+            if !read_version.is_empty() || !set_version.is_empty() {
+                fail invalid("release.version", "cannot be combined with read_version or set_version. Use version, or read_version and set_version.")
+            }
+            VersionSpec.Sources { items }
+        }
+        .None => {
+            if read_version.is_empty() { fail invalid("release", "has no version or read_version. Add version = { ... } or read_version = \"...\".") }
+            if !set_version.is_empty() && !takes_version(set_version) { fail invalid("release.set_version", "has no {version}, so it could not learn the version. Add {version} where the command takes it.") }
+            VersionSpec.Commands { read: read_version, set: set_version }
+        }
+    }
     if assets.contains("") { fail invalid("release.assets", "has an empty entry. Name a file, or remove the entry.") }
-    Release { tag: pattern, read_version, set_version, publish, assets }
+    Release { tag: pattern, version: spec, publish, assets }
 }
 
 fn takes_version(commands: Vec<Command>) -> bool {
@@ -362,7 +457,7 @@ fn refused_of(value: toml.Value) -> Vec<Command> fails { Invalid } {
 fn check_extensions(value: toml.Value) fails { Invalid } {
     for entry in extensions_of(value)? {
         check_name("extension", "[extension]", entry.key)?
-        if entry.key.contains("/") || is_own_command(entry.key) { fail invalid("extension.${entry.key}", "cannot be the name of an extension. It is a command of dev or has a \"/\".") }
+        check_extension_name("extension.${entry.key}", entry.key)?
         let _ = extension_of(entry.key, entry.value)?
     }
 }

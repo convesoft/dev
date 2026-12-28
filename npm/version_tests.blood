@@ -1,0 +1,48 @@
+namespace npm
+
+// @mara verifies REQ-NPM-VERSION
+test "edits package.json version without altering formatting, order or escapes" {
+    let raw = "{\r\n    \"name\": \"demo\",\r\n    \"private\": true,\r\n    \"version\":   \"0.1.0\",\r\n    \"scripts\": { \"version\": \"exit 99\" },\r\n    \"nested\": { \"version\": \"9.9.9\" },\r\n    \"num\": 1.50\r\n}\r\n"
+    let updated = edit_package_json("package.json", raw, "0.2.0-rc.1")?
+    assert updated == "{\r\n    \"name\": \"demo\",\r\n    \"private\": true,\r\n    \"version\":   \"0.2.0-rc.1\",\r\n    \"scripts\": { \"version\": \"exit 99\" },\r\n    \"nested\": { \"version\": \"9.9.9\" },\r\n    \"num\": 1.50\r\n}\r\n"
+    // Idempotent when already at the target version.
+    assert edit_package_json("package.json", updated, "0.2.0-rc.1")? == updated
+
+    // Escaped key name is still recognized.
+    let escaped = "{\"ver\\u0073ion\": \"1.0.0\"}\n"
+    assert edit_package_json("package.json", escaped, "1.0.1")? == "{\"ver\\u0073ion\": \"1.0.1\"}\n"
+}
+
+// @mara verifies REQ-NPM-VERSION
+test "edits package-lock.json v1 and v3 root versions without touching dependencies" {
+    let lock_v3 = "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\",\n  \"lockfileVersion\": 3,\n  \"packages\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"version\": \"0.1.0\"\n    },\n    \"node_modules/other\": {\n      \"version\": \"0.1.0\"\n    }\n  }\n}\n"
+    let updated_v3 = edit_lockfile_json("package-lock.json", lock_v3, "0.2.0")?
+    let expected_v3 = "{\n  \"name\": \"demo\",\n  \"version\": \"0.2.0\",\n  \"lockfileVersion\": 3,\n  \"packages\": {\n    \"\": {\n      \"name\": \"demo\",\n      \"version\": \"0.2.0\"\n    },\n    \"node_modules/other\": {\n      \"version\": \"0.1.0\"\n    }\n  }\n}\n"
+    assert updated_v3 == expected_v3
+
+    let lock_v1 = "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\",\n  \"lockfileVersion\": 1,\n  \"dependencies\": {\n    \"other\": { \"version\": \"0.1.0\" }\n  }\n}\n"
+    let updated_v1 = edit_lockfile_json("package-lock.json", lock_v1, "0.2.0")?
+    let expected_v1 = "{\n  \"name\": \"demo\",\n  \"version\": \"0.2.0\",\n  \"lockfileVersion\": 1,\n  \"dependencies\": {\n    \"other\": { \"version\": \"0.1.0\" }\n  }\n}\n"
+    assert updated_v1 == expected_v1
+}
+
+// @mara verifies REQ-NPM-VERSION
+test "refuses malformed, missing, non-string or duplicate version fields in json" {
+    for bad in [
+        "not json",
+        "[]",
+        "{\"name\": \"demo\"}",
+        "{\"version\": 123}",
+        "{\"version\": \"0.1.0\", \"version\": \"0.2.0\"}",
+    ] {
+        assert (try edit_package_json("package.json", bad, "1.0.0")).is_err()
+    }
+    for bad_lock in [
+        "{}",
+        "{\"version\": 1}",
+        "{\"packages\": []}",
+        "{\"packages\": {\"\": {\"version\": null}}}",
+    ] {
+        assert (try edit_lockfile_json("package-lock.json", bad_lock, "1.0.0")).is_err()
+    }
+}

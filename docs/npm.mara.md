@@ -367,7 +367,7 @@ Only the checked package in this version can run install scripts. No setting of 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NPM-VERSION |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 

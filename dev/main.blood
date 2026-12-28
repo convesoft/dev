@@ -122,14 +122,16 @@ pub fn main() -> u8 {
                     show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
                 },
                 .ReleaseApply { want, dry_run } => {
-                    let plan = dev.release.plan(release_config()?, want, true)?
+                    let config = release_config()?
+                    let plan = dev.release.plan(config, want, true)?
                     let .Next { release } = plan.outcome else {
                         std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
                         return 0
                     }
                     // @mara implements REQ-RELEASE-DRY-RUN
-                    if dry_run { return show(dev.preview.text(release.apply)) }
-                    dev.release.apply(release)?
+                    if dry_run { return show(dev.release.show_apply(release)) }
+                    let section = dev.release.section(config)?
+                    dev.release.apply(config, section, release)?
                     show("wrote version ${release.version}")
                 },
                 .ReleasePublish { args, dry_run } => {

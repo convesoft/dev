@@ -156,9 +156,9 @@ pub fn release() -> str {
     Release this repository, as [release] in dev.toml declares it.
 
       plan     Show the version, the notes, and every command that writes and publishes the version.
-               It runs only read_version and changes nothing.
-      apply    Run set_version with the same version, and check it with read_version. Commit the
-               result yourself, for example for a pull request.
+               It only reads the version and changes nothing.
+      apply    Write the planned version through version or set_version, and check that it matches.
+               Commit the result yourself, for example for a pull request.
       publish  Release the version in the manifest: push its tag, run publish, and create the GitHub
                release with its notes and files. If that release is finished, it changes nothing.
 
@@ -182,7 +182,7 @@ pub fn release() -> str {
                          On npm, dev npm publish gives every label the tag next, or old if next is on
                          a higher version
       --json             Print the plan as JSON
-      --dry-run          Check everything and print the commands, but run none except read_version
+      --dry-run          Check everything and print what would run or change, without changing anything
       -- ARGUMENT...     Pass these arguments to the publish command
 
     Examples:

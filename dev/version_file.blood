@@ -1,0 +1,367 @@
+/// Reads and updates versions declared by `{ file = "<path>", line = "<text>" }` in `[release].version`.
+namespace dev.version_file
+
+/// A single file-line rule matching `before + <version> + after` in `file`.
+@derive(std.Eq, std.Show)
+pub struct Rule { pub file: str, pub before: str, pub after: str }
+
+/// One matched version occurrence in a file, with exact byte offsets `[start..end)` of the version text.
+@derive(std.Eq, std.Show)
+pub struct Match { pub version: semver.Version, pub start: u64, pub end: u64, pub line: u64 }
+
+/// A byte-range replacement in one UTF-8 file.
+struct SpanEdit { start: u64, end: u64, replacement: str }
+
+/// A pending atomic write to a file on disk.
+pub struct PendingWrite { target: str, original: str, content: str, mode: u32 }
+
+/// A signal arrived while staging or committing version files (after any staged temp files were removed).
+@derive(Copy)
+pub struct Cancelled { pub signal: i32, pub committed: bool }
+
+/// A staged temporary file ready to rename onto `target`.
+struct StagedWrite { tmp: str, target: str, original: str, content: str, mode: u32 }
+
+fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
+
+/// Advances `pos` past one UTF-8 character in `text`.
+fn next_char_pos(text: str, pos: u64) -> u64 {
+    let next = pos + 1
+    while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+    next
+}
+
+/// Finds every occurrence of `rule.before + <semver> + rule.after` in `line_text` (which has no `\r` or `\n`).
+fn match_line(rule: Rule, line_text: str, line_start: u64, line_num: u64, mut found: Vec<Match>) fails { dev.version.Refused } {
+    let starts: Vec<u64> = []
+    if rule.before.is_empty() {
+        starts.push(0)
+    } else {
+        let pos: u64 = 0
+        while pos <= line_text.len() {
+            let at = line_text.find_from(rule.before, pos) catch { NotFound { .. } => break }
+            starts.push(at + rule.before.len())
+            if at >= line_text.len() { break }
+            pos = next_char_pos(line_text, at)
+        }
+    }
+    for v_start in starts {
+        let ends: Vec<u64> = []
+        if rule.after.is_empty() {
+            ends.push(line_text.len())
+        } else {
+            let pos = v_start
+            while pos <= line_text.len() {
+                let at = line_text.find_from(rule.after, pos) catch { NotFound { .. } => break }
+                ends.push(at)
+                if at >= line_text.len() { break }
+                pos = next_char_pos(line_text, at)
+            }
+        }
+        for v_end in ends {
+            if v_end <= v_start { continue }
+            let candidate = line_text[v_start..v_end].clone()
+            let parsed = dev.version.read(candidate) catch {
+                dev.version.TooHigh {} => fail refused("${rule.file} (line $line_num): the version $candidate ${dev.version.TOO_HIGH}")
+            }
+            if parsed is .Some(version) {
+                found.push(Match { version, start: line_start + v_start, end: line_start + v_end, line: line_num })
+            }
+        }
+    }
+}
+
+/// Finds `rule.before + <version> + rule.after` in `text`. Fails unless it occurs exactly once.
+// @mara implements REQ-RELEASE-VERSION
+pub fn find_in_text(rule: Rule, text: str) -> Match fails { dev.version.Refused } {
+    let found: Vec<Match> = []
+    let line_start: u64 = 0
+    let line_num: u64 = 1
+    let i: u64 = 0
+    while i <= text.len() {
+        let is_end = i == text.len()
+        if !is_end && text.byte(i) != '\n' {
+            i += 1
+            continue
+        }
+        if is_end && line_start == text.len() { break }
+        let content_end = i
+        if content_end > line_start && text.byte(content_end - 1) == '\r' { content_end -= 1 }
+        let line_text = text[line_start..content_end].clone()
+        match_line(rule, line_text, line_start, line_num, mut found)?
+        line_start = i + 1
+        line_num += 1
+        i += 1
+    }
+    let pattern = "${rule.before}${dev.version.PLACE}${rule.after}"
+    if found.is_empty() {
+        fail refused("${rule.file}: found no version matching ${dev.call.to_shell([pattern])}")
+    }
+    if found.len() > 1 {
+        let lines: Vec<str> = ["${m.line}" for m in found]
+        fail refused("${rule.file}: found ${found.len()} versions matching ${dev.call.to_shell([pattern])} (lines ${std.text.join(lines, ", ")}), expected 1")
+    }
+    found[0].clone()
+}
+
+/// Resolves `file` relative to `root`, verifying it is a regular file whose canonical path stays inside `root`.
+fn resolve_file(root: str, file: str) -> str needs { std.sys.Fs } fails { dev.version.Refused } {
+    let full = std.path.join(root, file)
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full)) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot read $file: $kind")
+    }
+    if stat.kind != .File { fail refused("cannot read $file: it is not a regular file") }
+    let canon_root = std.sys.Fs.resolve(root) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot resolve $root: $kind")
+    }
+    let canon_file = std.sys.Fs.resolve(full) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot resolve $file: $kind")
+    }
+    let prefix = if canon_root == "/" { "/" } else { "$canon_root/" }
+    if !canon_file.starts_with(prefix) {
+        fail refused("$file leads outside the directory of dev.toml")
+    }
+    canon_file
+}
+
+/// Reads UTF-8 text from a resolved regular file path.
+fn read_text(file: str, target: str) -> str needs { std.sys.Fs } fails { dev.version.Refused } {
+    std.sys.Fs.read_text(target) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot read $file: $kind")
+        std.Malformed { .. } => fail refused("$file is not valid UTF-8")
+    }
+}
+
+/// Applies non-overlapping byte-span edits to `text`, splicing from end to start.
+fn apply_edits(file: str, text: str, edits: Vec<SpanEdit>) -> str fails { dev.version.Refused } {
+    if edits.is_empty() { return text.clone() }
+    let sorted = edits.clone()
+    sorted.sort_by { a, b =>
+        if a.start > b.start { Ordering.Less } else if a.start < b.start { Ordering.Greater } else { Ordering.Equal }
+    }
+    let out = text.clone()
+    let prev_start = text.len()
+    for edit in sorted {
+        if edit.end > prev_start || edit.start > edit.end {
+            fail refused("$file: two entries in [release].version match the same text")
+        }
+        let before = out[0..edit.start].clone()
+        let after = out[edit.end..out.len()].clone()
+        out = "$before${edit.replacement}$after"
+        prev_start = edit.start
+    }
+    out
+}
+
+/// Returns the POSIX permission bits (`0o777`) of `path`, or `0o644` when unset.
+fn file_mode(file: str, path: str) -> u32 needs { std.sys.Fs } fails { dev.version.Refused } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot inspect $file: $kind")
+    }
+    let bits = (stat.mode & 0o777u16).to_u32()
+    if bits == 0 { 0o644 } else { bits }
+}
+
+/// Writes `content` to a new exclusive file `tmp` with exact permission bits `mode`.
+fn create_staged_file(tmp: str, content: str, mode: u32) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused } {
+    let usual = dev.process.Libc.umask(0)
+    defer { let _ = dev.process.Libc.umask(usual) }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, mode) catch {
+        std.sys.IoError { kind, .. } => fail refused("cannot write $tmp: $kind")
+    }
+    let bytes = std.bytes.of_str(content)
+    std.sys.Fs.write_all(fd, bytes) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.remove(tmp) ?? ()
+            fail refused("cannot write $tmp: $kind")
+        }
+    }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove(tmp) ?? ()
+            fail refused("cannot close $tmp: $kind")
+        }
+    }
+}
+
+fn cleanup_staged(staged: Vec<StagedWrite>) needs { std.sys.Fs } {
+    for item in staged { std.sys.Fs.remove(item.tmp) ?? () }
+}
+
+/// Restores every file in `writes` back to its `original` content only if the file still matches
+/// what `apply` wrote (`content`), returning any target paths whose restoration failed or was
+/// skipped to avoid discarding concurrent edits.
+// @mara implements REQ-RELEASE-VERSION
+pub fn rollback_writes(writes: Vec<PendingWrite>) -> Vec<str> needs { std.sys.Fs, dev.process.Libc } {
+    let failed: Vec<str> = []
+    if writes.is_empty() { return failed }
+    let pid = dev.process.Libc.getpid()
+    for k in 0..writes.len() {
+        let prev = writes[k].clone()
+        let current = std.sys.Fs.read_text(prev.target) catch {
+            std.sys.IoError { .. } => {
+                failed.push(prev.target.clone())
+                continue
+            }
+            std.Malformed { .. } => {
+                failed.push("${prev.target} (modified concurrently)")
+                continue
+            }
+        }
+        if current != prev.content {
+            failed.push("${prev.target} (modified concurrently)")
+            continue
+        }
+        let back_dir = std.path.parent(prev.target) ?? "."
+        let back_tmp = std.path.join(back_dir, ".dev-version.rollback.$pid.$k")
+        let ok = try {
+            create_staged_file(back_tmp, prev.original, prev.mode)?
+            std.sys.Fs.rename(back_tmp, prev.target) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Fs.remove(back_tmp) ?? ()
+                    fail refused("")
+                }
+            }
+            true
+        } catch { dev.version.Refused { .. } => false }
+        if !ok { failed.push(prev.target.clone()) }
+    }
+    failed
+}
+
+/// Stages every modified file and atomically renames them into place, checking for cancellation
+/// before each stage and before committing, and always cleaning up staged temp files before
+/// reporting `Cancelled`. Rolls back earlier files on rename failure.
+// @mara implements REQ-RELEASE-VERSION
+pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused, Cancelled } {
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal, committed: false } }
+    if writes.is_empty() { return }
+    let pid = dev.process.Libc.getpid()
+    let staged: Vec<StagedWrite> = []
+    for i in 0..writes.len() {
+        if dev.process.arrived(signals) is .Some(received) {
+            cleanup_staged(staged)
+            fail Cancelled { signal: received.signal, committed: false }
+        }
+        let w = writes[i].clone()
+        let dir = std.path.parent(w.target) ?? "."
+        let tmp = std.path.join(dir, ".dev-version.tmp.$pid.$i")
+        create_staged_file(tmp, w.content, w.mode) catch {
+            dev.version.Refused { message } => {
+                cleanup_staged(staged)
+                fail refused(message)
+            }
+        }
+        staged.push(StagedWrite { tmp, target: w.target, original: w.original, content: w.content, mode: w.mode })
+    }
+    if dev.process.arrived(signals) is .Some(received) {
+        cleanup_staged(staged)
+        fail Cancelled { signal: received.signal, committed: false }
+    }
+    let applied: Vec<PendingWrite> = []
+    for i in 0..staged.len() {
+        let item = staged[i].clone()
+        std.sys.Fs.rename(item.tmp, item.target) catch {
+            std.sys.IoError { kind, .. } => {
+                for j in i..staged.len() { std.sys.Fs.remove(staged[j].tmp) ?? () }
+                let rollback_failed = rollback_writes(applied)
+                if !rollback_failed.is_empty() {
+                    fail refused("cannot replace ${item.target}: $kind; rollback also failed for ${std.text.join(rollback_failed, ", ")}")
+                }
+                fail refused("cannot replace ${item.target}: $kind")
+            }
+        }
+        applied.push(PendingWrite { target: item.target, original: item.original, content: item.content, mode: item.mode })
+    }
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal, committed: true } }
+}
+
+/// One grouped target file with all `(declaration_index, rule)` entries that update it.
+struct FileGroup { target: str, label: str, rules: Vec<(u64, Rule)> }
+
+/// Reads every `FileLine` entry in `sources` and verifies that all rules targeting the same file
+/// match non-overlapping spans, returning `(label, version)` in exact declaration order.
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_file_versions(root: str, sources: Vec<dev.config.VersionSource>) -> Vec<(str, semver.Version)> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups: Vec<FileGroup> = []
+    let count: u64 = 0
+    for source in sources {
+        let .FileLine { file, before, after } = source else { continue }
+        let target = resolve_file(root, file)?
+        let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
+        let idx = count
+        count += 1
+        let placed = for i in 0..groups.len() {
+            if groups[i].target == target {
+                groups[i].rules.push((idx, rule.clone()))
+                break true
+            }
+        } else { false }
+        if !placed {
+            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
+        }
+    }
+    let ordered: Vec<(u64, str, semver.Version)> = []
+    for group in groups {
+        let original = read_text(group.label, group.target)?
+        let edits: Vec<SpanEdit> = []
+        for (idx, rule) in group.rules {
+            let found = find_in_text(rule, original)?
+            edits.push(SpanEdit { start: found.start, end: found.end, replacement: "" })
+            ordered.push((idx, rule.file.clone(), found.version))
+        }
+        let _ = apply_edits(group.label, original, edits)?
+    }
+    ordered.sort_by { a, b =>
+        let (ia, _, _) = a
+        let (ib, _, _) = b
+        if ia < ib { Ordering.Less } else if ia > ib { Ordering.Greater } else { Ordering.Equal }
+    }
+    [(label.clone(), ver.clone()) for (_, label, ver) in ordered]
+}
+
+/// Computes and validates all `FileLine` replacements in memory without writing to disk.
+// @mara implements REQ-RELEASE-VERSION
+pub fn prepare_file_versions(root: str, sources: Vec<dev.config.VersionSource>, next: semver.Version) -> Vec<PendingWrite> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups: Vec<FileGroup> = []
+    let count: u64 = 0
+    for source in sources {
+        let .FileLine { file, before, after } = source else { continue }
+        let target = resolve_file(root, file)?
+        let rule = Rule { file: file.clone(), before: before.clone(), after: after.clone() }
+        let idx = count
+        count += 1
+        let placed = for i in 0..groups.len() {
+            if groups[i].target == target {
+                groups[i].rules.push((idx, rule.clone()))
+                break true
+            }
+        } else { false }
+        if !placed {
+            groups.push(FileGroup { target, label: file.clone(), rules: [(idx, rule)] })
+        }
+    }
+    let next_str = next.to_str()
+    let writes: Vec<PendingWrite> = []
+    for group in groups {
+        let original = read_text(group.label, group.target)?
+        let edits: Vec<SpanEdit> = []
+        for (_, rule) in group.rules {
+            let found = find_in_text(rule, original)?
+            edits.push(SpanEdit { start: found.start, end: found.end, replacement: next_str.clone() })
+        }
+        let updated = apply_edits(group.label, original, edits)?
+        // Self-check: every rule must now find `next` uniquely in the updated text.
+        for (_, rule) in group.rules {
+            let check = find_in_text(rule, updated)?
+            if check.version != next {
+                fail refused("failed to update version to $next in ${group.label}")
+            }
+        }
+        if updated != original {
+            writes.push(PendingWrite { target: group.target.clone(), original, content: updated, mode: file_mode(group.label, group.target)? })
+        }
+    }
+    writes
+}
