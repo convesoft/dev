@@ -2,6 +2,8 @@
 import json
 import os
 import pathlib
+import signal
+import subprocess
 
 from support import DevTest, commit, git
 
@@ -555,4 +557,169 @@ run = "true"
         write_file("broken/dev.toml", "not valid toml =\n")
         ok_scoped = self.call("t", "--project", "p")
         self.assertEqual((ok_scoped.returncode, ok_scoped.stdout), (0, "ok\n"), ok_scoped.stderr)
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-DRY-RUN
+    def test_apply_preflight_diagnostics_cancellation_and_output_failure(self):
+        # 1. Cross-release FileLine edits whose combined result invalidates another release's rule
+        # are refused before writing (both directions, dry-run and real apply).
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "p/SHARED", line = "r={version} p=2.0.0" }
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+version = { file = "SHARED", line = "p={version}" }
+""",
+        )
+        write_file("p/SHARED", "r=1.0.0 p=2.0.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        git("tag", "p-v2.0.0")
+        write_file("root.txt", "1\n")
+        write_file("p/f.txt", "1\n")
+        commit("fix: both")
+        self.assertIn("conflict on a version file", self.refused("apply", "--dry-run", "--root", "--project", "p"))
+        self.assertIn("conflict on a version file", self.refused("apply", "--root", "--project", "p"))
+        self.assertEqual(pathlib.Path("p/SHARED").read_text(), "r=1.0.0 p=2.0.0\n")
+        # Reversed dependency direction too.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "p/SHARED", line = "r={version} " }
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+version = { file = "SHARED", line = "r=1.0.0 p={version}" }
+""",
+        )
+        self.assertIn("conflict on a version file", self.refused("apply", "--dry-run", "--root", "--project", "p"))
+        self.assertIn("conflict on a version file", self.refused("apply", "--root", "--project", "p"))
+        self.assertEqual(pathlib.Path("p/SHARED").read_text(), "r=1.0.0 p=2.0.0\n")
+
+        # 2. Missing writer program in a later release is refused in preflight (127) BEFORE earlier
+        # releases write anything, in both dry-run and real apply, without false attribution.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "cat VERSION"\nset_version = "no-such-writer-prog {version}"\n')
+        write_file("p/VERSION", "2.0.0\n")
+        dry_miss = self.call("release", "apply", "--dry-run", "--root", "--project", "p")
+        self.assertEqual(dry_miss.returncode, 127)
+        self.assertIn("cannot find the program no-such-writer-prog", dry_miss.stderr)
+        real_miss = self.call("release", "apply", "--root", "--project", "p")
+        self.assertEqual(real_miss.returncode, 127)
+        self.assertIn("cannot find the program no-such-writer-prog", real_miss.stderr)
+        self.assertNotIn("may already have changed files", real_miss.stderr)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+
+        # 3. Single set_version that modifies a file and exits 23 warns about its possible changes
+        # AND names earlier completed releases.
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo $1 > VERSION; exit 23' _ {version}"
+""",
+        )
+        fail23 = self.call("release", "apply", "--root", "--project", "p")
+        self.assertEqual(fail23.returncode, 23, fail23.stdout + fail23.stderr)
+        self.assertIn("p: set_version may already have changed files; check git diff", fail23.stderr)
+        self.assertIn("earlier releases were already updated before release p-v{version} (p) failed: release v{version} (root) (1.0.1)", fail23.stderr)
+
+        # 4. Single set_version that exits 0 while modifying a side file and leaving read_version
+        # unchanged still warns about possible file changes.
+        write_file("p/VERSION", "2.0.0\n")
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo touched > COPY' _ {version}"
+""",
+        )
+        noop_side = self.call("release", "apply", "--project", "p")
+        self.assertEqual(noop_side.returncode, 2, noop_side.stdout + noop_side.stderr)
+        self.assertIn("p: set_version may already have changed files; check git diff", noop_side.stderr)
+        self.assertIn("set_version did not write version 2.0.1", noop_side.stderr)
+
+        # 5. Cancellation:
+        # (a) SIGTERM during an active writer says "while running ... (files may have changed)"
+        #     rather than falsely claiming it updated the version.
+        # (b) SIGINT during the second release prints earlier updated releases BEFORE re-raising.
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/VERSION", "2.0.0\n")
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo ready >&2; exec sleep 30' _ {version}"
+""",
+        )
+        proc = subprocess.Popen(
+            [self.dev, "release", "apply", "--project", "p"],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc.stderr.readline(), "ready\n")
+        proc.terminate()
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+        self.assertEqual(out, "")
+        self.assertIn("while running p: set_version for version 2.0.1 (files may have changed); check git diff", err)
+        self.assertNotIn("after updating p: set_version", err)
+
+        proc2 = subprocess.Popen(
+            [self.dev, "release", "apply", "--root", "--project", "p"],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+        )
+        self.assertEqual(proc2.stderr.readline(), "ready\n")
+        proc2.send_signal(signal.SIGINT)
+        out2, err2 = proc2.communicate(timeout=10)
+        self.assertEqual(proc2.returncode, -signal.SIGINT)
+        self.assertIn("earlier releases were already updated before cancellation: release v{version} (root) (1.0.1); check git diff", err2)
+        self.assertIn("while running p: set_version for version 2.0.1 (files may have changed); check git diff", err2)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.1\n")
+
+        # 6. Output failure (stdout -> /dev/full) exits 1 with an accurate diagnostic naming the
+        # updated release, never "cannot read the current directory".
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/VERSION", "2.0.0\n")
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        with open("/dev/full", "wb") as full:
+            res_full = subprocess.run(
+                [self.dev, "release", "apply", "--root", "--project", "p"],
+                cwd=self.root,
+                stdout=full,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        self.assertEqual(res_full.returncode, 1, res_full.stderr)
+        self.assertIn("cannot write the output", res_full.stderr)
+        self.assertIn("release v{version} (root) (1.0.1)", res_full.stderr)
+        self.assertNotIn("cannot read the current directory", res_full.stderr)
 

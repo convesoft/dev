@@ -264,26 +264,34 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
     }
 }
 
-/// Checks that no two selected releases being written overlap on a version file or share the same
-/// `(dir, extension)` pair. Never runs commands of unselected releases.
+/// Checks that no two selected releases being written conflict on a version file (overlapping spans
+/// OR combined replacements invalidating each other's rules) or share the same `(dir, extension)`.
+/// Never runs commands of unselected releases.
 fn check_cross_group_writes(items: Vec<GroupPlan>) needs { std.sys.Fs } fails { dev.version.Refused } {
-    let active: Vec<GroupPlan> = [item.clone() for item in items if item.plan.outcome is .Next { .. }]
+    let active: Vec<(dev.release_groups.Group, semver.Version)> = []
+    for item in items {
+        if item.plan.outcome is .Next { release } {
+            active.push((item.group.clone(), release.version.clone()))
+        }
+    }
     if active.len() <= 1 { return }
+    let combined: Vec<dev.version_file.CombinedEntry> = []
+    for (g, next) in active {
+        for s in scoped_file_sources(g) {
+            combined.push(dev.version_file.CombinedEntry { dir: s.dir.clone(), label_prefix: s.label_prefix.clone(), sources: s.sources.clone(), next: next.clone() })
+        }
+    }
+    if !combined.is_empty() {
+        dev.version_file.check_combined_file_edits(combined) catch {
+            dev.version.Refused { message } => fail refused("selected releases conflict on a version file: $message. Give them separate version files or the same tag")
+        }
+    }
     for i in 0..active.len() {
-        let a = active[i].group
+        let (a, _) = active[i]
         let a_heading = dev.release_groups.header(a)
-        let a_files = scoped_file_sources(a)
         for j in i + 1..active.len() {
-            let b = active[j].group
+            let (b, _) = active[j]
             let b_heading = dev.release_groups.header(b)
-            let combined: Vec<dev.version_file.ScopedSources> = []
-            for s in a_files { combined.push(s.clone()) }
-            for s in scoped_file_sources(b) { combined.push(s.clone()) }
-            if !combined.is_empty() {
-                let _ = dev.version_file.check_scoped_versions(combined) catch {
-                    dev.version.Refused { message } => fail refused("$a_heading and $b_heading conflict on a version file: $message. Give them separate version files or the same tag")
-                }
-            }
             for ao in a.versions {
                 let .Sources { items: asrcs } = ao.spec else { continue }
                 for asrc in asrcs {

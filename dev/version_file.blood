@@ -22,6 +22,62 @@ pub struct ScopedSources {
     pub sources: Vec<dev.config.VersionSource>,
 }
 
+/// One release group's file-line sources paired with its planned next version, for checking
+/// combined cross-release edits on shared files before writing.
+pub struct CombinedEntry {
+    pub dir: str,
+    pub label_prefix: str,
+    pub sources: Vec<dev.config.VersionSource>,
+    pub next: semver.Version,
+}
+
+/// One canonical target file with rules from one or more release groups, each carrying its target version.
+struct CombinedFileGroup {
+    target: str,
+    label: str,
+    rules: Vec<(Rule, semver.Version)>,
+}
+
+/// Validates that applying every entry's `FileLine` replacements together on shared files produces
+/// non-overlapping edits and leaves every rule uniquely matching its own planned `next` version.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-VERSION
+pub fn check_combined_file_edits(entries: Vec<CombinedEntry>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    let groups: Vec<CombinedFileGroup> = []
+    for entry in entries {
+        for source in entry.sources {
+            let .FileLine { file, before, after } = source else { continue }
+            let target = resolve_file(entry.dir, file)?
+            let display = if entry.label_prefix.is_empty() { file.clone() } else { "${entry.label_prefix}$file" }
+            let rule = Rule { file: display.clone(), before: before.clone(), after: after.clone() }
+            let placed = for i in 0..groups.len() {
+                if groups[i].target == target {
+                    groups[i].rules.push((rule.clone(), entry.next.clone()))
+                    break true
+                }
+            } else { false }
+            if !placed {
+                groups.push(CombinedFileGroup { target, label: display, rules: [(rule, entry.next.clone())] })
+            }
+        }
+    }
+    for group in groups {
+        let original = read_text(group.label, group.target)?
+        let edits: Vec<SpanEdit> = []
+        for (rule, next) in group.rules {
+            let found = find_in_text(rule, original)?
+            edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+        }
+        let updated = apply_edits(group.label, original, edits)?
+        for (rule, next) in group.rules {
+            let check = find_in_text(rule, updated)?
+            if check.version != next {
+                fail refused("combined version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+            }
+        }
+    }
+}
+
 /// A signal arrived while staging or committing version files (after any staged temp files were removed).
 @derive(Copy)
 pub struct Cancelled { pub signal: i32, pub committed: bool }

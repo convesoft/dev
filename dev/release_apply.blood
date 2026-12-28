@@ -14,22 +14,71 @@ struct WrittenExt {
     name: str,
 }
 
-fn owner_ext_read(repo_root: str, owner: dev.release_groups.VersionOwner, name: str) -> dev.plan.Step {
+priv fn owner_ext_read(repo_root: str, owner: dev.release_groups.VersionOwner, name: str) -> dev.plan.Step {
     let step = dev.plan.own(owner.dir, "read_version", [dev.config.Command { words: ["dev-$name", "version"] }], owner.env)
     step.root = repo_root.clone()
     step.project = owner.project.clone()
     step
 }
 
-fn owner_ext_write(repo_root: str, owner: dev.release_groups.VersionOwner, name: str, version: semver.Version) -> dev.plan.Step {
+priv fn owner_ext_write(repo_root: str, owner: dev.release_groups.VersionOwner, name: str, version: semver.Version) -> dev.plan.Step {
     let step = dev.plan.own(owner.dir, "set_version", [dev.config.Command { words: ["dev-$name", "version", version.to_str()] }], owner.env)
     step.root = repo_root.clone()
     step.project = owner.project.clone()
     step
 }
 
+/// Checks that every program needed by the planned `apply` steps exists before writing anything.
+priv fn check_apply_programs(wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { dev.execute.Stopped } {
+    let no_machine: Vec<dev.config.Variable> = []
+    for item in wp.items {
+        let .Next { release } = item.plan.outcome else { continue }
+        for step in release.apply {
+            for command in step.commands {
+                let missed = dev.execute.missing([command.words[0].clone()], step.env, no_machine, step.cwd)
+                if !missed.is_empty() {
+                    std.sys.Stdio.eprintln("dev: cannot find the program ${missed[0]}")
+                    fail dev.execute.Stopped { status: 127 }
+                }
+            }
+        }
+    }
+}
+
+/// Reports cancellation truthfully (including any earlier updated releases and distinguishing
+/// completed updates from an in-progress command) BEFORE restoring Ctrl-C disposition.
+priv fn finish_group_cancelled(
+    signals: dev.process.Signals,
+    status: u8,
+    interrupted: bool,
+    whole_repo: bool,
+    earlier_applied: Vec<str>,
+    completed: Vec<str>,
+    active: Option<str>,
+    version: semver.Version,
+) needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
+    if interrupted && !earlier_applied.is_empty() {
+        std.sys.Stdio.eprintln("dev: earlier releases were already updated before cancellation: ${std.text.join(earlier_applied, ", ")}; check git diff")
+    }
+    if whole_repo && !completed.is_empty() {
+        let touched = completed.clone()
+        if active is .Some(cur) && !touched.contains(cur) { touched.push(cur.clone()) }
+        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; check git diff and restore or repair the versions")
+    } else if !completed.is_empty() {
+        if active is .Some(cur) {
+            std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(completed, ", ")} to $version and while running $cur (files may have changed); check git diff")
+        } else {
+            std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(completed, ", ")} to $version; check git diff")
+        }
+    } else if active is .Some(cur) {
+        std.sys.Stdio.eprintln("dev: stopped by signal while running $cur for version $version (files may have changed); check git diff")
+    }
+    if interrupted { dev.process.interrupt(signals) }
+    fail dev.execute.Stopped { status }
+}
+
 /// Verifies every version owner in `group` now reads back `expected`.
-fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: dev.release_groups.Group, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+priv fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: dev.release_groups.Group, expected: semver.Version) -> VerifyOutcome needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let qualified = group.versions.len() > 1 || !group.whole_repo
     let file_versions = dev.version_file.check_scoped_versions(scoped_file_sources(group)) catch {
         dev.version.Refused { message } => return .Failed { message },
@@ -113,7 +162,7 @@ fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: de
 /// Restores `FileLine` files and `Extension` sources after a normal failure (never called after a
 /// signal, per REQ-SIGNALS). Never replays repository `set_version` commands; reports any
 /// `set_version` owners that already ran and may have left changes on disk.
-fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec<WrittenExt>, committed_files: Vec<dev.version_file.PendingWrite>, ran_cmds: Vec<str>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
+priv fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec<WrittenExt>, committed_files: Vec<dev.version_file.PendingWrite>, ran_cmds: Vec<str>, earlier_applied: Vec<str>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     let failed_files = dev.version_file.rollback_writes(committed_files)
     let reverted_exts: Vec<str> = []
     let failed_exts: Vec<str> = []
@@ -180,6 +229,9 @@ fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec
         std.sys.Stdio.eprintln("dev: ${std.text.join(ran_cmds, ", ")} may already have changed files; check git diff")
     }
     if cancelled is .Some((_, status, interrupted)) {
+        if interrupted && !earlier_applied.is_empty() {
+            std.sys.Stdio.eprintln("dev: earlier releases were already updated before cancellation: ${std.text.join(earlier_applied, ", ")}; check git diff")
+        }
         if interrupted { dev.process.interrupt(signals) }
         fail dev.execute.Stopped { status }
     }
@@ -191,7 +243,7 @@ fn recover_group(signals: dev.process.Signals, repo_root: str, written_exts: Vec
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 // @mara implements REQ-RELEASE-VERSION
-pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Release, earlier_applied: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     // Validate all file-line updates in memory across all owners (merged by canonical file) first.
     let scoped = scoped_file_sources(group)
     let _ = dev.version_file.prepare_scoped_versions(scoped, .Some(release.current.clone()), release.version)?
@@ -200,7 +252,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
     let qualified = group.versions.len() > 1 || !group.whole_repo
     let written_exts: Vec<WrittenExt> = []
     let ran_cmds: Vec<str> = []
-    let touched_labels: Vec<str> = []
+    let completed: Vec<str> = []
     for owner in group.versions {
         match owner.spec {
             .Commands { set, .. } => {
@@ -210,26 +262,18 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
                 let label = owner_source_label(owner, "set_version", qualified)
                 let ended = run_apply_step(signals, step)
                 if ended.stopped_by is .Some(sig) {
-                    let touched = touched_labels.clone()
-                    touched.push(label.clone())
                     let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
-                    finish_cancelled(signals, status, ended.interrupted, touched, release.version)?
+                    finish_group_cancelled(signals, status, ended.interrupted, group.whole_repo, earlier_applied, completed, .Some(label.clone()), release.version)?
                 }
                 if ended.status != 0 {
-                    if ended.missed is .Some(program) {
-                        std.sys.Stdio.eprintln("dev: cannot find the program $program")
-                    } else {
-                        std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status}")
-                    }
-                    // If the failing set_version ran at least one command, note it may have left changes.
-                    if ended.missed.is_none() && (set.len() > 1 || !ran_cmds.is_empty() || !written_exts.is_empty()) {
-                        ran_cmds.push(label.clone())
-                    }
-                    recover_group(signals, repo_root, written_exts, [], ran_cmds, release.current)?
+                    std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status}")
+                    // Preflight verified the program exists; a command that ran and failed may still have written files.
+                    ran_cmds.push(label.clone())
+                    recover_group(signals, repo_root, written_exts, [], ran_cmds, earlier_applied, release.current)?
                     fail dev.execute.Stopped { status: ended.status }
                 }
                 ran_cmds.push(label.clone())
-                touched_labels.push(label)
+                completed.push(label)
             }
             .Sources { items } => {
                 for item in items {
@@ -238,69 +282,63 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
                     let label = owner_source_label(owner, "extension $name", qualified)
                     let ended = run_apply_step(signals, step)
                     if ended.stopped_by is .Some(sig) {
-                        let touched = touched_labels.clone()
-                        touched.push(label.clone())
                         let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
-                        finish_cancelled(signals, status, ended.interrupted, touched, release.version)?
+                        finish_group_cancelled(signals, status, ended.interrupted, group.whole_repo, earlier_applied, completed, .Some(label.clone()), release.version)?
                     }
                     if ended.status != 0 {
-                        if ended.missed is .Some(program) {
-                            std.sys.Stdio.eprintln("dev: cannot find the program $program")
-                        } else {
-                            std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status} ($label may have left partial changes; check git diff)")
-                        }
-                        recover_group(signals, repo_root, written_exts, [], ran_cmds, release.current)?
+                        std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status} ($label may have left partial changes; check git diff)")
+                        recover_group(signals, repo_root, written_exts, [], ran_cmds, earlier_applied, release.current)?
                         fail dev.execute.Stopped { status: ended.status }
                     }
                     written_exts.push(WrittenExt { dir: owner.dir.clone(), env: owner.env.clone(), label: label.clone(), name: name.clone() })
-                    touched_labels.push(label)
+                    completed.push(label)
                 }
             }
         }
     }
     if dev.process.arrived(signals) is .Some(received) {
-        finish_cancelled(signals, 128 + received.signal.to_u8(), dev.process.is_interrupt(received.signal), touched_labels, release.version)?
+        finish_group_cancelled(signals, 128 + received.signal.to_u8(), dev.process.is_interrupt(received.signal), group.whole_repo, earlier_applied, completed, .None, release.version)?
     }
     // Re-prepare across all owners merged by canonical target, refusing concurrent edits.
     let all_writes = dev.version_file.prepare_scoped_versions(scoped, .Some(release.current.clone()), release.version) catch {
         dev.version.Refused { message } => {
-            recover_group(signals, repo_root, written_exts, [], ran_cmds, release.current)?
+            recover_group(signals, repo_root, written_exts, [], ran_cmds, earlier_applied, release.current)?
             fail refused(message)
         }
     }
     dev.version_file.commit_writes(signals, all_writes) catch {
         dev.version.Refused { message } => {
-            recover_group(signals, repo_root, written_exts, [], ran_cmds, release.current)?
+            recover_group(signals, repo_root, written_exts, [], ran_cmds, earlier_applied, release.current)?
             fail refused(message)
         }
         dev.version_file.Cancelled { signal, committed } => {
-            let touched = touched_labels.clone()
-            if committed { for u in release.file_updates { touched.push(u.file.clone()) } }
-            finish_cancelled(signals, 128 + signal.to_u8(), dev.process.is_interrupt(signal), touched, release.version)?
+            let done = completed.clone()
+            if committed { for u in release.file_updates { done.push(u.file.clone()) } }
+            finish_group_cancelled(signals, 128 + signal.to_u8(), dev.process.is_interrupt(signal), group.whole_repo, earlier_applied, done, .None, release.version)?
         }
     }
     match verify_group_versions(signals, repo_root, group, release.version) {
         .Matched => {}
         .Failed { message } => {
-            let single_noop = group.versions.len() == 1 && group.versions[0].spec is .Commands { .. } && message.ends_with("still prints ${release.current}")
-            if !single_noop { recover_group(signals, repo_root, written_exts, all_writes, ran_cmds, release.current)? }
+            recover_group(signals, repo_root, written_exts, all_writes, ran_cmds, earlier_applied, release.current)?
             fail refused(message)
         }
         .StepFailed { task, status } => {
             std.sys.Stdio.eprintln("dev: $task: failed with status $status")
-            recover_group(signals, repo_root, written_exts, all_writes, ran_cmds, release.current)?
+            recover_group(signals, repo_root, written_exts, all_writes, ran_cmds, earlier_applied, release.current)?
             fail dev.execute.Stopped { status }
         }
         .Cancelled { signal: _, status, interrupted } => {
-            let touched = touched_labels.clone()
-            for u in release.file_updates { touched.push(u.file.clone()) }
-            finish_cancelled(signals, status, interrupted, touched, release.version)?
+            let done = completed.clone()
+            for u in release.file_updates { done.push(u.file.clone()) }
+            finish_group_cancelled(signals, status, interrupted, group.whole_repo, earlier_applied, done, .None, release.version)?
         }
     }
 }
 
-/// Validates selection and plans `dev release apply` for `workspace`.
-/// Refuses to start at the root without an explicit selection when there are several releases.
+/// Validates selection, cross-release direct-file edits, and required writer programs for
+/// `dev release apply` before writing anything. Refuses to start at the root without an explicit
+/// selection when there are several releases.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-DRY-RUN
 // @mara implements REQ-RELEASE-OWN-VERSION
@@ -311,7 +349,9 @@ pub fn plan_apply_workspace(workspace: dev.projects.Workspace, selection: dev.re
         let lines = ["  ${dev.release_groups.header(g)}" for g in groups]
         fail refused("there are ${groups.len()} releases; choose one with --root or --project NAME:\n${std.text.join(lines, "\n")}")
     }
-    plan_workspace(workspace, selection, want, true)?
+    let wp = plan_workspace(workspace, selection, want, true)?
+    check_apply_programs(wp)?
+    wp
 }
 
 /// Renders `--dry-run` output for `dev release apply`.
@@ -335,18 +375,23 @@ pub fn show_apply_workspace(wp: WorkspacePlan) -> str {
 }
 
 /// Executes `apply` across every selected release in `wp`, reporting completed releases on stdout
-/// and naming earlier updated releases on stderr if a later release fails.
+/// and naming earlier updated releases on stderr if a later release or stdout write fails.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-OWN-VERSION
-pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs, std.sys.IoError } {
+pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     if wp.single_repo && wp.items.len() == 1 {
         let plan = wp.items[0].plan
         let .Next { release } = plan.outcome else {
             std.sys.Stdio.eprintln("dev: ${idle(plan) ?? ""}")
             return
         }
-        apply_group(repo_root, wp.items[0].group, release)?
-        std.sys.Stdio.write_out("wrote version ${release.version}\n")?
+        apply_group(repo_root, wp.items[0].group, release, [])?
+        std.sys.Stdio.write_out("wrote version ${release.version}\n") catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("dev: cannot write the output: $kind\ndev: version ${release.version} was already written on disk; check git diff")
+                fail dev.execute.Stopped { status: 1 }
+            }
+        }
         return
     }
     let applied: Vec<str> = []
@@ -356,7 +401,7 @@ pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, s
             .Never => std.sys.Stdio.eprintln("dev: $heading: this release is not released, because the version in its manifest is 0.0.0"),
             .Nothing { last } => std.sys.Stdio.eprintln("dev: $heading: nothing to release, because there is no commit since $last"),
             .Next { release } => {
-                apply_group(repo_root, item.group, release) catch {
+                apply_group(repo_root, item.group, release, applied) catch {
                     e => {
                         if !applied.is_empty() {
                             std.sys.Stdio.eprintln("dev: earlier releases were already updated before $heading failed: ${std.text.join(applied, ", ")}; check git diff")
@@ -364,8 +409,13 @@ pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, s
                         fail e
                     }
                 }
-                std.sys.Stdio.write_out("wrote version ${release.version} for $heading\n")?
                 applied.push("$heading (${release.version})")
+                std.sys.Stdio.write_out("wrote version ${release.version} for $heading\n") catch {
+                    std.sys.IoError { kind, .. } => {
+                        std.sys.Stdio.eprintln("dev: cannot write the output: $kind\ndev: releases already updated on disk: ${std.text.join(applied, ", ")}; check git diff")
+                        fail dev.execute.Stopped { status: 1 }
+                    }
+                }
             }
         }
     }
