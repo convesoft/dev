@@ -1,20 +1,70 @@
 /// Reads `[extension.npm]` in `dev.toml`.
 namespace npm
 
-/// What `dev.toml` says about npm. `folder` is that of the file, or where the program started without one.
-/// `packages` holds the names of all packages, each main package after those of its platforms, and
-/// `declared` what `pack` needs to know about them.
+/// What `dev.toml` says about npm for the selected scope (the whole repository at the root, or only
+/// the current project inside one).
+///
+/// `folder` is the repository root, or where the program started without a `dev.toml`.
+/// `packages` holds the names of the selected packages, each main package after those of its
+/// platforms, `declared` what `pack` needs to know about each selected package, and `all_packages`
+/// every package name declared anywhere in the repository.
 @derive(std.Eq, std.Show)
-pub struct Settings { pub folder: str, pub client: Client, pub workflow: Option<str>, pub environment: Option<str>, pub license: Option<str>, pub packages: Vec<str>, pub declared: Vec<Declared> }
+pub struct Settings {
+    pub folder: str,
+    pub client: Client,
+    pub workflow: Option<str>,
+    pub environment: Option<str>,
+    pub license: Option<str>,
+    pub packages: Vec<str>,
+    pub declared: Vec<Declared>,
+    pub all_packages: Vec<str>,
+}
 
 /// How the command of a package starts its program.
 @derive(std.Eq, std.Show, Copy)
 pub enum Launcher { Shell, Node, Direct }
 
-/// One table `[[extension.npm.package]]`. Each path is relative to the folder of `dev.toml` and has
-/// neither `.` nor `..` nor a slash at its end, except that `from` can be `.` itself. `program` and `platform_files` can hold `{platform}`.
+/// One table `[[extension.npm.package]]`. `project` is `None` when declared in the root `dev.toml`
+/// or `Some(name)` in a project, and `folder` is the absolute directory of that `dev.toml`. Each
+/// path is relative to `folder` and has neither `.` nor `..` nor a slash at its end, except that
+/// `from` can be `.` itself. `program` and `platform_files` can hold `{platform}`.
 @derive(std.Eq, std.Show)
-pub struct Declared { pub name: str, pub description: Option<str>, pub platforms: Vec<str>, pub launcher: Option<Launcher>, pub program: Option<str>, pub files: Vec<str>, pub platform_files: Vec<str>, pub from: Option<str> }
+pub struct Declared {
+    pub project: Option<str>,
+    pub folder: str,
+    pub name: str,
+    pub description: Option<str>,
+    pub platforms: Vec<str>,
+    pub launcher: Option<Launcher>,
+    pub program: Option<str>,
+    pub files: Vec<str>,
+    pub platform_files: Vec<str>,
+    pub from: Option<str>,
+}
+
+/// The npm packages declared in one `dev.toml` (the repository root or one project).
+@derive(std.Eq, std.Show)
+pub struct ProjectPackages {
+    pub project: Option<str>,
+    pub folder: str,
+    pub packages: Vec<str>,
+    pub declared: Vec<Declared>,
+}
+
+/// All `[extension.npm]` settings across a repository: the root-only settings and every file's
+/// packages.
+@derive(std.Eq, std.Show)
+pub struct Repository {
+    pub root: str,
+    pub client: Client,
+    pub workflow: Option<str>,
+    pub environment: Option<str>,
+    pub license: Option<str>,
+    pub root_packages: ProjectPackages,
+    pub projects: Vec<ProjectPackages>,
+    pub current: Option<str>,
+    pub all_packages: Vec<str>,
+}
 
 /// Stands for the name of the platform in a path.
 pub const PLATFORM: str = r"{platform}"
@@ -23,27 +73,167 @@ fn invalid(at: str, problem: str) -> dev.config.Invalid { dev.config.Invalid { m
 
 fn unknown_key(at: str, key: str, known: str) -> dev.config.Invalid { invalid(at, "has the unknown key \"$key\". This version of dev-npm knows: $known.") }
 
-/// The settings for the repository around the directory `start`.
-// @mara implements REQ-NPM-CLIENT
-// @mara implements REQ-NPM-SETTINGS
-pub fn settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
-    let found = dev.config.extension_settings(start, "npm")?
-    let at = found.label
-    let settings = Settings { folder: dev.config.root_of(start)? ?? start.clone(), client: .Npm, workflow: .None, environment: .None, license: .None, packages: [], declared: [] }
-    for entry in found.entries {
-        match entry.key {
-            "client" => settings.client = client_of("$at.client", entry.value)?,
-            "workflow" => settings.workflow = .Some(workflow_of("$at.workflow", entry.value)?),
-            "environment" => settings.environment = .Some(environment_of("$at.environment", entry.value)?),
-            "license" => settings.license = .Some(line_of("$at.license", entry.value, "MIT OR Apache-2.0")?),
-            "package" => {
-                settings.declared = packages_of("$at.package", entry.value)?
-                settings.packages = names_of("$at.package", settings.declared)?
+fn settings_from(repo: Repository, declared: Vec<Declared>, packages: Vec<str>) -> Settings {
+    Settings {
+        folder: repo.root.clone(),
+        client: repo.client,
+        workflow: repo.workflow.clone(),
+        environment: repo.environment.clone(),
+        license: repo.license.clone(),
+        packages: packages.clone(),
+        declared: declared.clone(),
+        all_packages: repo.all_packages.clone(),
+    }
+}
+
+/// Which packages of a repository to include.
+@derive(std.Eq, std.Show)
+pub enum Scope { All, Root, Project { name: str } }
+
+/// The settings for `which` in `repo`: `All` (root and every project), `Root` (only the root
+/// `dev.toml`), or `Project` (only the named project; empty if absent).
+// @mara implements REQ-NPM-PROJECTS
+pub fn Repository.select(repo: Repository, which: Scope) -> Settings {
+    match which {
+        .All => {
+            let declared: Vec<Declared> = []
+            let packages: Vec<str> = []
+            for one in repo.root_packages.declared { declared.push(one.clone()) }
+            for name in repo.root_packages.packages { packages.push(name.clone()) }
+            for project in repo.projects {
+                for one in project.declared { declared.push(one.clone()) }
+                for name in project.packages { packages.push(name.clone()) }
             }
-            _ => fail unknown_key(at, entry.key, "client, workflow, environment, license, package"),
+            settings_from(repo, declared, packages)
+        }
+        .Root => settings_from(repo, repo.root_packages.declared, repo.root_packages.packages),
+        .Project { name } => {
+            for project in repo.projects {
+                if project.project is .Some(own) && own == name {
+                    return settings_from(repo, project.declared, project.packages)
+                }
+            }
+            settings_from(repo, [], [])
         }
     }
-    settings
+}
+
+/// The settings for the directory from which `repo` was discovered: the current project if inside
+/// one, otherwise the root and every project.
+// @mara implements REQ-NPM-PROJECTS
+pub fn Repository.active(repo: Repository) -> Settings {
+    let which: Scope = if repo.current is .Some(name) { .Project { name: name.clone() } } else { .All }
+    repo.select(which)
+}
+
+/// Reads `[extension.npm]` from the root and every discovered project of `found`.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn repository_from(found: dev.projects.Found) -> Repository needs { std.sys.Fs } fails { dev.config.Invalid } {
+    let client = Client.Npm
+    let workflow: Option<str> = .None
+    let environment: Option<str> = .None
+    let license: Option<str> = .None
+    let root_declared: Vec<Declared> = []
+    let root_names: Vec<str> = []
+    let seen: Map<str, str> = Map.new()
+    let all_packages: Vec<str> = []
+
+    if found.has_root_config {
+        let ext = dev.config.extension_in(found.root, "npm")?
+        let at = ext.label
+        for entry in ext.entries {
+            match entry.key {
+                "client" => client = client_of("$at.client", entry.value)?,
+                "workflow" => workflow = .Some(workflow_of("$at.workflow", entry.value)?),
+                "environment" => environment = .Some(environment_of("$at.environment", entry.value)?),
+                "license" => license = .Some(line_of("$at.license", entry.value, "MIT OR Apache-2.0")?),
+                "package" => {
+                    root_declared = packages_of("$at.package", .None, found.root, entry.value)?
+                    root_names = names_of("$at.package", root_declared)?
+                }
+                _ => fail unknown_key(at, entry.key, "client, workflow, environment, license, package"),
+            }
+        }
+        let root_file = std.path.join(found.root, "dev.toml")
+        for name in root_names {
+            seen.insert(name.clone(), root_file.clone())
+            all_packages.push(name.clone())
+        }
+    }
+
+    let projects: Vec<ProjectPackages> = []
+    for project in found.projects {
+        let ext = dev.config.extension_in(project.root, "npm")?
+        let at = ext.label
+        let declared: Vec<Declared> = []
+        let names: Vec<str> = []
+        for entry in ext.entries {
+            match entry.key {
+                "client" | "workflow" | "environment" | "license" => {
+                    fail invalid("$at.${entry.key}", "belongs only in the dev.toml at the root of the repository.")
+                }
+                "package" => {
+                    declared = packages_of("$at.package", .Some(project.name.clone()), project.root, entry.value)?
+                    names = names_of("$at.package", declared)?
+                }
+                _ => fail unknown_key(at, entry.key, "package"),
+            }
+        }
+        let file = std.path.join(project.root, "dev.toml")
+        for name in names {
+            if seen.lookup(name) is .Some(earlier) {
+                fail dev.config.Invalid { message: "$earlier and $file both declare the package $name." }
+            }
+            seen.insert(name.clone(), file.clone())
+            all_packages.push(name.clone())
+        }
+        projects.push(ProjectPackages { project: .Some(project.name.clone()), folder: project.root.clone(), packages: names, declared })
+    }
+
+    let current: Option<str> = if found.current is .Some(cur) { .Some(cur.name.clone()) } else { .None }
+    Repository {
+        root: found.root.clone(),
+        client,
+        workflow,
+        environment,
+        license,
+        root_packages: ProjectPackages { project: .None, folder: found.root.clone(), packages: root_names, declared: root_declared },
+        projects,
+        current,
+        all_packages,
+    }
+}
+
+/// All `[extension.npm]` settings for the repository around `start`.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn repository_of(start: str) -> Repository needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = dev.projects.discover(start)? else {
+        return Repository {
+            root: start.clone(),
+            client: .Npm,
+            workflow: .None,
+            environment: .None,
+            license: .None,
+            root_packages: ProjectPackages { project: .None, folder: start.clone(), packages: [], declared: [] },
+            projects: [],
+            current: .None,
+            all_packages: [],
+        }
+    }
+    repository_from(found)?
+}
+
+/// The settings for the repository around the directory `start`, scoped to the current project
+/// when inside one.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-SETTINGS
+// @mara implements REQ-NPM-PROJECTS
+pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    repository_of(start)?.active()
 }
 
 fn client_of(at: str, value: toml.Value) -> Client fails { dev.config.Invalid } {
@@ -87,10 +277,10 @@ fn line_of(at: str, value: toml.Value, example: str) -> str fails { dev.config.I
     fail invalid(at, "must be a text in one line, such as \"$example\".")
 }
 
-fn packages_of(at: str, value: toml.Value) -> Vec<Declared> fails { dev.config.Invalid } {
+fn packages_of(at: str, project: Option<str>, folder: str, value: toml.Value) -> Vec<Declared> fails { dev.config.Invalid } {
     let .Array(items) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
     let all: Vec<Declared> = []
-    for item in items { all.push(package_of(at, item)?) }
+    for item in items { all.push(package_of(at, project, folder, item)?) }
     all
 }
 
@@ -108,9 +298,9 @@ fn names_of(at: str, all: Vec<Declared>) -> Vec<str> fails { dev.config.Invalid 
     names
 }
 
-fn package_of(at: str, value: toml.Value) -> Declared fails { dev.config.Invalid } {
+fn package_of(at: str, project: Option<str>, folder: str, value: toml.Value) -> Declared fails { dev.config.Invalid } {
     let .Table(entries) = value else { fail invalid(at, "must be a list of tables. Write [[extension.npm.package]].") }
-    let package = Declared { name: "", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .None }
+    let package = Declared { project: project.clone(), folder: folder.clone(), name: "", description: .None, platforms: [], launcher: .None, program: .None, files: [], platform_files: [], from: .None }
     for entry in entries {
         match entry.key {
             "name" => {

@@ -46,7 +46,8 @@ const HELP: str = """
       from = "packages/tool"                   # has its own package.json, instead of description
 
     The launcher "shell" needs only /bin/sh, and "node" also works on Windows. "direct" needs an install
-    script, which the user has to allow.
+    script, which the user has to allow. In a repository with projects, each project's dev.toml can
+    declare [[extension.npm.package]], while client, workflow, environment and license belong at the root.
     """
 
 /// What the caller asks for.
@@ -124,7 +125,7 @@ fn is_version(text: str) -> bool {
 }
 
 /// Does what `request` asks for with the settings in `dev.toml`.
-fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid, dev.checkout.Unknown } {
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,
@@ -167,6 +168,10 @@ pub fn main() -> u8 {
                 dev.config.Invalid { message } => {
                     std.sys.Stdio.eprintln("dev-npm: $message")
                     2
+                }
+                dev.checkout.Unknown { message } => {
+                    std.sys.Stdio.eprintln("dev-npm: $message")
+                    1
                 }
                 Stopped { ended } => {
                     if ended.interrupted { dev.process.interrupt(signals) }

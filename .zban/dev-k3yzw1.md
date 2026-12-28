@@ -1,6 +1,6 @@
 ---
 title: Read npm packages from the projects of a monorepo
-status: draft
+status: in-progress
 type: feature
 parent: dev-bx7y99
 blocked_by:
@@ -37,14 +37,14 @@ platforms = ["linux-x64-gnu", "linux-arm64-gnu"]
 
 The paths of a package stay inside the folder of its `dev.toml`. If a program is built elsewhere, as in mara, a task of the project copies it in first. This was the idea of the operator.
 
-- [ ] The settings `client`, `workflow`, `environment` and `license` belong to the root. In a project they are an error that says so
-- [ ] At the root, `init`, `pack` and `verify` cover the packages of the root and of all projects, and in the folder of a project only those of that project
-- [ ] The same package name in two files is an error that names both
-- [ ] A project without a `LICENSE` file of its own gets those of the root, and says so if there is none at all
-- [ ] `publish` does not change, because it uploads the tarballs in a folder
-- [ ] `dev-npm` finds projects with the code of `dev`, so `exclude` counts here too
-- [ ] `root = true` in place of `project` in `needs`, and `--root` beside `--project`, so that a task of a project can need one of the root. The operator chose this on 2026-12-27. Rejected: `"."` reads as the current folder and means that in `from`, and `"/"` and `"//"` read much the same. `"root"` or the name of the repository as a project can be the name of a folder. `workspace` means all packages in Cargo and npm
-- [ ] Other extensions: say in the documentation that `dev` hands them no settings of the projects, and that each reads what it needs
+- [x] The settings `client`, `workflow`, `environment` and `license` belong to the root. In a project they are an error that says so
+- [x] At the root, `init`, `pack` and `verify` cover the packages of the root and of all projects, and in the folder of a project only those of that project
+- [x] The same package name in two files is an error that names both
+- [x] A project without a `LICENSE` file of its own gets those of the root, and says so if there is none at all
+- [x] `publish` does not change, because it uploads the tarballs in a folder
+- [x] `dev-npm` finds projects with the code of `dev`, so `exclude` counts here too
+- [x] Moved to `dev-z44d4r`: `root = true` in place of `project` in `needs`, and `--root` beside `--project`, so that a task of a project can need one of the root. The operator chose this on 2026-12-27. Rejected: `"."` reads as the current folder and means that in `from`, and `"/"` and `"//"` read much the same. `"root"` or the name of the repository as a project can be the name of a folder. `workspace` means all packages in Cargo and npm
+- [x] Other extensions: say in the documentation that `dev` hands them no settings of the projects, and that each reads what it needs
 
 `dev npm pack` runs no tasks. A repository that copies programs declares a task which needs the copying and then calls `dev npm pack`.
 
