@@ -195,8 +195,9 @@ fn registry_options(client: Client, name: str) -> Vec<str> {
         let scope = name.split("/")[0].clone()
         options.push(if client is .Npm { "--$scope:registry=$REGISTRY" } else { "--config.$scope:registry=$REGISTRY" })
     }
-    // A scope in a file gives its registry to other packages.
-    if client is .Npm { options.push("--scope=") }
+    // A scope in a file gives its registry to other packages. For pnpm, keep the binary on the PATH
+    // instead of downloading what `packageManager` names or writing a lockfile.
+    if client is .Npm { options.push("--scope=") } else { options.push(OWN_PNPM.clone()) }
     options
 }
 
@@ -260,13 +261,14 @@ const OLDEST_PNPM: str = "12.1.0"
 /// another registry.
 // @mara implements REQ-NPM-CLIENT
 pub fn check_client(client: Client) needs { Machine } fails { Failure, Stopped } {
-    if client is .Pnpm { check_pnpm(["pnpm", "--version"], OLDEST_PNPM, "dev-npm")? }
+    if client is .Pnpm { check_pnpm(OLDEST_PNPM, "dev-npm")? }
 }
 
-/// Refuses a pnpm before `oldest`, which `user` needs. `words` ask for its version.
+/// Refuses a pnpm before `oldest`, which `user` needs. Uses the pnpm on the PATH, not the version
+/// that `packageManager` names.
 // @mara implements REQ-NPM-CLIENT
-fn check_pnpm(words: Vec<str>, oldest: str, user: str) needs { Machine } fails { Failure, Stopped } {
-    let answer = Machine.ask(words)?
+fn check_pnpm(oldest: str, user: str) needs { Machine } fails { Failure, Stopped } {
+    let answer = Machine.ask(["pnpm", "--version", OWN_PNPM])?
     let shown = std.text.from_utf8_lossy(answer.out).trim()
     let found = dev.version.read(shown) catch { dev.version.TooHigh {} => .None }
     if answer.status != 0 || found.is_none() { fail failure("Cannot read the version of pnpm: ${if answer.err.is_empty() { shown } else { answer.err.clone() }}") }

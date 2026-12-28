@@ -28,7 +28,7 @@ test "each question names the registry, that of the scope, and what a file with 
     for option in ["--registry=$general", "--@me:registry=$general", "--scope=", "--offline=false", "--workspaces=false"] { assert npm.contains(option) }
     let pnpm = view_call(.Pnpm, "@me/tool", "latest", "version")
     assert pnpm.slice(0, 5) == ["pnpm", "view", "@me/tool@latest", "version", "--json"]
-    for option in ["--registry=$general", "--config.@me:registry=$general", "--config.offline=false", "--config.prefer-offline=false"] { assert pnpm.contains(option) }
+    for option in ["--registry=$general", "--config.@me:registry=$general", OWN_PNPM, "--config.offline=false", "--config.prefer-offline=false"] { assert pnpm.contains(option) }
     // The question about the dist-tags has the same options.
     let npm_tags = tags_call(.Npm, "@me/tool")
     assert npm_tags.slice(0, 5) == ["npm", "dist-tag", "ls", "@me/tool", "--json"]
@@ -42,10 +42,30 @@ test "each question names the registry, that of the scope, and what a file with 
 // @mara verifies REQ-NPM-CLIENT
 test "pnpm publishes with the same options" {
     let general = "https://registry.npmjs.org/"
-    let same: Vec<str> = ["pnpm", "publish", "/a.tgz", "--access=public", "--tag=old", "--ignore-scripts", "--no-git-checks", "--registry=$general", "--config.@me:registry=$general"]
+    let same: Vec<str> = ["pnpm", "publish", "/a.tgz", "--access=public", "--tag=old", "--ignore-scripts", "--no-git-checks", "--registry=$general", "--config.@me:registry=$general", OWN_PNPM]
     assert publish_call(.Pnpm, "/a.tgz", "@me/tool", "old", false) == same
     let dry = publish_call(.Pnpm, "/a.tgz", "@me/tool", "old", true)
     assert dry.contains("--dry-run") && dry.len() == same.len() + 1
+}
+
+layer Machine.PnpmVersion: Machine {
+    fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } {
+        if words == ["pnpm", "--version", OWN_PNPM] { Answer { status: 0, out: std.bytes.of_str("12.1.0\n"), err: "" } }
+        else { Answer { status: 1, out: [], err: "missing $OWN_PNPM" } }
+    }
+    fn ask_uncached(_words: Vec<str>) -> Answer fails { Failure, Stopped } { Answer { status: 1, out: [], err: "" } }
+    fn show(_words: Vec<str>) -> u8 fails { Failure, Stopped } { 1 }
+    fn ask_in(_folder: str, _words: Vec<str>, _more: Vec<str>, _limit: Option<u64>) -> Option<Answer> fails { Failure, Stopped } { .None }
+    fn pause(_ns: u64) fails { Stopped } {}
+    fn has_terminal() -> bool { false }
+    fn read_line() -> str { "" }
+}
+
+// @mara verifies REQ-NPM-CLIENT
+test "check_client asks the pnpm on the PATH for its version" {
+    provide { Machine.PnpmVersion } {
+        check_client(.Pnpm)?
+    }
 }
 
 fn failed(out: str) -> Answer { Answer { status: 1, out: std.bytes.of_str(out), err: "said" } }

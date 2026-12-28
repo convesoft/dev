@@ -50,9 +50,12 @@ CLIENT = f"""#!{sys.executable} -IS
 import atexit, base64, hashlib, json, os, pathlib, signal, sys, tarfile, time
 fake = pathlib.Path(os.environ["FAKE"])
 client = pathlib.Path(sys.argv[0]).name
-if sys.argv[1:] == ["--version"]:
+if sys.argv[1:] == ["--version"] and client == "npm" or sys.argv[1:] == ["--version", "--config.pm-on-fail=ignore"] and client == "pnpm":
     print(os.environ.get("PNPM", "12.30.1"))
     sys.exit()
+if "--version" in sys.argv[1:]:
+    print("would start the pnpm in packageManager", file=sys.stderr)
+    sys.exit(9)
 with open(fake / "calls", "a") as calls:
     print(client, *sys.argv[1:], file=calls)
 with open(fake / "settings", "a") as settings:
@@ -91,8 +94,8 @@ def check_registry(name):
     # The scope of a package has a registry of its own, and an empty scope belongs to no registry.
     own = "--" if client == "npm" else "--config."
     registries = ["--registry", *([f"{{own}}{{name.split('/')[0]}}:registry"] if name.startswith("@") else [])]
-    if any(options.get(key) != "https://registry.npmjs.org/" for key in registries) or (client == "npm" and options.get("--scope") != ""):
-        refuse("another registry")
+    if any(options.get(key) != "https://registry.npmjs.org/" for key in registries) or (client == "npm" and options.get("--scope") != "") or (client == "pnpm" and options.get("--config.pm-on-fail") != "ignore"):
+        refuse("another registry or packageManager")
 def check_question(name):
     check_registry(name)
     needed = ["--offline"] if client == "npm" else ["--config.offline", "--config.prefer-offline"]
