@@ -96,6 +96,7 @@ pub fn main() -> u8 {
                     // @mara implements REQ-EXTENSION-TASK
                     let machine = try dev.machine.load()
                     let added: Vec<dev.config.Variable> = if machine is .Ok(.Some(settings)) { settings.env.clone() } else { [] }
+                    let ext_added: Vec<dev.config.Variable> = if dev.queue.holder().is_some() { [] } else { added.clone() }
                     let has_doctor_programs = false
                     let has_ext_programs = false
                     let failed = machine.is_err()
@@ -122,7 +123,7 @@ pub fn main() -> u8 {
                                 let missed = if weight is .Light | .LongRunning {
                                     if settings.cwd is .Some(dir) { dev.execute.missing([program], settings.env, no_env, std.path.join(cfg.root, dir)) } else { dev.execute.missing([program], settings.env, no_env, cfg.root) }
                                 } else {
-                                    if settings.cwd is .Some(dir) { dev.execute.missing([program], settings.env, added, std.path.join(cfg.root, dir)) } else { dev.execute.missing([program], settings.env, added, cfg.root) }
+                                    if settings.cwd is .Some(dir) { dev.execute.missing([program], settings.env, ext_added, std.path.join(cfg.root, dir)) } else { dev.execute.missing([program], settings.env, ext_added, cfg.root) }
                                 }
                                 for miss in missed {
                                     failed = true

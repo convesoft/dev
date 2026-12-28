@@ -83,6 +83,14 @@ pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.
     place(run, args, "") ?? run.clone()
 }
 
+/// Appends `args` directly to a synthesized extension command, keeping a literal task name like `{args}` intact.
+pub fn append_words(run: Vec<dev.config.Command>, args: Vec<str>) -> Vec<dev.config.Command> {
+    if run.is_empty() { return [] }
+    let out = run.clone()
+    for arg in args { out[0].words.push(arg.clone()) }
+    out
+}
+
 fn variant_list(task: dev.config.Task) -> str {
     if task.variants.is_empty() { return "It has no variants" }
     let names = [variant.name.clone() for variant in task.variants]
@@ -167,7 +175,7 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
     if settings.run is .Some(run) {
         let all = settings.args.clone()
         for arg in args { all.push(arg.clone()) }
-        commands = place(run, all, display)?
+        commands = if settings.extension.is_some() { append_words(run, all) } else { place(run, all, display)? }
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
         let hint = if scoped { "Pass --variant ${task.variants[0].name}" } else { "For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }

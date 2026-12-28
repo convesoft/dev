@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import time
 
@@ -206,11 +207,22 @@ extension = "hold"
         crates = self.call("version", "--project", "crates", cwd=root, env=env)
         self.assertEqual((crates.returncode, crates.stdout, crates.stderr), (0, "0.2.0\n", ""))
 
-        # `dev doctor` reports missing extensions per project.
-        doc_missing = self.call("doctor", cwd=root, env={"PATH": "/usr/bin:/bin"})
+        # `dev doctor` reports missing extensions per project, isolated from host /usr/bin installs.
+        only_git = root / "only-git"
+        only_git.mkdir()
+        git_bin = shutil.which("git")
+        self.assertIsNotNone(git_bin)
+        os.symlink(git_bin, only_git / "git")
+        doc_missing = self.call("doctor", cwd=root, env={"PATH": str(only_git)})
         self.assertEqual(doc_missing.returncode, 1)
         self.assertIn("crates: cannot find the program dev-cargo", doc_missing.stderr)
         self.assertIn("web: cannot find the program dev-npm", doc_missing.stderr)
 
         doc_ok = self.call("doctor", cwd=root, env=env)
         self.assertEqual((doc_ok.returncode, doc_ok.stderr), (0, ""))
+
+        # A task literally named `{args}` keeps its task name intact as the extension subcommand.
+        literal = self.make_repo("ext-literal-args", 'format = 1\n[task."{args}"]\nextension = "hello"\n')
+        plan = self.call("{args}", "--plan", "--", "publish", cwd=literal, env={"PATH": str(only_git)})
+        self.assertEqual((plan.returncode, plan.stderr), (0, ""))
+        self.assertIn("run: dev-hello '{args}' publish", plan.stdout)
