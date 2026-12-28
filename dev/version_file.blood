@@ -17,10 +17,10 @@ pub struct PendingWrite { target: str, original: str, content: str, mode: u32 }
 
 /// A signal arrived while staging or committing version files (after any staged temp files were removed).
 @derive(Copy)
-pub struct Cancelled { pub signal: i32 }
+pub struct Cancelled { pub signal: i32, pub committed: bool }
 
 /// A staged temporary file ready to rename onto `target`.
-struct StagedWrite { tmp: str, target: str, original: str, mode: u32 }
+struct StagedWrite { tmp: str, target: str, original: str, content: str, mode: u32 }
 
 fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
 
@@ -189,8 +189,9 @@ fn cleanup_staged(staged: Vec<StagedWrite>) needs { std.sys.Fs } {
     for item in staged { std.sys.Fs.remove(item.tmp) ?? () }
 }
 
-/// Restores every file in `writes` back to its `original` content, returning any target paths
-/// whose restoration failed.
+/// Restores every file in `writes` back to its `original` content only if the file still matches
+/// what `apply` wrote (`content`), returning any target paths whose restoration failed or was
+/// skipped to avoid discarding concurrent edits.
 // @mara implements REQ-RELEASE-VERSION
 pub fn rollback_writes(writes: Vec<PendingWrite>) -> Vec<str> needs { std.sys.Fs, dev.process.Libc } {
     let failed: Vec<str> = []
@@ -198,6 +199,20 @@ pub fn rollback_writes(writes: Vec<PendingWrite>) -> Vec<str> needs { std.sys.Fs
     let pid = dev.process.Libc.getpid()
     for k in 0..writes.len() {
         let prev = writes[k].clone()
+        let current = std.sys.Fs.read_text(prev.target) catch {
+            std.sys.IoError { .. } => {
+                failed.push(prev.target.clone())
+                continue
+            }
+            std.Malformed { .. } => {
+                failed.push("${prev.target} (modified concurrently)")
+                continue
+            }
+        }
+        if current != prev.content {
+            failed.push("${prev.target} (modified concurrently)")
+            continue
+        }
         let back_dir = std.path.parent(prev.target) ?? "."
         let back_tmp = std.path.join(back_dir, ".dev-version.rollback.$pid.$k")
         let ok = try {
@@ -220,14 +235,14 @@ pub fn rollback_writes(writes: Vec<PendingWrite>) -> Vec<str> needs { std.sys.Fs
 /// reporting `Cancelled`. Rolls back earlier files on rename failure.
 // @mara implements REQ-RELEASE-VERSION
 pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused, Cancelled } {
-    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal } }
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal, committed: false } }
     if writes.is_empty() { return }
     let pid = dev.process.Libc.getpid()
     let staged: Vec<StagedWrite> = []
     for i in 0..writes.len() {
         if dev.process.arrived(signals) is .Some(received) {
             cleanup_staged(staged)
-            fail Cancelled { signal: received.signal }
+            fail Cancelled { signal: received.signal, committed: false }
         }
         let w = writes[i].clone()
         let dir = std.path.parent(w.target) ?? "."
@@ -238,11 +253,11 @@ pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) ne
                 fail refused(message)
             }
         }
-        staged.push(StagedWrite { tmp, target: w.target, original: w.original, mode: w.mode })
+        staged.push(StagedWrite { tmp, target: w.target, original: w.original, content: w.content, mode: w.mode })
     }
     if dev.process.arrived(signals) is .Some(received) {
         cleanup_staged(staged)
-        fail Cancelled { signal: received.signal }
+        fail Cancelled { signal: received.signal, committed: false }
     }
     let applied: Vec<PendingWrite> = []
     for i in 0..staged.len() {
@@ -257,9 +272,9 @@ pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) ne
                 fail refused("cannot replace ${item.target}: $kind")
             }
         }
-        applied.push(PendingWrite { target: item.target, original: item.original, content: "", mode: item.mode })
+        applied.push(PendingWrite { target: item.target, original: item.original, content: item.content, mode: item.mode })
     }
-    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal } }
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal, committed: true } }
 }
 
 /// One grouped target file with all `(declaration_index, rule)` entries that update it.

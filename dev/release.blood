@@ -366,7 +366,7 @@ pub fn apply(config: dev.config.Config, declared: dev.config.Release, release: R
                     finish_cancelled(signals, status, ended.interrupted, touched, release.version)?
                 }
                 if ended.status != 0 {
-                    std.sys.Stdio.eprintln("dev: ${dev.config.label(step.task, step.variant)}: failed with status ${ended.status}")
+                    std.sys.Stdio.eprintln("dev: ${dev.config.label(step.task, step.variant)}: failed with status ${ended.status} (extension $name may have left partial changes; check git diff)")
                     rollback_sources(signals, config, written_exts, [], release.current)?
                     fail dev.execute.Stopped { status: ended.status }
                 }
@@ -388,8 +388,9 @@ pub fn apply(config: dev.config.Config, declared: dev.config.Release, release: R
                     rollback_sources(signals, config, written_exts, [], release.current)?
                     fail refused(message)
                 }
-                dev.version_file.Cancelled { signal } => {
+                dev.version_file.Cancelled { signal, committed } => {
                     let touched = ["extension $n" for n in written_exts]
+                    if committed { for u in release.file_updates { touched.push(u.file.clone()) } }
                     finish_cancelled(signals, 128 + signal.to_u8(), dev.process.is_interrupt(signal), touched, release.version)?
                 }
             }
