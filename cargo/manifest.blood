@@ -199,7 +199,8 @@ pub fn discover(cwd: str) -> Workspace needs { std.sys.Fs, Machine } fails { Fai
 pub fn discover_with_scope(cwd: str, found: Option<dev.projects.Found>) -> (Workspace, Option<ReleaseScope>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, Machine } fails { dev.config.Invalid, Failure, Stopped } {
     let ws = discover(cwd)?
     Machine.check_stopped()?
-    if !ws.is_workspace && ws.all_members.len() <= 1 { return (ws, .None) }
+    let in_parent_workspace = canonical_path(std.path.join(ws.root, "Cargo.toml")) != canonical_path(ws.cwd_manifest)
+    if !ws.is_workspace && ws.all_members.len() <= 1 && !in_parent_workspace { return (ws, .None) }
     let scope = load_release_scope(cwd, found)?
     Machine.check_stopped()?
     if !ws.is_workspace { return (ws, scope) }

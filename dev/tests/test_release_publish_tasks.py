@@ -1235,26 +1235,57 @@ extension = "cargo"
             RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
             CARGO_HOME=str(base2 / "cargo-home"),
         )
-        write(root2 / "Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n')
+        write(
+            root2 / "Cargo.toml",
+            '[workspace]\nresolver = "2"\nmembers = ["a", "b"]\n\n[workspace.dependencies]\nshared-a = { path = "a", version = "1.0.0" }\n',
+        )
         write(root2 / "a/Cargo.toml", '[package]\nname = "shared-a"\nversion = "1.0.0"\nedition = "2021"\n')
         write(root2 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
         write(
             root2 / "b/Cargo.toml",
-            '[package]\nname = "shared-b"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nshared-a = { path = "../a", version = "1.0.0" }\n',
+            '[package]\nname = "shared-b"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nshared-a.workspace = true\n\n[dev-dependencies]\nshared-a = { path = "../a", version = "1.0.0" }\n',
         )
         write(root2 / "b/src/lib.rs", "pub fn b() -> u32 { shared_a::a() }\n")
         write(root2 / "dev.toml", 'format = 1\n[release]\nversion = { extension = "cargo" }\n')
-        write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "v{version}"\n')
-        write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "v{version}"\n')
+        write(root2 / "a/dev.toml", 'format = 1\n[release]\ntag = "lib-v{version}"\n')
+        write(root2 / "b/dev.toml", 'format = 1\n[release]\ntag = "lib-v{version}"\n')
         subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root2, env=env2, check=True, capture_output=True)
         self.finish_setup(root2, bare2, message="feat: shared tag init")
-        git("tag", "v1.0.0", cwd=root2)
-        git("push", "-q", str(bare2), "refs/tags/v1.0.0", cwd=root2)
+        git("tag", "lib-v1.0.0", cwd=root2)
+        git("push", "-q", str(bare2), "refs/tags/lib-v1.0.0", cwd=root2)
         self.merge_commit(root2, bare2, message="feat: bump shared release", **{"a/src/lib.rs": "pub fn a() -> u32 { 2 }\n"})
         applied_shared = self.call("release", "apply", "--project", "a", cwd=root2, env=env2)
         self.assertEqual(applied_shared.returncode, 0, applied_shared.stdout + applied_shared.stderr)
         self.assertIn('version = "1.1.0"', (root2 / "a/Cargo.toml").read_text())
         self.assertIn('version = "1.1.0"', (root2 / "b/Cargo.toml").read_text())
+        self.assertIn('shared-a = { path = "a", version = "1.1.0" }', (root2 / "Cargo.toml").read_text())
         self.assertIn('shared-a = { path = "../a", version = "1.1.0" }', (root2 / "b/Cargo.toml").read_text())
         locked_shared = subprocess.run([real_cargo, "metadata", "--locked", "--offline", "--format-version", "1"], cwd=root2, env=env2, capture_output=True, text=True)
         self.assertEqual(locked_shared.returncode, 0, locked_shared.stderr)
+
+        # 8. Single-member virtual workspace with distinct root and member tags keeps root's compatible
+        # [workspace.dependencies] requirement untouched on a compatible bump.
+        base3, root3, bare3, _, env3 = self.make_repo("cargo-one-member")
+        env3.update(
+            PATH=os.pathsep.join([str(tools), os.path.dirname(os.environ["DEV_CARGO"]), env3["PATH"]]),
+            RUSTUP_HOME=os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup")),
+            CARGO_HOME=str(base3 / "cargo-home"),
+        )
+        write(
+            root3 / "Cargo.toml",
+            '[workspace]\nresolver = "2"\nmembers = ["a"]\n\n[workspace.dependencies]\nsolo-a = { path = "a", version = "1.0.0" }\n',
+        )
+        write(root3 / "a/Cargo.toml", '[package]\nname = "solo-a"\nversion = "1.0.0"\nedition = "2021"\n')
+        write(root3 / "a/src/lib.rs", "pub fn a() -> u32 { 1 }\n")
+        write(root3 / "VERSION", "0.1.0\n")
+        write(root3 / "dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write(root3 / "a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\nversion = { extension = "cargo" }\n')
+        subprocess.run([real_cargo, "generate-lockfile", "--offline"], cwd=root3, env=env3, check=True, capture_output=True)
+        self.finish_setup(root3, bare3, message="feat: solo init")
+        git("tag", "a-v1.0.0", cwd=root3)
+        git("push", "-q", str(bare3), "refs/tags/a-v1.0.0", cwd=root3)
+        self.merge_commit(root3, bare3, message="feat: bump solo", **{"a/src/lib.rs": "pub fn a() -> u32 { 2 }\n"})
+        applied_solo = self.call("release", "apply", "--project", "a", cwd=root3, env=env3)
+        self.assertEqual(applied_solo.returncode, 0, applied_solo.stdout + applied_solo.stderr)
+        self.assertIn('version = "1.1.0"', (root3 / "a/Cargo.toml").read_text())
+        self.assertIn('solo-a = { path = "a", version = "1.0.0" }', (root3 / "Cargo.toml").read_text())

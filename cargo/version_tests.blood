@@ -137,5 +137,11 @@ test "only_incompatible_deps leaves compatible requirements alone and updates br
         let exact = "[package]\nname = \"cli\"\nversion = \"1.0.0\"\n[dependencies]\nengine = { path = \"../engine\", version = \"=0.3.0\" }\n"
         let updated_exact = edit_cargo_toml(ManifestEdit { path: "/ws/crates/cli/Cargo.toml", text: exact, new_version: "0.3.1", manifest_dir: "/ws/crates/cli", member_dirs: members, patched_crates: no_patch, update_workspace_package: false, update_package: false, only_incompatible_deps: true })?
         assert updated_exact.contains("version = \"=0.3.1\"")
+
+        // When both [package] and [project] exist, only [package].version is edited.
+        let both = "[package]\nname = \"cli\"\nversion = \"1.0.0\"\n\n[project]\nversion = \"0.2.0\"\n"
+        let edited_both = edit_cargo_toml(ManifestEdit { path: "/ws/Cargo.toml", text: both, new_version: "1.1.0", manifest_dir: "/ws", member_dirs: Map.new(), patched_crates: Map.new(), update_workspace_package: false, update_package: true })?
+        assert edited_both.contains("[package]\nname = \"cli\"\nversion = \"1.1.0\"")
+        assert edited_both.contains("[project]\nversion = \"0.2.0\"")
     }
 }
