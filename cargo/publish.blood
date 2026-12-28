@@ -16,6 +16,9 @@ pub fn publish_call(manifest_path: str, crates: Vec<Crate>, dry_run: bool) -> Ve
 
 /// Validates every publishable crate before querying crates.io or uploading anything.
 fn validate_publishable(ws: Workspace, expected_version: Option<str>) -> Vec<Crate> fails { Failure } {
+    if ws.crates.is_empty() && !ws.all_members.is_empty() {
+        fail failure("All crates in ${ws.cwd_manifest} belong to other releases.")
+    }
     let publishable = [c.clone() for c in ws.crates if c.publish_to_crates_io]
     if publishable.is_empty() {
         fail failure("No publishable crates in ${ws.cwd_manifest} (all crates have publish = false or target another registry).")
@@ -40,13 +43,14 @@ fn validate_publishable(ws: Workspace, expected_version: Option<str>) -> Vec<Cra
     publishable
 }
 
-/// Publishes the publishable crates of the package or workspace in `cwd` to crates.io.
-/// Crates already present on crates.io in their current version are skipped; the rest are passed
-/// together to `cargo publish`, which orders them by their dependencies.
+/// Publishes the publishable crates of the package or workspace in `cwd` to crates.io, leaving out
+/// workspace members belonging to another release. Crates already present on crates.io in their
+/// current version are skipped; the rest are passed together to `cargo publish`, which orders them
+/// by their dependencies.
 // @mara implements REQ-CARGO-PUBLISH
 // @mara implements ADR-CARGO-EXTENSION
-pub fn publish(cwd: str, expected_version: Option<str>, dry_run: bool) needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
-    let ws = discover(cwd)?
+pub fn publish(cwd: str, expected_version: Option<str>, dry_run: bool, found: Option<dev.projects.Found>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, Machine } fails { dev.config.Invalid, Failure, Stopped } {
+    let ws = discover_for_release(cwd, found)?
     Machine.check_stopped()?
     let publishable = validate_publishable(ws, expected_version)?
     let remaining: Vec<Crate> = []

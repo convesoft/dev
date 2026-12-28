@@ -112,22 +112,24 @@ fn expected_version_of(explicit: Option<str>) -> Option<str> needs { std.sys.Env
 
 /// Does what `request` asks for with the settings in `dev.toml`.
 // @mara implements ADR-CARGO-EXTENSION
-fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
+fn answer(request: Request) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc, Machine } fails { Failure, Stopped, dev.config.Invalid } {
     let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
     match request {
         .Help => print(HELP.trim())?,
         .SelfVersion => print("dev-cargo ${dev.help.VERSION}")?,
         .Version { set } => {
-            let _ = settings_of(cwd)?
+            let found = discover_repo(cwd)?
+            let _ = match found { .Some(f) => settings_from(f)?, .None => empty_settings(cwd) }
             match set {
-                .None => print(read_version(cwd)?)?,
-                .Some(version) => write_version(cwd, version)?,
+                .None => print(read_version(cwd, found)?)?,
+                .Some(version) => write_version(cwd, version, found)?,
             }
         }
         .Publish { version, dry_run } => {
-            let _ = settings_of(cwd)?
+            let found = discover_repo(cwd)?
+            let _ = match found { .Some(f) => settings_from(f)?, .None => empty_settings(cwd) }
             let expected = expected_version_of(version)?
-            publish(cwd, expected, dry_run)?
+            publish(cwd, expected, dry_run, found)?
         }
         .Init { dry_run } => {
             let settings = settings_of(cwd)?

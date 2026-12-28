@@ -21,11 +21,31 @@ fn is_workspace_inherited(value: toml.Value) -> bool {
     toml_field(value, "workspace") is .Some(.Bool { v: true })
 }
 
-/// Reads the version of the package or workspace in `cwd`.
+/// Refuses a workspace member belonging to another release that still inherits `version.workspace = true`,
+/// because bumping `[workspace.package].version` would change that member out of sync with `Cargo.lock`.
+fn check_excluded_members_not_inherited(ws: Workspace) needs { std.sys.Fs } fails { Failure } {
+    if !ws.is_workspace { return }
+    let included: Set<str> = Set.new()
+    for c in ws.crates { let _ = included.insert(canonical_path(c.manifest_path)) }
+    for c in ws.all_members {
+        if included.contains(canonical_path(c.manifest_path)) { continue }
+        let text = read_regular_file(c.manifest_path)?
+        let parsed = parse_toml(c.manifest_path, text)?
+        if toml_field(parsed, "package") is .Some(pkg_table) {
+            if toml_field(pkg_table, "version") is .Some(ver_val) && is_workspace_inherited(ver_val) {
+                fail failure("${c.manifest_path} belongs to another release, so it cannot use version.workspace = true. Give ${c.name} a version of its own.")
+            }
+        }
+    }
+}
+
+/// Reads the version of the package or workspace in `cwd`, leaving out workspace members that
+/// belong to another release.
 // @mara implements REQ-CARGO-VERSION
-pub fn read_version(cwd: str) -> str needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
-    let ws = discover(cwd)?
+pub fn read_version(cwd: str, found: Option<dev.projects.Found>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, Machine } fails { dev.config.Invalid, Failure, Stopped } {
+    let ws = discover_for_release(cwd, found)?
     Machine.check_stopped()?
+    check_excluded_members_not_inherited(ws)?
     let root_text = read_regular_file(ws.cwd_manifest)?
     let root_toml = parse_toml(ws.cwd_manifest, root_text)?
     if !ws.is_workspace {
@@ -63,7 +83,10 @@ pub fn read_version(cwd: str) -> str needs { std.sys.Fs, Machine } fails { Failu
         }
         return wv
     }
-    if ws.crates.is_empty() { fail failure("${ws.cwd_manifest} has no workspace.package.version and no member crates.") }
+    if ws.crates.is_empty() {
+        if !ws.all_members.is_empty() { fail failure("All crates in ${ws.cwd_manifest} belong to other releases.") }
+        fail failure("${ws.cwd_manifest} has no workspace.package.version and no member crates.")
+    }
     let first = ws.crates[0].version.clone()
     for c in ws.crates {
         if c.version != first {
@@ -101,8 +124,15 @@ pub fn rewrite_dep_req(old_req: str, new_version: str) -> Option<str> {
 }
 
 /// Computes the replacement requirement for a workspace dependency, or fails if a compound/wildcard
-/// requirement would stop matching `new_version`.
+/// requirement would stop matching `new_version`. When `req.only_incompatible_deps` is true (for
+/// manifests outside the current release), a requirement that already matches `new_version` is left
+/// untouched.
 fn resolved_dep_req(req: ManifestEdit, dep_key: str, old_req: str) -> Option<str> fails { Failure } {
+    if req.only_incompatible_deps {
+        if (try semver.Version.parse(req.new_version)) is .Ok(parsed_ver) && (try semver.VersionReq.parse(old_req)) is .Ok(parsed_req) && parsed_req.matches(parsed_ver) {
+            return .None
+        }
+    }
     if rewrite_dep_req(old_req, req.new_version) is .Some(updated) {
         return .Some(updated)
     }
@@ -311,7 +341,7 @@ fn collect_value_edits(req: ManifestEdit, parsed: toml.Value, keys: Vec<str>, va
 }
 
 /// Inputs for editing one `Cargo.toml` file.
-pub struct ManifestEdit { pub path: str, pub text: str, pub new_version: str, pub manifest_dir: str, pub member_dirs: Map<str, str>, pub patched_crates: Map<str, Map<str, str>>, pub update_workspace_package: bool, pub update_package: bool }
+pub struct ManifestEdit { pub path: str, pub text: str, pub new_version: str, pub manifest_dir: str, pub member_dirs: Map<str, str>, pub patched_crates: Map<str, Map<str, str>>, pub update_workspace_package: bool, pub update_package: bool, pub only_incompatible_deps: bool = false }
 
 /// Computes the updated text of one `Cargo.toml` file, preserving all comments, whitespace and unrelated entries.
 // @mara implements REQ-CARGO-VERSION
@@ -549,12 +579,15 @@ fn check_member_version_field(member_path: str, member_toml: toml.Value, workspa
     }
 }
 
-/// Writes `new_version` to `Cargo.toml`, internal workspace dependencies, and `Cargo.lock` (if present).
+/// Writes `new_version` to `Cargo.toml`, internal workspace dependencies, and `Cargo.lock` (if present),
+/// leaving out workspace members that belong to another release (updating their path-and-version
+/// dependency requirements only when Cargo could not otherwise resolve the workspace).
 // @mara implements REQ-CARGO-VERSION
 // @mara implements ADR-CARGO-TOML-EDIT
-pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process.Libc, Machine } fails { Failure, Stopped } {
-    let ws = discover(cwd)?
+pub fn write_version(cwd: str, new_version: str, found: Option<dev.projects.Found>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc, Machine } fails { dev.config.Invalid, Failure, Stopped } {
+    let ws = discover_for_release(cwd, found)?
     Machine.check_stopped()?
+    check_excluded_members_not_inherited(ws)?
     let root_text = read_regular_file(ws.cwd_manifest)?
     let root_toml = parse_toml(ws.cwd_manifest, root_text)?
     if !ws.is_workspace {
@@ -625,18 +658,19 @@ pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process
     }
 
     // 2. If invoked in a single member inside a parent workspace, also update [workspace.dependencies]
-    // in the workspace root manifest if it references the bumped crate by path + version.
+    // in the workspace root manifest if its requirement would stop matching `new_version`.
     if !seen.contains(ws_root_target) && (std.sys.Fs.exists(ws_root_manifest) ?? false) {
         let _ = seen.insert(ws_root_target.clone())
         let ws_text = read_regular_file(ws_root_manifest)?
-        let updated_ws = edit_cargo_toml(ManifestEdit { path: ws_root_manifest.clone(), text: ws_text.clone(), new_version: new_version.clone(), manifest_dir: ws.root.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: false })?
+        let updated_ws = edit_cargo_toml(ManifestEdit { path: ws_root_manifest.clone(), text: ws_text.clone(), new_version: new_version.clone(), manifest_dir: ws.root.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: false, only_incompatible_deps: true })?
         if updated_ws != ws_text {
             writes.push(PendingWrite { target: ws_root_target, original: ws_text, content: updated_ws, mode: file_mode(ws_root_manifest)? })
         }
     }
 
-    // 3. All workspace members: target crates get their package.version updated (validated),
-    // and dependent siblings get their internal path/patched dependency versions kept in sync.
+    // 3. All workspace members: target crates get their package.version updated (validated) and their
+    // internal deps raised; members outside this release keep their own version and only get path/patched
+    // dependency requirements updated when Cargo could not otherwise resolve the workspace.
     for c in ws.all_members {
         let member_target = canonical_path(c.manifest_path)
         if seen.contains(member_target) { continue }
@@ -650,7 +684,7 @@ pub fn write_version(cwd: str, new_version: str) needs { std.sys.Fs, dev.process
             false
         }
         // Preserve Cargo's logical directory (`c.dir`) so relative paths from symlinked members resolve as Cargo does.
-        let updated_member = edit_cargo_toml(ManifestEdit { path: c.manifest_path.clone(), text: member_text.clone(), new_version: new_version.clone(), manifest_dir: c.dir.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: has_pkg_ver })?
+        let updated_member = edit_cargo_toml(ManifestEdit { path: c.manifest_path.clone(), text: member_text.clone(), new_version: new_version.clone(), manifest_dir: c.dir.clone(), member_dirs: member_dirs.clone(), patched_crates: patched_crates.clone(), update_workspace_package: false, update_package: has_pkg_ver, only_incompatible_deps: !is_target })?
         if updated_member != member_text {
             writes.push(PendingWrite { target: member_target, original: member_text, content: updated_member, mode: file_mode(c.manifest_path)? })
         }

@@ -467,7 +467,7 @@ fn validate_github_names(owner: str, name: str) fails { Failure } {
 // @mara implements REQ-CARGO-TOKEN
 fn publisher_of(settings: Settings) -> Publisher needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
     let .Some(workflow) = settings.workflow else {
-        fail failure("dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.cargo], with the name of a file in .github/workflows.")
+        fail failure("The root dev.toml does not say what publishes. Add workflow = \"release.yml\" to [extension.cargo] in ${std.path.join(settings.folder, "dev.toml")}, with the name of a file in .github/workflows.")
     }
     let root = settings.folder.clone()
     while !(std.sys.Fs.exists(std.path.join(root, ".git")) ?? false) {
@@ -642,6 +642,14 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
         fail failure("init needs a terminal for its input and output. To only see what it would do, add --dry-run.")
     }
     let publisher = publisher_of(settings)?
+    if !(std.sys.Fs.exists(std.path.join(cwd, "Cargo.toml")) ?? false) {
+        if !settings.in_project && !settings.cargo_projects.is_empty() {
+            let folders = std.text.join(settings.cargo_projects, ", ")
+            let noun = if settings.cargo_projects.len() == 1 { "the project folder" } else { "each project folder" }
+            fail failure("No Cargo.toml in $cwd. Run `dev cargo init` inside $noun with a Cargo.toml: $folders.")
+        }
+        fail failure("No Cargo.toml in $cwd.")
+    }
     let ws = discover(cwd)?
     Machine.check_stopped()?
     let publishable = validate_publishable(ws, .None)?

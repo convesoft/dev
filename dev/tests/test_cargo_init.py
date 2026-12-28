@@ -498,3 +498,65 @@ license = "MIT OR Apache-2.0"
         finally:
             self.registry.handle_get = orig_get3
             self.registry.handle_post = orig_post3
+
+    # @mara verifies REQ-CARGO-SETTINGS
+    # @mara verifies REQ-CARGO-INIT
+    # @mara verifies REQ-CARGO-TOKEN
+    def test_monorepo_root_settings_apply_to_projects_and_root_without_manifest_names_folders(self):
+        repo = self.folder / "repo-mono"
+        repo.mkdir(parents=True)
+        git("init", "-q", cwd=repo)
+        git("remote", "add", "origin", "git@github.com:me/mono.git", cwd=repo)
+        write(repo / ".github/workflows/release.yml", "name: Release\n")
+        write(repo / "dev.toml", 'format = 1\n[extension.cargo]\nworkflow = "release.yml"\nenvironment = "release"\n')
+        write(repo / "crates/engine/dev.toml", "format = 1\n")
+        write(
+            repo / "crates/engine/Cargo.toml",
+            '[package]\nname = "mono-engine"\nversion = "0.3.0"\nedition = "2021"\nlicense = "MIT"\n',
+        )
+        write(repo / "crates/engine/src/lib.rs", "pub fn e() {}\n")
+        write(repo / "packages/web/dev.toml", "format = 1\n")
+
+        # Wrap `git` to assert CARGO_REGISTRY_TOKEN never leaks into Git during project discovery.
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        git_log = self.folder / "git-calls.jsonl"
+        git_shim = self.bin / "git"
+        git_shim.write_text(
+            f"#!{sys.executable} -IS\n"
+            f"import json, os, sys\n"
+            f"leaked = [k for k in os.environ if k.upper() == 'CARGO_REGISTRY_TOKEN' or (k.upper().startswith('CARGO_REGISTRIES_') and k.upper().endswith('_TOKEN'))]\n"
+            f"with open({str(git_log)!r}, 'a') as f:\n"
+            f"    print(json.dumps({{'argv': sys.argv[1:], 'leaked': leaked}}), file=f)\n"
+            f"os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n"
+        )
+        git_shim.chmod(0o755)
+        self.addCleanup(lambda: git_shim.unlink(missing_ok=True))
+
+        tok_env = {**self.env, "CARGO_REGISTRY_TOKEN": SECRET_TOKEN}
+
+        # 1. At root without Cargo.toml, `init --dry-run` names the project folder that has a Cargo.toml.
+        at_root = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo, env=tok_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(at_root.returncode, 1, at_root.stdout + at_root.stderr)
+        self.assertIn("crates/engine", at_root.stderr)
+        self.assertNotIn("packages/web", at_root.stderr)
+
+        # 2. Inside `crates/engine`, `init --dry-run` uses the root `[extension.cargo]` workflow & environment.
+        in_engine = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=repo / "crates/engine", env=tok_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(in_engine.returncode, 0, in_engine.stdout + in_engine.stderr)
+        self.assertIn("May publish    release.yml in me/mono on GitHub", in_engine.stdout)
+        self.assertIn("Environment    release", in_engine.stdout)
+        self.assertIn("create   mono-engine", in_engine.stdout)
+
+        # Verify `git` never received any Cargo registry token.
+        git_calls = [json.loads(line) for line in git_log.read_text().splitlines() if line.strip()]
+        self.assertGreaterEqual(len(git_calls), 2)
+        for call in git_calls:
+            self.assertEqual(call["leaked"], [], f"token leaked to git: {call}")
+
+        # 3. Putting `[extension.cargo]` in a project's `dev.toml` is an error (exit 2).
+        write(repo / "crates/engine/dev.toml", 'format = 1\n[extension.cargo]\nworkflow = "other.yml"\n')
+        for cmd in (["init", "--dry-run"], ["version"], ["publish", "--dry-run"]):
+            bad = subprocess.run([os.environ["DEV_CARGO"], *cmd], cwd=repo / "crates/engine", env=tok_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(bad.returncode, 2, f"{cmd}: {bad.stdout}{bad.stderr}")
+            self.assertIn("belongs only in the dev.toml at the root of the repository", bad.stderr)

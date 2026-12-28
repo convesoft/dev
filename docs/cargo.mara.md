@@ -21,13 +21,17 @@ dev cargo init                        # creates missing crates and connects Trus
 
 Known limits of `version`: dependencies replaced by `[patch]` when `Cargo.lock` resolved a newer registry version, `[patch.<git-url>]` or index-URL keys, and bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock` are tracked as follow-up issues (`dev-h51jk8`, `dev-q74vex`, `dev-50gqbb`).
 
-A repository declares the workflow that publishes to crates.io in `dev.toml`:
+A repository declares the workflow that publishes to crates.io in `dev.toml` at the repository root:
 
 ```toml
 [extension.cargo]
 workflow = "release.yml"
 environment = "release"               # only if the workflow uses one
 ```
+
+In a monorepo with projects, `[extension.cargo]` belongs only in the root `dev.toml` and applies to project folders as well. At the root of a repository without a `Cargo.toml` there, `dev cargo init` names the project folders that contain a `Cargo.toml`.
+
+Inside a Cargo workspace where a member has its own release in `dev.toml` (a `[release]` table with a different `tag`), `dev-cargo version` and `dev-cargo publish` leave out workspace members that belong to another release. A member belongs to the project with the nearest `dev.toml` above it, and must declare a version of its own rather than `version.workspace = true`. Writing a version updates `Cargo.lock` at the workspace root; for crates belonging to another release that depend on the bumped crate by path and version, `dev-cargo version` updates their requirement only when Cargo could not otherwise resolve the workspace (such as an exact pin or a breaking bump), leaving compatible requirements unchanged. When a crate in one release depends on an unpublished version from another release, order those releases with `needs` on the publish task in `dev.toml`; `dev-cargo` does not order across releases itself.
 
 In GitHub Actions, `rust-lang/crates-io-auth-action` exchanges the workflow's OIDC token for a short-lived Cargo token and exports `CARGO_REGISTRY_TOKEN`. `dev-cargo` gets no token itself:
 
@@ -62,7 +66,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev-cargo` reads the table `[extension.cargo]` in the nearest `dev.toml` around the current directory. Its optional keys are `workflow`, a file name ending in `.yml` or `.yaml` without `/`, and `environment`, the name of an environment on GitHub. Any other key or invalid value is an error that names the place. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and `format` have to be valid. `version` and `publish` work without `[extension.cargo]` or `dev.toml`, and still refuse wrong keys there.
+`dev-cargo` reads the table `[extension.cargo]` in the `dev.toml` at the root of the repository around the current directory. Its optional keys are `workflow`, a file name ending in `.yml` or `.yaml` without `/`, and `environment`, the name of an environment on GitHub. In a repository with projects, `workflow` and `environment` belong only in the root `dev.toml` and apply to project folders as well; placing them in a project's `dev.toml` is an error that names the place. Any other key or invalid value is an error that names the place. Without projects, the rest of `dev.toml` can be of a newer `dev`, so only its TOML and `format` have to be valid. `version` and `publish` work without `[extension.cargo]` or `dev.toml`, and still refuse wrong keys there.
 
 ---
 
@@ -77,7 +81,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev-cargo version` prints the version of the package or workspace in the current directory. `dev-cargo version VERSION` writes `VERSION` to `Cargo.toml`, updates the version in dependencies between crates of that workspace where `Cargo.toml` names one, and updates `Cargo.lock` if one exists. It keeps comments, formatting and all other entries unchanged, works offline without a registry cache, creates no commit and no tag, and runs no build script. It refuses a missing `Cargo.toml`, an invalid or build-metadata version, disagreeing workspace versions on read, or writing to a member whose version is inherited from a parent workspace.
+`dev-cargo version` prints the version of the package or workspace in the current directory. `dev-cargo version VERSION` writes `VERSION` to `Cargo.toml`, updates the version in dependencies between crates of that release where `Cargo.toml` names one, and updates `Cargo.lock` at the workspace root if one exists. When a Cargo workspace contains members that belong to another release (a project whose nearest `dev.toml` above the member sets a `[release]` `tag` differing from the one applying to the current folder), `version` leaves those members out of its read and write scope, refuses an excluded member that inherits `version.workspace = true`, and updates path-and-version dependency requirements in manifests of another release only when Cargo could not otherwise resolve the workspace. It keeps comments, formatting and all other entries unchanged, works offline without a registry cache, creates no commit and no tag, and runs no build script. It refuses a missing `Cargo.toml`, an invalid or build-metadata version, disagreeing versions within the current release on read, or writing to a member whose version is inherited from a parent workspace.
 
 ---
 
@@ -92,7 +96,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-cargo publish [VERSION] [--dry-run]` publishes the publishable crates of the package or workspace in the current directory to crates.io. It skips crates with `publish = false` or restricted to other registries. Before uploading anything, it checks the crates.io sparse index for every publishable crate, retrying transient failures, without using a stale cache, and fails if a crate version disagrees with `VERSION` or `DEV_VERSION`. It skips crates that crates.io already has in that version, passes the remaining crates to `cargo publish` so Cargo orders them by their dependencies, stops cleanly on signals, and publishes nothing with `--dry-run`.
+`dev-cargo publish [VERSION] [--dry-run]` publishes the publishable crates of the package or workspace in the current directory to crates.io, leaving out workspace members that belong to another release (whose nearest `dev.toml` sets a different `[release]` `tag`). It skips crates with `publish = false` or restricted to other registries. Before uploading anything, it checks the crates.io sparse index for every publishable crate in scope, retrying transient failures, without using a stale cache, and fails if a crate version disagrees with `VERSION` or `DEV_VERSION`. It skips crates that crates.io already has in that version, passes the remaining crates to `cargo publish` so Cargo orders them by their dependencies, stops cleanly on signals, and publishes nothing with `--dry-run`. Cross-release publish order comes from `needs` in `dev.toml`, not from `dev-cargo`.
 
 ---
 
@@ -107,7 +111,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev-cargo init [--dry-run]` creates each publishable crate of the package or workspace in the current directory that crates.io lacks, and connects the workflow and environment in `[extension.cargo]` to the repository on github.com to which the remote `origin` leads. The workflow file must exist in `.github/workflows`. It checks the registry before asking, shows the plan and asks once on a terminal unless `--dry-run`. A missing crate is created from a temporary minimal `0.0.0` placeholder without modifying the repository. Rate limits stop cleanly or wait and explain how to continue, and repeating `init` finishes only what is left without duplicating an existing matching publisher.
+`dev-cargo init [--dry-run]` creates each publishable crate of the package or workspace in the current directory that crates.io lacks, and connects the workflow and environment in `[extension.cargo]` of the root `dev.toml` to the repository on github.com to which the remote `origin` leads. The workflow file must exist in `.github/workflows`. At the root of a repository without a `Cargo.toml` there, it names the project folders that have a `Cargo.toml` so the user knows where to call it. It checks the registry before asking, shows the plan and asks once on a terminal unless `--dry-run`. A missing crate is created from a temporary minimal `0.0.0` placeholder without modifying the repository. Rate limits stop cleanly or wait and explain how to continue, and repeating `init` finishes only what is left without duplicating an existing matching publisher.
 
 ---
 
