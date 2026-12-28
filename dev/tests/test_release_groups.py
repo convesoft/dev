@@ -241,3 +241,55 @@ assets = ["dist/root.bin"]
         write_file("dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
         write_file("q/dev.toml", 'format = 1\n[release]\ntag = "q-v{version}"\nlatest = true\n')
         self.assertIn("only one project can set latest = true", self.refused("plan"))
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-DRY-RUN
+    def test_apply_requires_selection_when_several_releases_and_writes_shared_group(self):
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("crates/a/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\n')
+        write_file("crates/a/VERSION", "2.0.0\n")
+        write_file("crates/b/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\n')
+        write_file("crates/b/VERSION", "2.0.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        git("tag", "engine-v2.0.0")
+        write_file("root.txt", "1\n")
+        write_file("crates/a/lib.rs", "1\n")
+        commit("feat: change both")
+
+        # At the root without a selection, apply refuses and lists all releases.
+        err = self.refused("apply")
+        self.assertIn("there are 2 releases", err)
+        self.assertIn("release v{version} (root)", err)
+        self.assertIn("release engine-v{version} (crates/a, crates/b)", err)
+        # Same refusal with --dry-run (writes nothing).
+        self.assertIn("there are 2 releases", self.refused("apply", "--dry-run"))
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "2.0.0\n")
+        self.assertEqual(pathlib.Path("crates/b/VERSION").read_text(), "2.0.0\n")
+
+        # --dry-run with --project crates/a prints both shared files and writes nothing.
+        dry = self.call("release", "apply", "--dry-run", "--project", "crates/a")
+        self.assertEqual((dry.returncode, dry.stderr), (0, ""))
+        self.assertIn("release engine-v{version} (crates/a, crates/b)", dry.stdout)
+        self.assertIn("write crates/a/VERSION: 2.0.0 -> 2.1.0", dry.stdout)
+        self.assertIn("write crates/b/VERSION: 2.0.0 -> 2.1.0", dry.stdout)
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "2.0.0\n")
+
+        # apply inside crates/b writes BOTH crates/a/VERSION and crates/b/VERSION, leaving root untouched.
+        ran = self.call("release", "apply", cwd=os.path.join(self.root, "crates/b"))
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout + ran.stderr)
+        self.assertIn("wrote version 2.1.0 for release engine-v{version} (crates/a, crates/b)", ran.stdout)
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "2.1.0\n")
+        self.assertEqual(pathlib.Path("crates/b/VERSION").read_text(), "2.1.0\n")
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+
+        # apply --root writes ONLY root VERSION.
+        ran_root = self.call("release", "apply", "--root")
+        self.assertEqual((ran_root.returncode, ran_root.stderr), (0, ""), ran_root.stdout + ran_root.stderr)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.1.0\n")
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "2.1.0\n")
+
