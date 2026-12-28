@@ -9,9 +9,14 @@ run = "scripts/setup.sh"
 [task.test]
 run = "scripts/test.sh"
 
+# For `checks`: two calls of Blood at once in one checkout can fail with "source was superseded".
+# `test` itself needs nothing, because a release tests its packages without Blood.
+[task.test.variant.after-check]
+needs = ["check"]
+
 # Every check that CI runs, the fast ones first.
 [task.checks]
-needs = ["check", { task = "check", variant = "assumptions" }, "test"]
+needs = ["check", { task = "check", variant = "assumptions" }, { task = "test", variant = "after-check" }]
 
 [task.check]
 run = "scripts/check.sh"
