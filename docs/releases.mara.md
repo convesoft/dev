@@ -136,6 +136,8 @@ dev release publish                       # every version that is not published 
 
 A commit counts for a release only when it changes a file owned by one of its projects, or by the root if the release includes the root. A commit that changes only a file outside a project's folder, such as a root lockfile or shared code at the root, does not cause a release of that project. If you want to release a project after such a change, write the next version into its manifest yourself in a commit (or share one `tag` across projects that must release together). Conversely, when `apply` for a project also updates a lockfile at the root, that commit counts for the root release if the root has a `tag`, and nothing releases until you choose it with `dev release apply --root`.
 
+A project with a `tag` of its own must keep its version in its own manifest, not inherited from the root (such as `version.workspace = true` in Cargo). `dev release apply` updates and verifies only the selected release, and the release pull request shows every changed file before anything is published.
+
 ## Requirements
 
 ---

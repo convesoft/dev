@@ -102,6 +102,7 @@ pub fn main() -> u8 {
                 },
                 .Doctor => {
                     let ws = workspace()?
+                    dev.release_groups.validate_workspace(ws)?
                     // @mara implements REQ-DOCTOR
                     // @mara implements REQ-PROJECT-SETTINGS
                     // @mara implements REQ-EXTENSION-TASK
@@ -193,8 +194,11 @@ pub fn main() -> u8 {
                 .ReleasePublish { args, dry_run } => {
                     let ws = workspace()?
                     let groups = dev.release_groups.resolve(ws)?
-                    if groups.len() > 1 || !groups[0].whole_repo {
-                        fail dev.version.Refused { message: "publishing multiple or project-scoped releases requires Phase 2 (after dev-j866ph 1c)" }
+                    let has_project_release = for p in ws.projects {
+                        if p.config.release.is_some() { break true }
+                    } else { false }
+                    if has_project_release || groups.len() > 1 || !groups[0].whole_repo || !groups[0].publish_tasks.is_empty() || groups[0].expected_publish_task.is_some() {
+                        fail dev.version.Refused { message: "publishing project or task-based releases requires Phase 2 (after dev-j866ph 1c)" }
                     }
                     let config = release_config()?
                     match dev.publish.check(config, args)? {

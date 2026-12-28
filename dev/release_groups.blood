@@ -288,9 +288,9 @@ pub fn resolve(workspace: dev.projects.Workspace) -> Vec<Group> fails { dev.vers
     groups
 }
 
-/// Validates cross-file `[release]` rules across `workspace` for non-release commands such as
-/// `dev doctor` and `dev test`, failing with `dev.config.Invalid` if any `[release]` is invalid.
-/// Does nothing when no file in `workspace` declares `[release]`.
+/// Validates cross-file `[release]` rules across a full `workspace` (used by `dev doctor`),
+/// failing with `dev.config.Invalid` if any `[release]` is invalid. Does nothing when no file in
+/// `workspace` declares `[release]`.
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 pub fn validate_workspace(workspace: dev.projects.Workspace) fails { dev.config.Invalid } {
