@@ -424,8 +424,6 @@ class Queue(DevTest):
             ("exclusive",): [["exclusive"]],
             ("exclusive", "--variant", "quick"): [[]],
             ("exclusive", "--variant", "serve"): [[]],
-            # The group itself takes no slot.
-            ("group",): [[], ["shared"]],
         }
         for words, modes in cases.items():
             with self.subTest(words):
@@ -433,6 +431,10 @@ class Queue(DevTest):
                 self.assertEqual(ran.returncode, 0)
                 seen = [[job["mode"] for job in json.loads(line)["running"]] for line in ran.stdout.splitlines()]
                 self.assertEqual(seen, modes)
+        # The group itself takes no slot. Its light step can see the shared one beside it.
+        ran = self.run_dev("group")
+        self.assertEqual(ran.returncode, 0)
+        self.assertEqual({(job["task"], job["mode"]) for line in ran.stdout.splitlines() for job in json.loads(line)["running"]}, {("standard", "shared")})
 
     # @mara verifies REQ-WEIGHT
     # @mara verifies REQ-LONG-RUNNING
