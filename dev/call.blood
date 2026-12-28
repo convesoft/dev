@@ -1,9 +1,9 @@
 /// Reads the command line.
 namespace dev.call
 
-/// Whether a call runs steps, prints a text plan, or prints a JSON plan.
+/// Whether a call runs steps, prints a text plan, prints a JSON plan, or prints task help.
 @derive(Copy, std.Eq, std.Show)
-pub enum Mode { Run, Plan, PlanJson }
+pub enum Mode { Run, Plan, PlanJson, Help }
 
 /// One call of a task. `bare` says that the first of `args` is a word before `--`, which can name a
 /// variant of a task that runs only as one. `projects` holds the names given with `--project`, and
@@ -48,6 +48,7 @@ fn add_variants(mut variants: Vec<str>, list: str, task: str, projects: Vec<str>
             ex.push("release")
             if mode is .Plan | .PlanJson { ex.push("--plan") }
             if mode is .PlanJson { ex.push("--json") }
+            if mode is .Help { ex.push("--help") }
             fail Usage { message: "--variant needs a name, for example: ${to_shell(ex)}" }
         }
         if !variants.contains(name) { variants.push(name.clone()) }
@@ -62,9 +63,40 @@ fn add_project(mut projects: Vec<str>, raw: str, task: str, mode: Mode) fails { 
         let ex: Vec<str> = ["dev", task.clone(), "--project", "server"]
         if mode is .Plan | .PlanJson { ex.push("--plan") }
         if mode is .PlanJson { ex.push("--json") }
+        if mode is .Help { ex.push("--help") }
         fail Usage { message: "--project needs a name, for example: ${to_shell(ex)}" }
     }
     if !projects.contains(name) { projects.push(name) }
+}
+
+/// Collects all non-empty `--project` names and `--root` before `--` so error suggestions keep the
+/// full scope even when `--variant=` precedes `--project` or `--root`.
+fn scan_scope(words: Vec<str>) -> (Vec<str>, bool) {
+    let projects: Vec<str> = []
+    let root = false
+    let next_proj = false
+    for i in 1..words.len() {
+        let w = words[i]
+        if next_proj {
+            next_proj = false
+            if !w.starts_with("-") {
+                let name = if w.ends_with("/") { w[0..w.len() - 1].clone() } else { w.clone() }
+                if !name.is_empty() && !projects.contains(name) { projects.push(name) }
+            }
+            continue
+        }
+        if w == "--" { break }
+        if w == "--root" {
+            root = true
+        } else if w == "--project" {
+            next_proj = true
+        } else if w.starts_with("--project=") {
+            let v = w["--project=".len()..w.len()].clone()
+            let name = if v.ends_with("/") { v[0..v.len() - 1].clone() } else { v }
+            if !name.is_empty() && !projects.contains(name) { projects.push(name) }
+        }
+    }
+    (projects, root)
 }
 
 /// The arguments as text. `dev` would otherwise change bytes that are not UTF-8 without a word.
@@ -94,7 +126,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             for w in words[1..words.len()] {
                 if project_next {
                     project_next = false
-                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0], .Run)?
+                    add_project(mut projects, if w.starts_with("-") { "" } else { w.clone() }, words[0], .Help)?
                     continue
                 }
                 if w == "--" { break }
@@ -103,10 +135,10 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
                 } else if w == "--project" {
                     project_next = true
                 } else if w.starts_with("--project=") {
-                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0], .Run)?
+                    add_project(mut projects, w["--project=".len()..w.len()].clone(), words[0], .Help)?
                 }
             }
-            if project_next { add_project(mut projects, "", words[0], .Run)? }
+            if project_next { add_project(mut projects, "", words[0], .Help)? }
             return .HelpTask { task: words[0].clone(), projects, root }
         }
     }
@@ -239,6 +271,7 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
     let plan = has_own(words, "--plan")
     let json = plan && has_own(words, "--json")
     let mode: Mode = if plan { if json { .PlanJson } else { .Plan } } else { .Run }
+    let (hint_projects, hint_root) = scan_scope(words)
     let unknown: Option<str> = .None
     // How many of `args` come before that flag.
     let before: u64 = 0
@@ -248,7 +281,7 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         if names_next {
             names_next = false
             // A name that starts with "-" needs the form --variant=NAME.
-            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task, projects, root, mode)?
+            add_variants(mut variants, if word.starts_with("-") { "" } else { word.clone() }, task, hint_projects, hint_root, mode)?
             continue
         }
         if project_next {
@@ -267,7 +300,7 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
         } else if own && (word == "--plan" || (json && word == "--json")) {
             continue
         } else if own && word.starts_with("--variant=") {
-            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task, projects, root, mode)?
+            add_variants(mut variants, word["--variant=".len()..word.len()].clone(), task, hint_projects, hint_root, mode)?
         } else if own && word.starts_with("--project=") {
             add_project(mut projects, word["--project=".len()..word.len()].clone(), task, mode)?
         } else if own && word.starts_with("-") && word != "-" {
@@ -281,7 +314,7 @@ fn parse_call(words: Vec<str>) -> Request fails { Usage } {
             args.push(word.clone())
         }
     }
-    if names_next { add_variants(mut variants, "", task, projects, root, mode)? }
+    if names_next { add_variants(mut variants, "", task, hint_projects, hint_root, mode)? }
     if project_next { add_project(mut projects, "", task, mode)? }
     if unknown is .Some(flag) {
         let call: Vec<str> = ["dev", task.clone()]

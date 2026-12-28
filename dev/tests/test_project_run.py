@@ -500,3 +500,5 @@ run = "echo web-check"
         self.assertIn("dev ship --project api --variant prod --plan --json", self.refused("publish", "production", "--plan", "--json"))
         self.assertIn("dev deploy --project server --plan --json", self.refused("deploy", "--project=", "--plan", "--json"))
         self.assertIn("dev deploy --project api --variant release --plan --json", self.refused("deploy", "--project", "api", "--variant=", "--plan", "--json"))
+        self.assertIn("dev deploy --project api --variant release", self.refused("deploy", "--variant=", "--project", "api"))
+        self.assertIn("dev deploy --project server --help", self.refused("deploy", "--project=", "--help", "--plan", "--json"))
