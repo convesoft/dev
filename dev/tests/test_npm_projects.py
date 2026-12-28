@@ -397,3 +397,42 @@ elif "rev-parse" in sys.argv and "--show-toplevel" in sys.argv:
         self.assertIn("git", pack_mono.stderr)
         pub_mono = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.3", str(repo / "out/npm"), "--dry-run"], cwd=repo / "packages/sub", env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(pub_mono.returncode, 0, pub_mono.stderr)
+
+    # @mara verifies REQ-NPM-PROJECTS
+    # @mara verifies REQ-PROJECT-FOUND
+    def test_gitignored_dev_toml_is_ignored_by_publish_and_named_check(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        registry = Registry()
+        self.addCleanup(registry.close)
+        registry.put("@me/lib", "1.2.3", files={"index.js": "export default 1\n"})
+        bin_dir = folder / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "npm"
+        wrapper.write_text(CLIENT.format(python=sys.executable, program=shutil.which("npm"), url=registry.url))
+        wrapper.chmod(0o755)
+        env = {
+            **{k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_", "pnpm_", "git_"))},
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        }
+
+        repo = folder / "repository"
+        repo.mkdir()
+        git("init", "-q", cwd=repo)
+        dev_toml = 'format = 1\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/lib"\n'
+        (repo / ".gitignore").write_text("dist/\n")
+        (repo / "dev.toml").write_text(dev_toml)
+        # Copy root dev.toml (with root-only license) into gitignored dist/ and run publish and named check from dist/.
+        (repo / "dist/npm").mkdir(parents=True)
+        (repo / "dist/dev.toml").write_text(dev_toml)
+        with tarfile.open(repo / "dist/npm/me-lib-1.2.4.tgz", "w:gz") as tar:
+            data = json.dumps({"name": "@me/lib", "version": "1.2.4"}).encode()
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+        pub = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.4", "npm", "--dry-run"], cwd=repo / "dist", env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pub.returncode, 0, pub.stderr)
+        chk = subprocess.run([os.environ["DEV_NPM"], "check", "@me/lib"], cwd=repo / "dist", env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        ver = subprocess.run([os.environ["DEV_NPM"], "verify", "1.2.3", "@me/lib"], cwd=repo / "dist", env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(ver.returncode, 0, ver.stderr)

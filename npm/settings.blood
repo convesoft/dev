@@ -338,13 +338,25 @@ pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.
     repository_of(start)?.active()
 }
 
+/// Whether `rel/dev.toml` below Git root `top` is ignored by Git (untracked and matched by
+/// `.gitignore`). Returns `false` if `git` is not on `PATH` or cannot answer.
+fn is_git_ignored(top: str, rel: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    if !has_git_on_path() { return false }
+    let prev = std.sys.ProcSys.signal(dev.process.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.process.CHLD, prev) } }
+    let out = dev.checkout.ask(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(literal)$rel/dev.toml"]) catch {
+        dev.checkout.Refused { .. } => return false
+    }
+    out.is_empty()
+}
+
 /// Reads only the root `[extension.npm]` (for `client`, without needing `git` or listing sibling
 /// projects) and validates the current project's `[extension.npm]` if `start` is inside one.
 /// Used by `publish`, and by `check` and `verify` when explicit package names are given.
 // @mara implements REQ-NPM-CLIENT
 // @mara implements REQ-NPM-SETTINGS
 // @mara implements REQ-NPM-PROJECTS
-pub fn client_settings_of(start: str) -> Settings needs { std.sys.Fs } fails { dev.config.Invalid } {
+pub fn client_settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid } {
     let here = std.sys.Fs.resolve(start) catch {
         std.sys.IoError { path, kind } => fail dev.config.Invalid { message: "cannot look for dev.toml: $path: $kind." }
     }
@@ -356,16 +368,21 @@ pub fn client_settings_of(start: str) -> Settings needs { std.sys.Fs } fails { d
     let excluded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
     let projects: Vec<dev.projects.Project> = []
     let current: Option<dev.projects.Project> = .None
-    if dev.config.root_of(here)? is .Some(near) && near != top {
-        let prefix = if top == "/" { "/" } else { "$top/" }
-        if near.starts_with(prefix) {
-            let rel = near[prefix.len()..near.len()].clone()
-            if !is_scratch_project(rel) && !dev.glob.excludes(excluded, rel) {
-                let proj = dev.projects.Project { name: rel, root: near }
+    let prefix = if top == "/" { "/" } else { "$top/" }
+    let dir = here.clone()
+    while dir != top && dir.starts_with(prefix) {
+        if entry_exists(std.path.join(dir, "dev.toml")) {
+            let rel = dir[prefix.len()..dir.len()].clone()
+            if !is_scratch_project(rel) && !dev.glob.excludes(excluded, rel) && !is_git_ignored(top, rel) {
+                let proj = dev.projects.Project { name: rel, root: dir.clone() }
                 projects.push(proj.clone())
                 current = .Some(proj)
+                break
             }
         }
+        let parent = std.path.parent(dir) ?? top
+        if parent == dir { break }
+        dir = parent
     }
     if !has_root_config && projects.is_empty() { return empty_repository(start).active() }
     repository_from(dev.projects.Found { root: top, has_root_config, projects, current })?.active()
