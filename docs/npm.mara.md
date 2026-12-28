@@ -220,13 +220,13 @@ Two packages with the same name are an error, and so is any other key or value. 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-NPM-PROJECTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Derives from | [REQ-PROJECT-FOUND](projects.mara.md#01MAWCVE9ED6SDB35P2GNXK9MQ) |
 
-In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. The same name in two files is an error that names both.
+In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. The same name in two files is an error that names both.
 
-`client`, `workflow`, `environment` and `license` count for the whole repository, so only the `dev.toml` at the root can have them. In a project they are an error. A project without a `LICENSE` file gets those of the root.
+`client`, `workflow`, `environment` and `license` count for the whole repository, so only the `dev.toml` at the root can have them. In a project they are an error. A project without a `LICENSE` file gets those of the root, and packing fails if neither has one.
 
 ---
 

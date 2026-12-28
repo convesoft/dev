@@ -35,11 +35,20 @@ pub fn place_on_disk(path: str) -> str needs { std.sys.Fs } fails { Failure } {
 /// The path of `name` in the folder `path` of `dev.toml`.
 fn path_below(path: str, name: str) -> str { if path == "." { name.clone() } else { "$path/$name" } }
 
+/// The path of `path` as shown in error messages: prefixed with the project name when inside one.
+fn display_path(package: Declared, path: str) -> str {
+    if package.project is .Some(proj) {
+        if path == "." { proj.clone() } else { "$proj/$path" }
+    } else {
+        path.clone()
+    }
+}
+
 /// Where `path` of `dev.toml` leads. Only `.` leads to `folder` itself, which has no links in it.
 // @mara implements REQ-NPM-PACK-CHECKS
-fn path_inside(folder: str, path: str) -> str needs { std.sys.Fs } fails { Failure } {
-    let found = std.sys.Fs.resolve(std.path.join(folder, path)) catch { std.sys.IoError { kind, .. } => fail io_failure(path, kind) }
-    if path != "." && !found.starts_with(if folder == "/" { "/" } else { "$folder/" }) { fail failure("$path leads out of $folder.") }
+fn path_inside(folder: str, path: str, label: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let found = std.sys.Fs.resolve(std.path.join(folder, path)) catch { std.sys.IoError { kind, .. } => fail io_failure(label, kind) }
+    if path != "." && !found.starts_with(if folder == "/" { "/" } else { "$folder/" }) { fail failure("$label leads out of $folder.") }
     found
 }
 
@@ -230,19 +239,37 @@ fn place_of(pattern: str, platform: str) -> str {
     std.text.join(parts.slice(start, parts.len()), "/").replace(PLATFORM, platform)
 }
 
-/// The licences beside `dev.toml`.
-// @mara implements REQ-NPM-PACK
-fn licences_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+/// The `LICENSE*` or `LICENCE*` file names in `folder`, sorted.
+fn licence_names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
     let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail io_failure(folder, kind) }
     let names = [entry.name.clone() for entry in entries if entry.kind != .Dir && (entry.name.starts_with("LICENSE") || entry.name.starts_with("LICENCE"))]
-    if names.is_empty() { fail failure("$folder has no file LICENSE, and every package needs one.") }
     names.sort()
     names
 }
 
-/// Adds those of `names` that the package does not have itself.
-fn add_missing(mut stage: Stage, folder: str, names: Vec<str>) needs { std.sys.Fs } fails { Failure } {
-    for name in names { if !stage.files.contains(name) { add_tree(mut stage, Source { path: name.clone(), file: path_inside(folder, name)?, place: name.clone() }, "")? } }
+/// The folder and licence file names for `package`: those beside its `dev.toml`, or else those
+/// beside the root `dev.toml`.
+// @mara implements REQ-NPM-PACK
+// @mara implements REQ-NPM-PROJECTS
+fn licences_for(package: Declared, root: str) -> (str, Vec<str>) needs { std.sys.Fs } fails { Failure } {
+    let own = licence_names_in(package.folder)?
+    if !own.is_empty() { return (package.folder.clone(), own) }
+    if package.folder != root {
+        let from_root = licence_names_in(root)?
+        if !from_root.is_empty() { return (root.clone(), from_root) }
+        fail failure("Neither ${package.folder} nor $root has a file LICENSE, and every package needs one.")
+    }
+    fail failure("${package.folder} has no file LICENSE, and every package needs one.")
+}
+
+/// Adds those of `names` that the package does not have itself, reading them from `folder`.
+fn add_missing(mut stage: Stage, folder: str, prefix: Option<str>, names: Vec<str>) needs { std.sys.Fs } fails { Failure } {
+    for name in names {
+        if !stage.files.contains(name) {
+            let label = if prefix is .Some(proj) { "$proj/$name" } else { name.clone() }
+            add_tree(mut stage, Source { path: label.clone(), file: path_inside(folder, name, label)?, place: name.clone() }, "")?
+        }
+    }
 }
 
 /// The repository on github.com to which the remote `origin` leads, for `package.json`.
@@ -342,29 +369,30 @@ fn list_files(client: Client, folder: str) -> Answer needs { std.sys.Env, std.sy
 // @mara implements ADR-NPM-PACK
 fn origin_of(settings: Settings, package: Declared, path: str, version: str, directory: str) -> Origin needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
     let name = package.name.clone()
-    let folder = path_inside(settings.folder, path)?
+    let folder = path_inside(package.folder, path, display_path(package, path))?
     let file = path_below(path, "package.json")
-    let place = path_inside(settings.folder, file)?
-    let source = std.sys.Fs.read(place) catch { std.sys.IoError { kind, .. } => fail io_failure(file, kind) }
-    let manifest: std.json.Value = std.json.decode(std.text.from_utf8_lossy(source)) catch { std.json.Bad { .. } => fail failure("$file is not valid JSON.") }
+    let shown_file = display_path(package, file)
+    let place = path_inside(package.folder, file, shown_file)?
+    let source = std.sys.Fs.read(place) catch { std.sys.IoError { kind, .. } => fail io_failure(shown_file, kind) }
+    let manifest: std.json.Value = std.json.decode(std.text.from_utf8_lossy(source)) catch { std.json.Bad { .. } => fail failure("$shown_file is not valid JSON.") }
     let own = text_in(manifest, "name")
-    if own != name { fail failure("$file has the name \"$own\", but dev.toml calls the package $name.") }
+    if own != name { fail failure("$shown_file has the name \"$own\", but dev.toml calls the package $name.") }
     let client = settings.client
     if client is .Pnpm {
         // pnpm would pack another folder, or under another name.
         let config = members_in(manifest.get("publishConfig") ?? .Null)
-        if has_member(config, "directory") { fail failure("$file has \"directory\" in its publishConfig. Remove it, and name that folder in from.") }
-        if has_member(config, "name") { fail failure("$file has \"name\" in its publishConfig. Remove it, because dev.toml names the package.") }
+        if has_member(config, "directory") { fail failure("$shown_file has \"directory\" in its publishConfig. Remove it, and name that folder in from.") }
+        if has_member(config, "name") { fail failure("$shown_file has \"name\" in its publishConfig. Remove it, because dev.toml names the package.") }
     }
     let answer = list_files(client, folder)?
-    let called = if path == "." { "the folder of dev.toml" } else { path.clone() }
+    let called = if path == "." { package.project.clone() ?? "the folder of dev.toml" } else { display_path(package, path) }
     if answer.status != 0 { fail failure("${client.name()} cannot pack $called${reason(answer)}") }
     let listed = read_listing(client, answer, name) ?? fail failure(if client is .Npm { "npm does not say which files of $called it packs. If a file .npmrc sets workspace or workspaces, remove that." } else { "pnpm does not say which files of $called it packs." })
     if client is .Pnpm {
         listed.files = [one.clone() for one in listed.files if !is_left_out(folder, one)]
-        manifest = released_manifest(folder, file, name, manifest, listed.manifest, settings.packages, version)?
+        manifest = released_manifest(folder, shown_file, name, manifest, listed.manifest, settings.all_packages, version)?
     }
-    let files = [one.clone() for one in listed.files if !is_scratch(one) && !(std.path.join(folder, one).starts_with("$directory/") && is_own_tarball(one, settings.packages))]
+    let files = [one.clone() for one in listed.files if !is_scratch(one) && !(std.path.join(folder, one).starts_with("$directory/") && is_own_tarball(one, settings.all_packages))]
     Origin { path: path.clone(), folder, manifest, files }
 }
 
@@ -483,23 +511,28 @@ fn new_stage(scratch: str, count: u64, name: str) -> Stage { Stage { name: name.
 
 /// Puts the package of `package` for `platform` together.
 // @mara implements REQ-NPM-PACK
+// @mara implements REQ-NPM-PROJECTS
 fn stage_platform(settings: Settings, package: Declared, about: About, platform: str, version: str, mut stage: Stage) needs { std.sys.Env, std.sys.Fs, Machine } fails { Failure, Stopped } {
     let end = if platform.starts_with("win32") { ".exe" } else { "" }
     let pattern = package.program ?? fail failure("${package.name} has platforms, but no program. Add program = \"dist/$PLATFORM/tool\" in dev.toml.")
     let path = "${pattern.replace(PLATFORM, platform)}$end"
-    let source = path_inside(settings.folder, path)?
-    let content = std.sys.Fs.read(source) catch { std.sys.IoError { kind, .. } => fail io_failure(path, kind) }
+    let label = display_path(package, path)
+    let source = path_inside(package.folder, path, label)?
+    let content = std.sys.Fs.read(source) catch { std.sys.IoError { kind, .. } => fail io_failure(label, kind) }
     let machine = machine_of(content) ?? "nothing that dev-npm knows"
-    if machine != machine_in(platform) { fail failure("$path is not a program for $platform, but for $machine.") }
-    check_libc(path, content, platform)?
+    if machine != machine_in(platform) { fail failure("$label is not a program for $platform, but for $machine.") }
+    check_libc(label, content, platform)?
     let place = "${if package.launcher.is_some() { version.clone() } else { "bin" }}/${last_of(pattern)}$end"
     add_file(mut stage, place, content, true)?
-    check_version(path, std.path.join(stage.root, place), content, platform, version)?
+    check_version(label, std.path.join(stage.root, place), content, platform, version)?
     for pattern in package.platform_files {
         let path = pattern.replace(PLATFORM, platform)
-        add_tree(mut stage, Source { path: path.clone(), file: path_inside(settings.folder, path)?, place: place_of(pattern, platform) }, platform)?
+        let shown = display_path(package, path)
+        add_tree(mut stage, Source { path: shown.clone(), file: path_inside(package.folder, path, shown)?, place: place_of(pattern, platform) }, platform)?
     }
-    add_missing(mut stage, settings.folder, licences_in(settings.folder)?)?
+    let (licence_folder, licence_names) = licences_for(package, settings.folder)?
+    let licence_prefix: Option<str> = if licence_folder == package.folder { package.project.clone() } else { .None }
+    add_missing(mut stage, licence_folder, licence_prefix, licence_names)?
     let parts = platform.split("-")
     let manifest: Vec<Member> = []
     set_member(mut manifest, "name", json_text(stage.name))
@@ -527,13 +560,14 @@ fn add_about(mut manifest: Vec<Member>, about: About) {
 
 /// Puts the main package of `package` together.
 // @mara implements REQ-NPM-PACK
+// @mara implements REQ-NPM-PROJECTS
 fn stage_main(settings: Settings, package: Declared, about: About, origin: Option<Origin>, version: str, mut stage: Stage) needs { std.sys.Fs } fails { Failure } {
     let manifest: Vec<Member> = []
-    let file = if origin is .Some(from) { path_below(from.path, "package.json") } else { "" }
+    let file = if origin is .Some(from) { display_path(package, path_below(from.path, "package.json")) } else { "" }
     let own: std.json.Value = if origin is .Some(from) { from.manifest.clone() } else { .Null }
     if origin is .Some(from) {
         if own is .Object { keys, values } { for i in 0..keys.len() { set_member(mut manifest, keys.get(i), values.get(i)) } }
-        for path in from.files { if path != "package.json" { add_tree(mut stage, Source { path: path_below(from.path, path), file: std.path.join(from.folder, path), place: path.clone() }, "")? } }
+        for path in from.files { if path != "package.json" { add_tree(mut stage, Source { path: display_path(package, path_below(from.path, path)), file: std.path.join(from.folder, path), place: path.clone() }, "")? } }
         check_named(stage, own, file)?
         check_dependencies(package.name, own, file)?
     }
@@ -563,11 +597,16 @@ fn stage_main(settings: Settings, package: Declared, about: About, origin: Optio
         for platform in package.platforms { set_member(mut optional, "${package.name}-$platform", json_text(version)) }
         set_member(mut manifest, "optionalDependencies", object_of(optional))
     }
-    for path in package.files { add_tree(mut stage, Source { path: path.clone(), file: path_inside(settings.folder, path)?, place: path.clone() }, "")? }
-    add_missing(mut stage, settings.folder, licences_in(settings.folder)?)?
+    for path in package.files {
+        let shown = display_path(package, path)
+        add_tree(mut stage, Source { path: shown.clone(), file: path_inside(package.folder, path, shown)?, place: path.clone() }, "")?
+    }
+    let (licence_folder, licence_names) = licences_for(package, settings.folder)?
+    let licence_prefix: Option<str> = if licence_folder == package.folder { package.project.clone() } else { .None }
+    add_missing(mut stage, licence_folder, licence_prefix, licence_names)?
     let has_readme = false
     for path in stage.files.keys_view() { has_readme = has_readme || (!path.contains("/") && std.text.ascii_lower_str(path).starts_with("readme")) }
-    if !has_readme { add_missing(mut stage, settings.folder, ["README.md"])? }
+    if !has_readme { add_missing(mut stage, package.folder, package.project, ["README.md"])? }
     if (own.get("files") ?? .Null) is .List { items } {
         // npm packs only what this list names.
         let all: Vec<std.json.Value> = []
@@ -606,13 +645,14 @@ fn check_tarball(client: Client, stage: Stage, file: str, folder: str) needs { s
 /// other way round, what the package holds would be gone afterwards. `origin` already lacks the tarballs of
 /// earlier runs.
 // @mara implements REQ-NPM-PACK-CHECKS
-fn check_apart(settings: Settings, package: Declared, origin: Option<Origin>, directory: str) needs { std.sys.Fs } fails { Failure } {
+fn check_apart(package: Declared, origin: Option<Origin>, directory: str) needs { std.sys.Fs } fails { Failure } {
     let paths = [path.clone() for path in package.files]
     for platform in package.platforms { for pattern in package.platform_files { paths.push(pattern.replace(PLATFORM, platform)) } }
     for path in paths {
-        let source = path_inside(settings.folder, path)?
-        if "$directory/".starts_with("$source/") { fail failure("$directory is in $path, which goes into ${package.name}. Pack into another folder.") }
-        if source.starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Pack into another folder.") }
+        let label = display_path(package, path)
+        let source = path_inside(package.folder, path, label)?
+        if "$directory/".starts_with("$source/") { fail failure("$directory is in $label, which goes into ${package.name}. Pack into another folder.") }
+        if source.starts_with("$directory/") { fail failure("${package.name} would hold $label, which is in $directory. Pack into another folder.") }
     }
     if origin is .Some(from) {
         for path in from.files { if std.path.join(from.folder, path).starts_with("$directory/") { fail failure("${package.name} would hold $path, which is in $directory. Delete it, or pack into another folder.") } }
@@ -657,7 +697,7 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
     if client is .Pnpm { check_pnpm(["pnpm", "--version", OWN_PNPM], OLDEST_PACKING_PNPM, "dev-npm pack")? }
     let origins: Vec<Option<Origin>> = []
     for package in settings.declared { origins.push(if package.from is .Some(path) { .Some(origin_of(settings, package, path, version, directory)?) } else { .None }) }
-    for i in 0..origins.len() { check_apart(settings, settings.declared[i], origins[i], directory)? }
+    for i in 0..origins.len() { check_apart(settings.declared[i], origins[i], directory)? }
     let repository = remote_of(settings.folder)
 
     // A folder can be renamed only within its file system.
@@ -685,7 +725,7 @@ pub fn pack(settings: Settings, version: str, directory: str) needs { std.sys.En
         stages.push(stage)
     }
 
-    for stage in stages { check_leftovers(stage, settings.packages)? }
+    for stage in stages { check_leftovers(stage, settings.all_packages)? }
 
     let new = "$scratch/new"
     std.sys.Fs.make_dir_all(new) catch { std.sys.IoError { kind, .. } => fail io_failure(new, kind) }

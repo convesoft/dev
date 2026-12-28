@@ -499,12 +499,13 @@ class Init(DevTest):
 
     # @mara verifies REQ-NPM-INIT
     # @mara verifies REQ-NPM-SETTINGS
+    # @mara verifies REQ-NPM-PROJECTS
     def test_settings_decide_the_publisher(self):
-        # Without an environment and with pnpm, in a folder below the Git root.
+        # Without an environment and with pnpm at the root, running from a project below the Git root.
         repository = self.repository(origin="https://user:password@github.com/me/tool")
+        (repository.path / "dev.toml").write_text('format = 1\n[extension.npm]\nworkflow = "release.yml"\nclient = "pnpm"\n')
         (repository.path / "part").mkdir()
-        (repository.path / "dev.toml").rename(repository.path / "part/dev.toml")
-        (repository.path / "part/dev.toml").write_text(SETTINGS.replace('environment = "release"', 'client = "pnpm"'))
+        (repository.path / "part/dev.toml").write_text('format = 1\n[[extension.npm.package]]\nname = "@me/tool"\nplatforms = ["linux-x64"]\n')
         root, repository.path = repository.path, repository.path / "part"
         status, shown = repository.init()
         repository.path = root
