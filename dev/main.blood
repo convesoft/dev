@@ -23,10 +23,6 @@ fn workspace() -> dev.projects.Workspace needs { std.sys.Env, std.sys.FsSys, std
     dev.projects.load(std.sys.cwd()?)?
 }
 
-fn release_config() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
-    dev.projects.load_root(std.sys.cwd()?)?
-}
-
 /// The steps of `call`. With `--changed`, prints why each kept project was selected (or why nothing
 /// runs) to stderr.
 fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { dev.config.Invalid, dev.checkout.Unknown, dev.plan.Refused, dev.changes.Unknown, std.sys.IoError } {
@@ -170,12 +166,13 @@ pub fn main() -> u8 {
                     if failed { 1 } else { status }
                 },
                 .ReleasePlan { want, json } => {
-                    let plan = dev.release.plan(release_config()?, want, false)?
+                    let plan = dev.release.plan(workspace()?, want, false)?
                     show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
                 },
                 .ReleaseApply { want, dry_run } => {
-                    let config = release_config()?
-                    let plan = dev.release.plan(config, want, true)?
+                    let ws = workspace()?
+                    let config = dev.release.root_config(ws)?
+                    let plan = dev.release.plan(ws, want, true)?
                     let .Next { release } = plan.outcome else {
                         std.sys.Stdio.eprintln("dev: ${dev.release.idle(plan) ?? ""}")
                         return 0
@@ -187,8 +184,9 @@ pub fn main() -> u8 {
                     show("wrote version ${release.version}")
                 },
                 .ReleasePublish { args, dry_run } => {
-                    let config = release_config()?
-                    match dev.publish.check(config, args)? {
+                    let ws = workspace()?
+                    let config = dev.release.root_config(ws)?
+                    match dev.publish.check(ws, args, dry_run)? {
                         .Never => {
                             std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
                             0
@@ -201,7 +199,8 @@ pub fn main() -> u8 {
                         .Unfinished { work } => {
                             let section = dev.release.section(config)?
                             // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
-                            if dry_run { return show(dev.release.show_publish(dev.publish.steps(config, section, work)?)) }
+                            // @mara implements REQ-RELEASE-PUBLISH-TASKS
+                            if dry_run { return dev.publish.dry_run(config.root, work)? }
                             show("released ${work.tag}: ${dev.publish.run(config, section, work)?}")
                         }
                     }

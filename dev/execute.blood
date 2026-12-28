@@ -6,8 +6,11 @@ const BUSY: u8 = 75
 
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
 /// directory of the caller, `PWD` stays, because it can name that directory through a link.
+/// When `strip_git` is true, variables that Git sets for one repository (`dev.checkout.CALLER`) are
+/// dropped unless `declared` sets them.
 // @mara implements REQ-TASK-ENV
-pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+// @mara implements REQ-RELEASE-MERGED
+pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: bool) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
     for variable in declared { own.insert(variable.name.clone(), variable.value.clone()) }
     if cwd != "." { own.insert("PWD", cwd.clone()) }
@@ -15,10 +18,19 @@ pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.byte
     for entry in dev.process.inherited() {
         let replaced = false
         for name in own.keys_view() { if dev.process.starts_with(entry, name) { replaced = true } }
+        if !replaced && strip_git {
+            for name in dev.checkout.CALLER { if dev.process.starts_with(entry, name) { replaced = true } }
+        }
         if !replaced { out.push(entry.clone()) }
     }
     for name in own.keys_view() { out.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$name=${own.lookup(name) ?? ""}"))) }
     out
+}
+
+/// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`.
+// @mara implements REQ-TASK-ENV
+pub fn environment(declared: Vec<dev.config.Variable>, cwd: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
+    environment_for(declared, cwd, false)
 }
 
 fn declared_path(declared: Vec<dev.config.Variable>) -> Option<str> {
@@ -206,7 +218,7 @@ fn ended_by(outcome: dev.process.Outcome, more: bool) -> Ended {
 }
 
 /// Runs the commands of `step` up to the first failure. If Ctrl-C ends one, it ends `dev` too.
-fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.scope.Told) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let ended = attempt(signals, step, environment(step.env, step.cwd), mut told, .None)
     if ended.interrupted { dev.process.interrupt(signals) }
     ended
@@ -214,22 +226,39 @@ fn run_step(signals: dev.process.Signals, step: dev.plan.Step, mut told: dev.sco
 
 /// The same for a caller that still has something to say after Ctrl-C. `place` is where the step runs if
 /// its call has several, and then `dev` tells when it starts.
-pub fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn attempt(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let (ended, problem) = attempt_quietly(signals, step, env, mut told, place)
     if problem is .Some(why) { std.sys.Stdio.eprintln("dev: $why") }
     ended
+}
+
+/// Verifies that `root` is still clean and at `commit` directly before a release command runs
+/// (after any wait for a queue slot). Returns an error message if not.
+// @mara implements REQ-RELEASE-MERGED
+fn check_checkout(root: str, commit: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let head = dev.history.head(root) catch { dev.history.Unknown { message } => return .Some(message) }
+    if head != commit { return .Some("the checkout is now at the commit $head") }
+    let changed = dev.changes.has_changes(root, .None) catch { dev.changes.Unknown { message } => return .Some(message) }
+    if changed { return .Some("the checkout has uncommitted changes now. See: git status") }
+    .None
 }
 
 /// The same, but if a command cannot start, it only returns why. A caller that must not wait for a reader
 /// tells the user itself.
 // @mara implements REQ-COMMAND-LIST
 // @mara implements REQ-TASK-CWD
-pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> (Ended, Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: Vec<std.bytes.Bytes>, mut told: dev.scope.Told, place: Option<dev.output.Place>) -> (Ended, Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let left = step.commands.len()
     for command in step.commands {
         let first = left == step.commands.len()
         left -= 1
         let given = share(signals, step, command.words, place) catch { NotStarted { ended } => return (ended, .None) }
+        if first && step.expect_commit is .Some(commit) {
+            if check_checkout(step.root, commit) is .Some(why) {
+                given.release()
+                return (Ended { status: 1, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .Some(why))
+            }
+        }
         if first { if place is .Some(own) { own.say("started") } }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
@@ -247,16 +276,9 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
 
 /// Runs `step` for a caller that reports the result itself, also after Ctrl-C. What Git sets for one
 /// repository, for example in a hook, reaches it only if the step declares it.
-pub fn run_loud(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
-    let env: Vec<std.bytes.Bytes> = []
-    for entry in environment(step.env, step.cwd) {
-        let local = false
-        for name in dev.checkout.CALLER { local = local || dev.process.starts_with(entry, name) }
-        for variable in step.env { if dev.process.starts_with(entry, variable.name) { local = false } }
-        if !local { env.push(entry.clone()) }
-    }
+pub fn run_loud(signals: dev.process.Signals, step: dev.plan.Step) -> Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let told = dev.scope.Told.nothing()
-    attempt(signals, step, env, mut told, .None)
+    attempt(signals, step, environment_for(step.env, step.cwd, true), mut told, .None)
 }
 
 /// How a call that `dev` makes for itself ended, and what it wrote.
@@ -269,7 +291,7 @@ fn lost(step: dev.plan.Step, why: str) -> Said {
 
 /// Runs `step`, a call of `git` or `gh` that `dev` makes for itself, and shows none of its output.
 /// What Git sets for one repository, for example in a hook, does not reach it.
-pub fn run_quiet(signals: dev.process.Signals, step: dev.plan.Step) -> Said needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn run_quiet(signals: dev.process.Signals, step: dev.plan.Step) -> Said needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let env: Vec<std.bytes.Bytes> = []
     for entry in environment([], step.cwd) {
         let local = false
@@ -296,7 +318,7 @@ pub fn run_quiet(signals: dev.process.Signals, step: dev.plan.Step) -> Said need
 pub struct Stopped { pub status: u8 }
 
 /// Runs both steps up to the first failure and returns what `last` writes to standard output.
-pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
+pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
     // One set of signals covers both, so that none is lost in between.
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
@@ -305,7 +327,7 @@ pub fn output_after(first: dev.plan.Step, last: dev.plan.Step) -> Vec<u8> needs 
 }
 
 /// Runs `step`, after which more follows only if it passed and no signal arrived.
-pub fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+pub fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
     let told = dev.scope.Told.nothing()
     let ended = run_step(signals, step, mut told)
     if ended.stopped_by is .Some(signal) { fail Stopped { status: if ended.status == 0 { 128 + signal.to_u8() } else { ended.status } } }
@@ -315,7 +337,7 @@ pub fn pass(signals: dev.process.Signals, step: dev.plan.Step) needs { std.sys.E
 }
 
 /// What the commands of `step` write to standard output.
-pub fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
+pub fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped } {
     try {
         let diverted = dev.process.divert(dev.process.STDOUT)?
         let ended = try pass(signals, step)
@@ -332,7 +354,7 @@ pub fn output(signals: dev.process.Signals, step: dev.plan.Step) -> Vec<u8> need
 }
 
 /// The same for a single step. `dev` can start other programs afterwards.
-pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
+pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Stopped, dev.process.NoProcfs } {
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
     output(signals, step)?
@@ -391,7 +413,7 @@ pub fn check_extensions(steps: Vec<dev.plan.Step>) -> Option<u8> needs { std.sys
 
 /// Runs `steps` and returns the exit status of `dev`. A single step runs as if the caller had started its
 /// commands directly.
-pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
     // A group runs nothing itself.
     let working = steps.filter { step => !step.commands.is_empty() }
     if working.is_empty() { return 0 }
@@ -407,7 +429,7 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
 // @mara implements REQ-SETUP
 // @mara implements REQ-CLEANUP
 // @mara implements REQ-SIGNALS
-pub fn run_in_order(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+pub fn run_in_order(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
     if steps.is_empty() { return 0 }
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }

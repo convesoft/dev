@@ -13,6 +13,15 @@ const MOST_BYTES: u64 = 131_072
 /// The name of the step that makes the GitHub release.
 pub const GITHUB: str = "github_release"
 
+/// The planned pre-tag and post-tag steps of a release.
+/// `post_targets` holds the indices within `post_tag` of the named publish tasks.
+pub struct PublishPlan {
+    pub pre_tag: Vec<dev.plan.Step>,
+    pub post_tag: Vec<dev.plan.Step>,
+    pub post_targets: Vec<u64>,
+    pub is_tasks: bool,
+}
+
 /// An unfinished release of the current commit. The fields after `args` say what exists already:
 /// the tag on the remote, what the tag here names, and a public release that lacks files.
 pub struct Work {
@@ -23,11 +32,14 @@ pub struct Work {
     pub repo: dev.github.Repo,
     pub notes: str,
     pub latest: bool,
+    pub can_be_latest: bool,
     pub files: Vec<dev.assets.File>,
+    pub missing_assets: Vec<str>,
     pub args: Vec<str>,
     pub tagged: bool,
     pub here: Option<str>,
     pub public: Option<dev.github.Public>,
+    pub plan: PublishPlan,
 }
 
 /// What `dev release publish` finds. `Never` is a repository whose manifest has the version 0.0.0.
@@ -63,10 +75,11 @@ fn tag_step(root: str, work: Work) -> dev.plan.Step {
 }
 
 /// The files that the public release does not have yet. Without one, those are all files.
+/// Missing pre-tag placeholders are always kept so an uploaded file named `NAME` cannot hide them.
 fn missing(work: Work) -> Vec<dev.assets.File> {
     let .Some(public) = work.public else { return work.files.clone() }
     let names = uploaded(public)
-    [file.clone() for file in work.files if !names.contains(file.name)]
+    [file.clone() for file in work.files if file.is_placeholder || !names.contains(file.name)]
 }
 
 fn uploaded(public: dev.github.Public) -> Vec<str> { [asset.name.clone() for asset in public.assets if asset.state == "uploaded"] }
@@ -82,31 +95,180 @@ fn github_step(root: str, work: Work) -> dev.plan.Step {
     dev.plan.own(root, GITHUB, commands, [])
 }
 
-/// The step that runs `publish`, or `None` if `[release]` has no such command.
-// @mara implements REQ-RELEASE-ARGUMENTS
-fn publish_step(config: dev.config.Config, declared: dev.config.Release, version: semver.Version, args: Vec<str>) -> Option<dev.plan.Step> fails { dev.version.Refused } {
-    if declared.publish.is_empty() {
-        if args.is_empty() { return .None }
-        fail refused("[release] has no publish, so there is no command that takes the arguments after --")
-    }
-    // The arguments come last, so a {version} in them stays.
-    let commands = dev.plan.place(dev.release.with_version(declared.publish, version), args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
-    .Some(dev.plan.own(config.root, "publish", commands, config.env))
+/// Whether `config` declares a task named `name`.
+fn has_task(config: dev.config.Config, name: str) -> bool {
+    for task in config.tasks { if task.name == name { return true } }
+    false
 }
 
-/// The steps that finish `work`, in the order of ADR-TAG-FIRST. In the commands for GitHub, `ID` and
-/// `UPLOAD_URL` stand for what it answers to the one that creates the draft.
+/// Refuses extension arguments that would cause an extension publish step to preview or print help
+/// and exit 0 during a real release, leaving a finished GitHub release without published packages.
+fn check_extension_publish_args(step: dev.plan.Step) fails { dev.version.Refused } {
+    if step.extension.is_none() || step.commands.is_empty() { return }
+    let words = step.commands[0].words
+    if words.len() <= 2 { return }
+    for word in words[2..words.len()] {
+        if word == "--" { break }
+        if word == "--dry-run" {
+            fail refused("--dry-run belongs before -- (as dev release publish --dry-run), not as an argument to a publish extension")
+        }
+        if word is "--help" | "-h" | "--version" | "-V" {
+            fail refused("$word cannot be passed to a release publish extension, because it would succeed without publishing")
+        }
+    }
+}
+
+/// Builds the pre-tag and post-tag `PublishPlan` for `declared` in `workspace`.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements REQ-RELEASE-ARGUMENTS
+// @mara implements ADR-RELEASE-TASKS
+pub fn plan_publish(workspace: dev.projects.Workspace, declared: dev.release.RootRelease, version: semver.Version, args: Vec<str>) -> PublishPlan fails { dev.version.Refused } {
+    let root_cfg = dev.release.root_config(workspace)?
+    let any_project_task = false
+    for loaded in workspace.projects {
+        if loaded.config.release is .Some(rel) && rel.publish is .Task { .. } { any_project_task = true }
+    }
+    match declared.publish {
+        .Commands { commands } => {
+            if any_project_task {
+                fail refused("cannot combine a command in [release].publish at the root with [release].publish = { task = ... } in a project. Use publish = { task = ... } at the root too")
+            }
+            // The arguments come last, so a {version} in them stays.
+            let placed = dev.plan.place(dev.release.with_version(commands, version), args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
+            let step = dev.plan.own(root_cfg.root, "publish", placed, root_cfg.env)
+            return PublishPlan { pre_tag: [], post_tag: [step], post_targets: [0], is_tasks: false }
+        }
+        .None => {
+            if !any_project_task {
+                if !args.is_empty() { fail refused("[release] has no publish, so there is no command that takes the arguments after --") }
+                return PublishPlan { pre_tag: [], post_tag: [], post_targets: [], is_tasks: false }
+            }
+        }
+        .Task { .. } => {}
+    }
+
+    let root_task_name: Option<str> = if declared.publish is .Task { name } { .Some(name.clone()) } else { .None }
+    let targets: Vec<dev.plan.TargetTask> = []
+    if root_task_name is .Some(name) && has_task(root_cfg, name) {
+        targets.push(dev.plan.TargetTask { project: .None, task: name.clone() })
+    }
+    for loaded in workspace.projects {
+        let own_override: Option<str> = if loaded.config.release is .Some(rel) && rel.publish is .Task { name } { .Some(name.clone()) } else { .None }
+        if own_override is .Some(name) {
+            if !has_task(loaded.config, name) {
+                fail refused("project ${loaded.name} declares publish = { task = \"$name\" } in [release], but has no task $name")
+            }
+            targets.push(dev.plan.TargetTask { project: .Some(loaded.name.clone()), task: name })
+        } else if root_task_name is .Some(name) && has_task(loaded.config, name) {
+            targets.push(dev.plan.TargetTask { project: .Some(loaded.name.clone()), task: name.clone() })
+        }
+    }
+    if targets.is_empty() {
+        let named = root_task_name ?? "publish"
+        fail refused("no task named $named found for [release].publish at the root or in any project")
+    }
+
+    let (all_steps, target_indices) = dev.plan.plan_targets(workspace, targets, .Some(version.clone()), args) catch {
+        dev.plan.Refused { message } => fail refused(message)
+    }
+    // Every step matching a project's release publish task (including any variant pulled in via `needs`)
+    // is a publish step and must run after the tag, never before.
+    let is_publish_step: Vec<bool> = []
+    for i in 0..all_steps.len() {
+        let step = all_steps[i]
+        let matches = dev.plan.release_publish_task(workspace, step.project) == .Some(step.task.clone())
+        is_publish_step.push(matches || target_indices.contains(i))
+    }
+    for i in 0..all_steps.len() {
+        let step = all_steps[i]
+        if is_publish_step[i] {
+            if step.commands.is_empty() {
+                let display = dev.config.step_label(step.project, step.task, step.variant)
+                fail refused("$display is a group with no commands, so it cannot be a release publish task. Put the commands in run, or split it into projects")
+            }
+            check_extension_publish_args(step)?
+        }
+        if step.weight is .LongRunning {
+            let display = dev.config.step_label(step.project, step.task, step.variant)
+            fail refused("$display is long_running, so it cannot run as part of a release")
+        }
+    }
+
+    // Partition into pre-tag (everything needed before the tag) and post-tag (all publish steps
+    // and anything that transitively depends on them). `all_steps` is already in topological order.
+    let is_post: Vec<bool> = [false for _ in all_steps]
+    for i in 0..all_steps.len() {
+        let needs_post = false
+        for dep in all_steps[i].after { if is_post[dep] { needs_post = true } }
+        is_post[i] = is_publish_step[i] || needs_post
+    }
+    let pre_tag: Vec<dev.plan.Step> = []
+    let post_tag: Vec<dev.plan.Step> = []
+    let post_targets: Vec<u64> = []
+    let pre_map: Vec<u64> = [0 for _ in all_steps]
+    let post_map: Vec<u64> = [0 for _ in all_steps]
+    for i in 0..all_steps.len() {
+        let step = all_steps[i].clone()
+        if !is_post[i] {
+            step.after = [pre_map[dep] for dep in all_steps[i].after]
+            pre_map[i] = pre_tag.len()
+            pre_tag.push(step)
+        } else {
+            step.after = [post_map[dep] for dep in all_steps[i].after if is_post[dep]]
+            let new_idx = post_tag.len()
+            post_map[i] = new_idx
+            post_tag.push(step)
+            if is_publish_step[i] { post_targets.push(new_idx) }
+        }
+    }
+    PublishPlan { pre_tag, post_tag, post_targets, is_tasks: true }
+}
+
+/// Indices (offset by `base`) of the sink steps in `phase` (steps that no other step in `phase` depends on).
+fn sinks_of(phase: Vec<dev.plan.Step>, base: u64) -> Vec<u64> {
+    let depended: Vec<bool> = [false for _ in phase]
+    for step in phase {
+        for dep in step.after { depended[dep] = true }
+    }
+    let out: Vec<u64> = []
+    for i in 0..phase.len() { if !depended[i] { out.push(base + i) } }
+    out
+}
+
+/// The steps that finish `work`, in the order of ADR-TAG-FIRST and REQ-RELEASE-PUBLISH-TASKS.
+/// In the commands for GitHub, `ID` and `UPLOAD_URL` stand for what it answers to the one that
+/// creates the draft.
 // @mara implements REQ-RELEASE-PLAN
 // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara implements ADR-TAG-FIRST
 // @mara implements ADR-RELEASE-GH
-pub fn steps(config: dev.config.Config, declared: dev.config.Release, work: Work) -> Vec<dev.plan.Step> fails { dev.version.Refused } {
+pub fn steps(root: str, work: Work) -> Vec<dev.plan.Step> {
     let all: Vec<dev.plan.Step> = []
-    let tag = tag_step(config.root, work)
-    if !tag.commands.is_empty() { all.push(tag) }
-    if publish_step(config, declared, work.version, work.args)? is .Some(step) { all.push(step) }
-    all.push(github_step(config.root, work))
-    for i in 1..all.len() { all[i].after = [i - 1] }
+    for step in work.plan.pre_tag { all.push(step.clone()) }
+    let pre_sinks = sinks_of(work.plan.pre_tag, 0)
+    let after_pre = pre_sinks.clone()
+    let tag = tag_step(root, work)
+    if !tag.commands.is_empty() {
+        tag.after = pre_sinks
+        let tag_idx = all.len()
+        all.push(tag)
+        after_pre = [tag_idx]
+    }
+    let post_base = all.len()
+    for step in work.plan.post_tag {
+        let copy = step.clone()
+        if copy.after.is_empty() {
+            copy.after = after_pre.clone()
+        } else {
+            copy.after = [post_base + dep for dep in step.after]
+        }
+        all.push(copy)
+    }
+    let gh = github_step(root, work)
+    gh.after = if !work.plan.post_tag.is_empty() { sinks_of(work.plan.post_tag, post_base) } else { after_pre }
+    all.push(gh)
     all
 }
 
@@ -115,7 +277,7 @@ struct Target { root: str, remote: str, repo: dev.github.Repo, options: Vec<str>
 
 /// Runs `command`, a call of `git` or `gh`. After a signal it did not pass, unless it is the `last`
 /// one: then nothing is left that the signal could prevent.
-fn ask(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> dev.execute.Said needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn ask(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> dev.execute.Said needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let words: Vec<str> = [command.words[0].clone()]
     if words[0] == "git" { for word in target.options { words.push(word.clone()) } }
     for word in command.words[1..command.words.len()] { words.push(word.clone()) }
@@ -145,7 +307,7 @@ fn halt_of(command: dev.config.Command, said: dev.execute.Said) -> Halt {
 }
 
 /// The same for a call that must pass. Returns its output.
-fn tell(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn tell(signals: dev.process.Signals, target: Target, command: dev.config.Command, last: bool) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     let said = ask(signals, target, command, last)
     if said.ended.status != 0 { fail halt_of(command, said) }
     said.out
@@ -158,7 +320,7 @@ fn unreadable(what: str) -> Halt { stuck("gh printed no $what") }
 
 /// The public release of `tag`, or `None` if GitHub says that there is none.
 // @mara implements REQ-RELEASE-RESUME
-fn find(signals: dev.process.Signals, target: Target, tag: str) -> Option<dev.github.Public> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn find(signals: dev.process.Signals, target: Target, tag: str) -> Option<dev.github.Public> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     let command = dev.github.find_call(target.repo, tag)
     let said = ask(signals, target, command, false)
     if said.ended.stopped_by.is_some() { fail halt_of(command, said) }
@@ -172,7 +334,7 @@ fn find(signals: dev.process.Signals, target: Target, tag: str) -> Option<dev.gi
 }
 
 /// What the remote has now.
-fn look(signals: dev.process.Signals, target: Target, tag: str) -> dev.history.Remote needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn look(signals: dev.process.Signals, target: Target, tag: str) -> dev.history.Remote needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     let command = dev.history.remote_call(target.remote, tag)
     let .Some(found) = dev.history.read_remote(tell(signals, target, command, false)?, tag) else {
         fail stuck("the remote ${target.remote} has no default branch")
@@ -264,14 +426,33 @@ fn check_notes(notes: str) fails { dev.version.Refused } {
     if "body=$notes".len() >= MOST_BYTES { fail refused("the notes have ${notes.len()} bytes, which is more than gh can take in one argument") }
 }
 
+/// Refuses a sparse checkout that omits any tracked non-excluded `dev.toml`, because project
+/// discovery would otherwise silently leave those projects out of the release.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-PLAN
+pub fn check_sparse(root: str, excluded: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused } {
+    let out = dev.checkout.ask(root, ["ls-files", "-t", "-z", "--", "dev.toml", ":(glob)**/dev.toml"]) catch {
+        dev.checkout.Refused { message } => fail refused("cannot inspect tracked dev.toml files: $message")
+    }
+    for raw in dev.checkout.fields(out) {
+        if raw.len() < 3 || raw[0] != 'S' || raw[1] != ' ' { continue }
+        let path = std.text.from_utf8_lossy(raw.slice(2, raw.len()))
+        let folder = if path == "dev.toml" { "" } else if path.ends_with("/dev.toml") { path[0..path.len() - "/dev.toml".len()].clone() } else { path.clone() }
+        if !folder.is_empty() && dev.glob.excludes(excluded, folder) { continue }
+        fail refused("this sparse checkout omits $path, so dev cannot see every project to publish. Publish from a full checkout")
+    }
+}
+
 /// Checks everything that can stop a release and needs no change, and finds out what is left to do.
-/// `args` go to the `publish` command.
+/// `args` go to the `publish` command or single publish task.
 // @mara implements REQ-RELEASE-PUBLISH
 // @mara implements REQ-RELEASE-RESUME
 // @mara implements REQ-RELEASE-MERGED
 // @mara implements REQ-RELEASE-NEVER
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara enforces ADR-RELEASE-FACTS
-pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.changes.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn check(workspace: dev.projects.Workspace, args: Vec<str>, is_dry_run: bool) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.changes.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let config = dev.release.root_config(workspace)?
     let declared = dev.release.section(config)?
     // `run` stops if the current commit is another one by then, so the version must not come from an earlier one.
     let head = try dev.history.head(config.root)
@@ -280,7 +461,6 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     if dev.version.is_never(version) { return .Never }
     if version.has_build() { fail refused("the version $version in the manifest has build metadata, which a release cannot have") }
     if dev.version.is_never(dev.version.core(version)) { fail refused("the version $version in the manifest is a prerelease of 0.0.0, which is never released") }
-    let _ = publish_step(config, declared, version, args)?
     let tag = dev.release.tag_of(declared.tag, version)?
     let remote = (dev.changes.known_remote(config.root) catch {
         dev.checkout.Refused { message } => fail refused("cannot find the remote: $message"),
@@ -317,6 +497,12 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
         if release.immutable { fail refused("the release $tag has no file for ${dev.call.to_shell(lacks)}, and GitHub accepts no more files, because it is immutable: ${release.html_url}. Release a new version instead") }
     }
     let .Some(now) = seen else { return .Never }
+    check_sparse(config.root, config.exclude)?
+    let plan = plan_publish(workspace, declared, version, args)?
+    if plan.is_tasks {
+        for i in 0..plan.pre_tag.len() { plan.pre_tag[i].expect_commit = .Some(commit.clone()) }
+        for i in 0..plan.post_tag.len() { plan.post_tag[i].expect_commit = .Some(commit.clone()) }
+    }
     let (tagged, here) = check_tag(target, now, tag, version, commit)?
     if dev.changes.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
     let known = dev.history.read(config.root, declared.tag, .Some(tag.clone()))?
@@ -324,9 +510,23 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     check_merged(target, now, commit)?
     let notes = dev.release.notes(config.root, declared.tag, known, version)?
     check_notes(notes)?
-    let files = dev.assets.find(config.root, declared.assets)?
+    // Preflight extension programs before any change or pre-tag task runs.
+    let all_ext: Vec<dev.plan.Step> = []
+    for s in plan.pre_tag { all_ext.push(s.clone()) }
+    for s in plan.post_tag { all_ext.push(s.clone()) }
+    if dev.execute.check_extensions(all_ext) is .Some(status) { fail dev.execute.Stopped { status } }
+    // When pre-tag tasks can produce `assets`, defer the strict check until after they run.
+    let files: Vec<dev.assets.File> = []
+    let missing_assets: Vec<str> = []
+    if plan.pre_tag.is_empty() {
+        files = dev.assets.find(config.root, declared.assets)?
+    } else if is_dry_run {
+        let (found_files, found_missing) = dev.assets.find_available(config.root, declared.assets)?
+        files = found_files
+        missing_assets = found_missing
+    }
     let latest = is_latest(version, known.there)
-    .Unfinished { work: Work { version, tag, commit, remote, repo: target.repo.clone(), notes, latest, files, args: args.clone(), tagged, here, public } }
+    .Unfinished { work: Work { version, tag, commit, remote, repo: target.repo.clone(), notes, latest, can_be_latest: true, files, missing_assets, args: args.clone(), tagged, here, public, plan } }
 }
 
 /// Stops if the checkout is not the one that `check` saw. A tag and a published package cannot be
@@ -368,7 +568,7 @@ fn reserve(signals: dev.process.Signals, target: Target, work: Work, mut done: V
 // @mara implements REQ-RELEASE-DRAFT
 // @mara implements REQ-RELEASE-TAG-COMMIT
 // @mara implements ADR-RELEASE-DRAFT
-fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.Pattern, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     let place = if work.public is .Some(public) {
         for asset in public.assets { if asset.state != "uploaded" { let _ = tell(signals, target, dev.github.remove_call(target.repo, asset), false)? } }
         public.place()
@@ -386,30 +586,137 @@ fn complete(signals: dev.process.Signals, target: Target, pattern: dev.version.P
     // The uploads can take minutes. GitHub shows a release with whatever its tag names by now.
     if look(signals, target, work.tag)?.tagged != .Some(work.commit.clone()) { fail stuck("the tag ${work.tag} on ${target.remote} does not name the commit ${work.commit} any more") }
     if work.public is .Some(public) { return public.html_url.clone() }
-    std.text.from_utf8_lossy(tell(signals, target, dev.github.show_call(target.repo, place, work.tag, work.notes, is_latest(work.version, known)), true)?).trim()
+    std.text.from_utf8_lossy(tell(signals, target, dev.github.show_call(target.repo, place, work.tag, work.notes, work.can_be_latest && is_latest(work.version, known)), true)?).trim()
 }
 
 /// The address of the release of `work` if it is finished by now.
-fn finished(signals: dev.process.Signals, target: Target, mut work: Work, declared: dev.config.Release) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+fn finished(signals: dev.process.Signals, target: Target, mut work: Work, declared: dev.release.RootRelease) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
     work.public = find(signals, target, work.tag)?
     let .Some(public) = work.public else { return .None }
     if dev.assets.lacking(declared.assets, uploaded(public)).is_empty() { .Some(public.html_url.clone()) } else { .None }
 }
 
-/// Runs the steps that are left of `work`, and adds to `done` what is certain. Returns the address of
-/// the release.
-fn go_on(signals: dev.process.Signals, config: dev.config.Config, declared: dev.config.Release, target: Target, mut work: Work, mut done: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
-    check_same(target, work)?
-    reserve(signals, target, work, mut done)?
-    if publish_step(config, declared, work.version, work.args)? is .Some(step) {
-        check_same(target, work)?
+/// Runs one phase (`pre_tag` or `post_tag`) of `steps` using `run_loud` for a single step and
+/// `dev.parallel.run_report` for multiple steps so sibling projects finish if one fails.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-RESUME
+fn run_phase(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, is_tasks: bool, phase_name: str, mut done: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt } {
+    let working = steps.filter { step => !step.commands.is_empty() }
+    if working.is_empty() { return }
+    if working.len() == 1 {
+        let step = working[0].clone()
+        let label = if is_tasks { dev.config.step_label(step.project, step.task, step.variant) } else { "publish" }
         let ended = dev.execute.run_loud(signals, step)
         if ended.stopped_by is .Some(signal) {
             if ended.status == 0 { ended.status = 128 + signal.to_u8() }
-            fail Halt { why: "a signal stopped publish", ended }
+            fail Halt { why: "a signal stopped $label", ended }
         }
-        if ended.status != 0 { fail Halt { why: "publish failed with status ${ended.status}", ended } }
-        done.push("publish succeeded")
+        if ended.status != 0 { fail Halt { why: "$label failed with status ${ended.status}", ended } }
+        done.push("$label succeeded")
+        return
+    }
+    let report = dev.parallel.run_report(signals, steps, true)
+    for name in report.passed { done.push("$name succeeded") }
+    if report.stopped_by is .Some(signal) {
+        let left: Vec<str> = []
+        for name in report.failed { left.push(name.clone()) }
+        for name in report.skipped { left.push(name.clone()) }
+        let detail = if left.is_empty() { "" } else { " (not finished: ${std.text.join(left, ", ")})" }
+        let status = if report.status == 0 { 128 + signal.to_u8() } else { report.status }
+        fail Halt { why: "a signal stopped $phase_name$detail", ended: dev.execute.Ended { status, stopped_by: .Some(signal), reached: false, missed: .None, interrupted: report.interrupted } }
+    }
+    if report.status != 0 {
+        let exit_status = report.first_failure_status ?? report.status
+        let why = if !report.failed.is_empty() {
+            let base = "$phase_name failed for ${std.text.join(report.failed, ", ")}"
+            if report.skipped.is_empty() { base } else { "$base, and skipped ${std.text.join(report.skipped, ", ")}" }
+        } else {
+            "$phase_name failed with status $exit_status"
+        }
+        fail Halt { why, ended: dev.execute.Ended { status: exit_status, stopped_by: .None, reached: false, missed: .None, interrupted: report.interrupted } }
+    }
+}
+
+/// Inserts `--dry-run` before `--` (or at the end) of an extension publish step if not already present.
+fn with_dry_run_flag(step: dev.plan.Step) -> dev.plan.Step {
+    let out = step.clone()
+    if out.commands.is_empty() { return out }
+    let words = out.commands[0].words.clone()
+    let sep = words.len()
+    for i in 0..words.len() {
+        if words[i] == "--" {
+            sep = i
+            break
+        }
+    }
+    let already = for i in 0..sep { if words[i] == "--dry-run" { break true } } else { false }
+    if already { return out }
+    let updated: Vec<str> = []
+    for i in 0..sep { updated.push(words[i].clone()) }
+    updated.push("--dry-run")
+    for i in sep..words.len() { updated.push(words[i].clone()) }
+    out.commands[0].words = updated
+    out
+}
+
+/// Prints the publish plan for `work` and runs each named extension publish task with `--dry-run`.
+/// Non-extension tasks are only printed. Fails if the checkout changed or any extension dry-run fails.
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+pub fn dry_run(root: str, work: Work) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
+    let target = Target { root: root.clone(), remote: work.remote.clone(), repo: work.repo.clone(), options: dev.history.options(root) }
+    if (try check_same(target, work)) is .Err(halt) {
+        std.sys.Stdio.eprintln("dev: ${halt.why}")
+        return 1
+    }
+    let shown = dev.release.show_publish(steps(root, work))
+    std.sys.Stdio.write_out("$shown\n") catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("dev: cannot write the output: $kind")
+            return 1
+        }
+    }
+    if !work.missing_assets.is_empty() {
+        std.sys.Stdio.eprintln("dev: assets not present yet (checked after pre-tag tasks): ${dev.call.to_shell(work.missing_assets)}")
+    }
+    let ext_steps: Vec<dev.plan.Step> = []
+    for idx in work.plan.post_targets {
+        let step = work.plan.post_tag[idx].clone()
+        if step.extension.is_some() { ext_steps.push(with_dry_run_flag(step)) }
+    }
+    if ext_steps.is_empty() { return 0 }
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let first_fail: Option<u8> = .None
+    for step in ext_steps {
+        let ended = dev.execute.run_loud(signals, step)
+        if ended.stopped_by is .Some(signal) {
+            if ended.interrupted { dev.process.interrupt(signals) }
+            return if ended.status == 0 { 128 + signal.to_u8() } else { ended.status }
+        }
+        if ended.status != 0 {
+            let label = dev.config.step_label(step.project, step.task, step.variant)
+            std.sys.Stdio.eprintln("dev: $label: dry-run failed with status ${ended.status}")
+            if first_fail.is_none() { first_fail = .Some(ended.status) }
+        }
+    }
+    first_fail ?? 0
+}
+
+/// Runs the steps that are left of `work`, and adds to `done` what is certain. Returns the address of
+/// the release.
+fn go_on(signals: dev.process.Signals, declared: dev.release.RootRelease, target: Target, mut work: Work, mut done: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Halt, dev.version.Refused } {
+    check_same(target, work)?
+    if !work.plan.pre_tag.is_empty() {
+        run_phase(signals, work.plan.pre_tag, true, "pre-tag tasks", mut done)?
+        check_same(target, work)?
+        // Check `assets` after pre-tag tasks have produced them and before creating the tag.
+        work.files = dev.assets.find(target.root, declared.assets) catch { dev.version.Refused { message } => fail stuck(message) }
+    }
+    reserve(signals, target, work, mut done)?
+    if !work.plan.post_tag.is_empty() {
+        check_same(target, work)?
+        run_phase(signals, work.plan.post_tag, work.plan.is_tasks, "publishing", mut done)?
     }
     // Another run can have finished meanwhile.
     if finished(signals, target, mut work, declared)? is .Some(url) { return url }
@@ -423,23 +730,43 @@ fn go_on(signals: dev.process.Signals, config: dev.config.Config, declared: dev.
     now ?? fail halt
 }
 
+/// Writes `message` to stderr; after a signal, bounds each chunk with `POLLOUT` so a full,
+/// unread stderr pipe can never hang cancellation indefinitely.
+fn write_resume(message: str, cancelled: bool) needs { std.sys.Stdio, dev.process.Libc } {
+    if !cancelled {
+        std.sys.Stdio.eprintln(message)
+        return
+    }
+    let bytes = std.bytes.of_str("$message\n")
+    let at: u64 = 0
+    while at < bytes.len() {
+        let ready = dev.output.wait([dev.process.STDERR], std.os.POLLOUT, 1000)
+        if !ready[0] { return }
+        let end = std.num.min(at + 4096, bytes.len())
+        let wrote = dev.process.Libc.write(dev.process.STDERR, bytes[at..end]) catch { std.os.Errno { .. } => return }
+        if wrote <= 0 { return }
+        at += wrote.to_u64()
+    }
+}
+
 /// Finishes `work` and returns the address of the release. If a step stops, it says what is done.
 // @mara implements REQ-RELEASE-PUBLISH
 // @mara implements REQ-RELEASE-RESUME
-pub fn run(config: dev.config.Config, declared: dev.config.Release, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+pub fn run(config: dev.config.Config, declared: dev.release.RootRelease, work: Work) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
     let target = Target { root: config.root.clone(), remote: work.remote.clone(), repo: work.repo.clone(), options: dev.history.options(config.root) }
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
     let done: Vec<str> = []
     let left = work.clone()
-    go_on(signals, config, declared, target, mut left, mut done) catch {
+    go_on(signals, declared, target, mut left, mut done) catch {
         dev.version.Refused { message } => fail refused(message),
         Halt { why, ended } => {
             let again: Vec<str> = ["dev", "release", "publish"]
             if !work.args.is_empty() { again.push("--") }
             for arg in work.args { again.push(arg.clone()) }
             let state = if done.is_empty() { "Nothing is certain to be done" } else { "Done: ${std.text.join(done, ", ")}" }
-            std.sys.Stdio.eprintln("dev: the release ${work.version} is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: ${dev.call.to_shell(again)}")
+            write_resume("dev: the release ${work.version} is not finished, because $why\ndev: $state. To continue, run this again on the commit ${work.commit}: ${dev.call.to_shell(again)}", ended.stopped_by.is_some())
             if ended.interrupted { dev.process.interrupt(signals) }
             fail dev.execute.Stopped { status: ended.status }
         }

@@ -164,8 +164,9 @@ pub fn release() -> str {
                It only reads the version and changes nothing.
       apply    Write the planned version through version or set_version, and check that it matches.
                Commit the result yourself, for example for a pull request.
-      publish  Release the version in the manifest: push its tag, run publish, and create the GitHub
-               release with its notes and files. If that release is finished, it changes nothing.
+      publish  Release the version in the manifest: run pre-tag needs, push its tag, run publish
+               (command or named tasks across projects), and create the GitHub release with its
+               notes and files. If that release is finished, it changes nothing.
 
     The version follows from the commits since the last release, and plan and apply ask the remote for
     its tags. A breaking change is a commit with ! before the colon or a BREAKING CHANGE footer.
@@ -274,6 +275,9 @@ fn task_one(workspace: dev.projects.Workspace, project: Option<str>, config: dev
     if together.len() > 1 { usage.push(call_for(found, project, explicit, has_projects, .Some(std.text.join(together, ",")))) }
     let about = dev.list.text_of(found)
     if usage.is_empty() {
+        if dev.plan.release_publish_task(workspace, project) == .Some(found.name.clone()) {
+            return "Usage:\n  dev release publish [--dry-run]\n\n$about\n\nExample: dev release publish --dry-run"
+        }
         // Arguments of the caller do not reach a needed task, so usually one of those fails.
         let why = ""
         let variant: Option<str> = if found.variants.is_empty() { .None } else { .Some(found.variants[0].name.clone()) }
@@ -371,7 +375,11 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
         }
     }
     let sections: Vec<str> = []
+    let any_release = false
     for (proj, _, t) in matches {
+        if dev.plan.release_publish_task(workspace, proj) == .Some(t.name.clone()) {
+            any_release = true
+        }
         if target_usage(workspace, proj, t) is .Some((line, ex)) {
             usage.push(line)
             if example.is_empty() { example = ex }
@@ -383,6 +391,10 @@ pub fn task(workspace: dev.projects.Workspace, name: str, projects: Vec<str>, ro
         } else {
             sections.push(dev.list.text_of(t))
         }
+    }
+    if any_release {
+        usage.push("dev release publish [--dry-run]")
+        if example.is_empty() { example = "dev release publish --dry-run" }
     }
     if usage.is_empty() {
         return "${std.text.join(sections, "\n\n")}\n\nNo call of this task works."

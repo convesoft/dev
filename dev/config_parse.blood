@@ -378,16 +378,60 @@ fn version_sources_of(at: str, value: toml.Value) -> Vec<VersionSource> fails { 
     sources
 }
 
-/// The `[release]` section.
+/// Reads `release.publish`: either `{ task = "NAME" }`, or (at the root) a command or list of commands.
+// @mara implements REQ-RELEASE-SECTION
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-DEFAULTS
+fn publish_of(at: str, value: toml.Value, is_root: bool) -> PublishSpec fails { Invalid } {
+    if value is .Table(entries) {
+        let task: Option<str> = .None
+        for entry in entries {
+            if entry.key != "task" { fail unknown_key(at, entry.key, "task") }
+            let name = text_of("$at.task", entry.value)?
+            check_name("task", "$at.task", name)?
+            if is_own_command(name) { fail invalid("$at.task", "has the name of a command of dev. Name a task instead.") }
+            task = .Some(name)
+        }
+        let .Some(name) = task else { fail invalid(at, "has no task. Add task = \"publish\".") }
+        return .Task { name }
+    }
+    if !is_root {
+        fail invalid(at, "in a project must be { task = \"name\" }. A command in publish belongs at the root.")
+    }
+    .Commands { commands: commands_of(at, value)? }
+}
+
+/// The `[release]` section of the root or a project.
 // @mara implements REQ-RELEASE-SECTION
 // @mara implements REQ-RELEASE-VERSION
-fn release_of(value: toml.Value) -> Release fails { Invalid } {
-    let .Table(entries) = value else { fail invalid("release", "must be a table. Write [release], and tag and version or read_version below it.") }
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+// @mara implements REQ-RELEASE-DEFAULTS
+fn release_of(value: toml.Value, is_root: bool) -> Release fails { Invalid } {
+    let .Table(entries) = value else {
+        let hint = if is_root { "Write [release], and tag and version or read_version below it." } else { "Write [release] with publish = { task = \"name\" }." }
+        fail invalid("release", "must be a table. $hint")
+    }
+    if !is_root {
+        let publish: PublishSpec = .None
+        for entry in entries {
+            match entry.key {
+                "publish" => publish = publish_of("release.publish", entry.value, false)?,
+                "tag" | "version" | "read_version" | "set_version" | "assets" | "latest" => {
+                    fail invalid("release.${entry.key}", "belongs only in the dev.toml at the root of the repository in this version of dev.")
+                }
+                _ => fail unknown_key("release", entry.key, "publish"),
+            }
+        }
+        if publish is .None {
+            fail invalid("release", "in a project has no publish. Add publish = { task = \"name\" }, or remove [release].")
+        }
+        return Release { tag: .None, version: .None, publish, assets: [], latest: false }
+    }
     let tag: Option<dev.version.Pattern> = .None
     let version: Option<Vec<VersionSource>> = .None
     let read_version: Vec<Command> = []
     let set_version: Vec<Command> = []
-    let publish: Vec<Command> = []
+    let publish: PublishSpec = .None
     let assets: Vec<str> = []
     for entry in entries {
         let here = "release.${entry.key}"
@@ -399,7 +443,7 @@ fn release_of(value: toml.Value) -> Release fails { Invalid } {
             "version" => version = .Some(version_sources_of(here, entry.value)?),
             "read_version" => read_version = commands_of(here, entry.value)?,
             "set_version" => set_version = commands_of(here, entry.value)?,
-            "publish" => publish = commands_of(here, entry.value)?,
+            "publish" => publish = publish_of(here, entry.value, true)?,
             "assets" => assets = texts_of(here, entry.value)?,
             "group" => fail invalid("release", "has the unknown key \"group\". This version of dev releases a repository as a whole, with one version. It knows: $RELEASE."),
             _ => fail unknown_key("release", entry.key, RELEASE),
@@ -420,7 +464,7 @@ fn release_of(value: toml.Value) -> Release fails { Invalid } {
         }
     }
     if assets.contains("") { fail invalid("release.assets", "has an empty entry. Name a file, or remove the entry.") }
-    Release { tag: pattern, version: spec, publish, assets }
+    Release { tag: .Some(pattern), version: .Some(spec), publish, assets, latest: false }
 }
 
 fn takes_version(commands: Vec<Command>) -> bool {
@@ -549,7 +593,7 @@ fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
     let is_root = scope is .Root
-    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, affected_by, env, task, setup, doctor, guard, extension" }
+    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, extension" } else { "format, affected_by, env, task, setup, doctor, release, guard, extension" }
     for entry in entries {
         match entry.key {
             "format" => {}
@@ -567,10 +611,7 @@ fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
                 for task in tasks { config.tasks.push(task_of(task.key, task.value)?) }
             }
             "setup" => config.setup = .Some(setup_of(entry.value)?),
-            "release" => {
-                if !is_root { fail invalid("release", "belongs only in the dev.toml at the root of the repository in this version of dev.") }
-                config.release = .Some(release_of(entry.value)?)
-            }
+            "release" => config.release = .Some(release_of(entry.value, is_root)?),
             "doctor" => config.programs = programs_of(entry.value)?,
             "guard" => config.refused = refused_of(entry.value)?,
             "extension" => check_extensions(entry.value)?,

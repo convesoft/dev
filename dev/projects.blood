@@ -390,21 +390,6 @@ pub fn load_for_call(start: str, call: dev.call.Call) -> Workspace needs { std.s
     ws
 }
 
-/// Loads and validates the repository root `dev.toml` (including any cross-project `needs` it
-/// declares) for commands that read root settings (such as `[release]`).
-// @mara implements REQ-PROJECT-SETTINGS
-pub fn load_root(start: str) -> dev.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
-    let .Some(found) = discover(start)? else { fail missing_config(start)? }
-    if !found.has_root_config {
-        fail dev.config.Invalid { message: "no dev.toml at the repository root ${found.root}. Create ${std.path.join(found.root, "dev.toml")}." }
-    }
-    let ws = load_reachable(found, [])?
-    let .Some(root) = ws.root_config else {
-        fail dev.config.Invalid { message: "no dev.toml at the repository root ${ws.root}. Create ${std.path.join(ws.root, "dev.toml")}." }
-    }
-    root
-}
-
 /// The loaded configurations of `workspace` in root-first order: `(None, root_config)` if present,
 /// followed by `(Some(name), config)` for each project (or only the current project when
 /// `only_current` is true and `workspace.current` is set).

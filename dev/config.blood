@@ -63,9 +63,25 @@ pub enum VersionSpec {
     Sources { items: Vec<VersionSource> },
 }
 
-/// The `[release]` section. A command that the file does not declare is empty.
+/// How `[release]` publishes packages.
 @derive(std.Eq, std.Show)
-pub struct Release { pub tag: dev.version.Pattern, pub version: VersionSpec, pub publish: Vec<Command>, pub assets: Vec<str> }
+pub enum PublishSpec {
+    None,
+    Commands { commands: Vec<Command> },
+    Task { name: str },
+}
+
+/// The `[release]` section of the root or a project.
+/// In this version of `dev`, the root always sets `tag` and `version`, and a project sets only
+/// `publish = { task = "..." }`.
+@derive(std.Eq, std.Show)
+pub struct Release {
+    pub tag: Option<dev.version.Pattern>,
+    pub version: Option<VersionSpec>,
+    pub publish: PublishSpec,
+    pub assets: Vec<str>,
+    pub latest: bool = false,
+}
 
 /// `root` is the absolute path of the directory that holds `dev.toml`. `setup` and `release` are
 /// `None` without their sections. Tasks are in the order of the file. `env` of each task and of `setup` starts
