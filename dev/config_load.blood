@@ -19,8 +19,7 @@ fn find_root(start: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.Io
 fn prefix_file(root: str, err: Invalid) -> Invalid { Invalid { message: "${file_in(root)}: ${err.message}" } }
 
 /// Finds the nearest `dev.toml` from `start` upward, not above the Git root, and validates it.
-// @mara implements REQ-CONFIG-VALID
-pub fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
+priv fn load(start: str) -> Config needs { std.sys.Fs } fails { Invalid } {
     let root = find_root(start) catch {
         std.sys.IoError { path, kind } => fail Invalid { message: "cannot look for dev.toml: $path: $kind." }
         Invalid { message } => fail Invalid { message }
@@ -54,6 +53,7 @@ pub fn root_of(start: str) -> Option<str> needs { std.sys.Fs } fails { Invalid }
 }
 
 /// Loads and validates `root/dev.toml` as the repository root.
+// @mara implements REQ-CONFIG-VALID
 pub fn load_root(root: str) -> Config needs { std.sys.Fs } fails { Invalid } {
     let text = read_file(root)?
     parse_in(root, text, .Root) catch { e => fail prefix_file(root, e) }

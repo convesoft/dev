@@ -23,17 +23,13 @@ fn workspace() -> dev.projects.Workspace needs { std.sys.Env, std.sys.FsSys, std
     dev.projects.load(std.sys.cwd()?)?
 }
 
-fn declared() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
-    dev.projects.load_active(std.sys.cwd()?)?
-}
-
 fn release_config() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, std.sys.IoError } {
     dev.projects.load_root(std.sys.cwd()?)?
 }
 
 /// The steps of `call`.
 fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, dev.plan.Refused, std.sys.IoError } {
-    dev.plan.plan(declared()?, call)?
+    dev.plan.plan(dev.projects.load_for_call(std.sys.cwd()?, call)?, call)?
 }
 
 pub fn main() -> u8 {
@@ -54,7 +50,11 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
                 .Help { topic: .Some("release") } => show(dev.help.release()),
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
-                .Help { topic: .Some(name) } => show(dev.help.task(declared()?, name)?),
+                .Help { topic: .Some(name) } => show(dev.help.task(workspace()?, name, [], false)?),
+                .HelpTask { task, projects, root } => {
+                    let call = dev.call.Call { task: task.clone(), variants: [], projects: projects.clone(), root, args: [], bare: false }
+                    show(dev.help.task(dev.projects.load_for_call(std.sys.cwd()?, call)?, task, projects, root)?)
+                },
                 .Version => show("dev ${dev.help.VERSION}"),
                 .List { json } => show(if json { dev.list.json(workspace()?) } else { dev.list.text(workspace()?) }),
                 .Status { json } => show(dev.status.show(json)?),

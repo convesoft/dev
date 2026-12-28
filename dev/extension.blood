@@ -10,19 +10,71 @@ fn name_of(raw: std.bytes.Bytes) -> Option<str> {
     .Some(name)
 }
 
-/// Whether the repository around the directory `cwd` declares the task `name`. There can be no
-/// repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
-fn is_task(name: str, cwd: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
-    let .Some(found) = dev.projects.discover(cwd)? else { return false }
-    let root_config: Option<dev.config.Config> = if found.has_root_config { .Some(dev.config.load_root(found.root)?) } else { .None }
-    let active: Option<dev.config.Config> = if found.current is .Some(project) {
-        let shared: Vec<dev.config.Variable> = if root_config is .Some(cfg) { cfg.env.clone() } else { [] }
-        .Some(dev.config.load_project(project.root, shared)?)
-    } else {
-        root_config
+/// Extracts explicit `--project` names, `--root`, and whether any `--project` flag appeared
+/// (even with an empty or missing value) from `raw` before `--`.
+fn explicit_targets(raw: Vec<std.bytes.Bytes>) -> (Vec<str>, bool, bool) {
+    let projects: Vec<str> = []
+    let root = false
+    let saw_project = false
+    let next_proj = false
+    for i in 1..raw.len() {
+        let word = raw[i].to_str() catch { std.Malformed { .. } => continue }
+        if next_proj {
+            next_proj = false
+            let name = if word.ends_with("/") { word[0..word.len() - 1].clone() } else { word }
+            if !name.is_empty() && !projects.contains(name) { projects.push(name) }
+            continue
+        }
+        if word == "--" { break }
+        if word == "--root" {
+            root = true
+        } else if word == "--project" {
+            saw_project = true
+            next_proj = true
+        } else if word.starts_with("--project=") {
+            saw_project = true
+            let v = word["--project=".len()..word.len()].clone()
+            let name = if v.ends_with("/") { v[0..v.len() - 1].clone() } else { v }
+            if !name.is_empty() && !projects.contains(name) { projects.push(name) }
+        }
     }
-    let .Some(config) = active else { return false }
+    (projects, root, saw_project)
+}
+
+fn has_task(config: dev.config.Config, name: str) -> bool {
     for task in config.tasks { if task.name == name { return true } }
+    false
+}
+
+/// Whether the targeted project(s) or repository around `cwd` declare the task `name`. There can be
+/// no repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
+fn is_task(name: str, raw: Vec<std.bytes.Bytes>, cwd: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
+    let .Some(found) = dev.projects.discover(cwd)? else { return false }
+    let (projects, root, saw_project) = explicit_targets(raw)
+    if saw_project || root {
+        let ws = dev.projects.load_reachable(found, projects)?
+        for (_, config) in dev.projects.configs(ws, false) {
+            if has_task(config, name) { return true }
+        }
+        // An explicit target without `name` (or a typo) still lets the planner report the error
+        // when any project in the repository declares `name`.
+        let all = dev.projects.load(cwd)?
+        for (_, config) in dev.projects.configs(all, false) {
+            if has_task(config, name) { return true }
+        }
+        return false
+    }
+    if found.current is .Some(project) {
+        let ws = dev.projects.load_reachable(found, [project.name.clone()])?
+        for loaded in ws.projects {
+            if loaded.name == project.name { return has_task(loaded.config, name) }
+        }
+        return false
+    }
+    let ws = dev.projects.load(cwd)?
+    for (_, config) in dev.projects.configs(ws, false) {
+        if has_task(config, name) { return true }
+    }
     false
 }
 
@@ -41,7 +93,7 @@ pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sy
     let found = dev.execute.locate(program, cwd, dev.execute.search_path(.None))
     // The only extension that `dev` knows by name is its own. Another name can be a typing error.
     if found.is_none() && name != "npm" { return }
-    if is_task(name, cwd)? { return }
+    if is_task(name, raw, cwd)? { return }
     let .Some(file) = found else {
         std.sys.Stdio.eprintln("dev: dev npm needs the program dev-npm, which is not on your PATH. To install it: npm install --global @convesoft/dev-npm")
         fail dev.execute.Stopped { status: 2 }

@@ -1,4 +1,4 @@
-/// Checks that every entry of `needs` can run.
+/// Checks that every entry of `needs` can run, within one file and across projects.
 namespace dev.config
 
 fn find_task(config: Config, name: str) -> Option<Task> {
@@ -9,26 +9,50 @@ fn find_task(config: Config, name: str) -> Option<Task> {
 /// Longer chains of needs are surely a mistake, and following them would exhaust the stack.
 const MAX_CHAIN: u64 = 100
 
-/// A step that can run, and the length of the longest chain of needs that starts with it.
-struct Checked { step: Need, chain: u64 }
+/// One step identified across the repository (`project: None` is the root).
+@derive(std.Eq, std.Show)
+struct StepKey { project: Option<str>, task: str, variant: Option<str> }
 
-fn too_long(step: Need) -> Invalid {
-    Invalid { message: "the needs of ${label(step.task, step.variant)} form a chain of more than $MAX_CHAIN tasks." }
+/// A step that can run, and the length of the longest chain of needs that starts with it.
+struct Checked { step: StepKey, chain: u64 }
+
+fn key_label(step: StepKey) -> str { step_label(step.project, step.task, step.variant) }
+
+fn too_long(step: StepKey) -> Invalid {
+    Invalid { message: "the needs of ${key_label(step)} form a chain of more than $MAX_CHAIN tasks." }
 }
 
-/// Follows the needs of `step` and returns the length of its longest chain. `path` holds the steps
-/// that led to it, and `done` those that were checked before.
-fn follow(config: Config, path: Vec<Need>, mut done: Vec<Checked>, step: Need) -> u64 fails { Invalid } {
+/// Resolves a `need` declared inside `owner` (`None` = root, `Some(p)` = project `p`).
+fn resolve_need(owner: Option<str>, need: Need) -> StepKey {
+    let project: Option<str> = match need.target {
+        .Own => owner.clone(),
+        .Root => .None,
+        .Project { name } => .Some(name.clone()),
+    }
+    StepKey { project, task: need.task.clone(), variant: need.variant.clone() }
+}
+
+/// Looks up the `Config` of `project` (`None` = root) in `workspace`.
+fn config_of(workspace: dev.projects.Workspace, project: Option<str>) -> Option<Config> {
+    if project is .Some(name) {
+        for loaded in workspace.projects { if loaded.name == name { return .Some(loaded.config.clone()) } }
+        return .None
+    }
+    workspace.root_config.clone()
+}
+
+/// Follows local (`Target.Own`) needs within a single file. Cross-project needs are validated once
+/// the workspace is assembled by `check_workspace_needs`.
+fn follow_local(config: Config, path: Vec<StepKey>, mut done: Vec<Checked>, step: StepKey) -> u64 fails { Invalid } {
     for known in done { if known.step == step { return known.chain } }
-    let name = label(step.task, step.variant)
+    let name = key_label(step)
     if path.contains(step) {
-        let names: Vec<str> = []
-        for earlier in path { names.push(label(earlier.task, earlier.variant)) }
+        let names = [key_label(earlier) for earlier in path]
         names.push(name)
         fail Invalid { message: "needs has a cycle: ${std.text.join(names, ", which needs ")}. Remove one of these needs." }
     }
     if path.len() >= MAX_CHAIN { fail too_long(path[0]) }
-    let by = if path.is_empty() { "" } else { label(path[path.len() - 1].task, path[path.len() - 1].variant) }
+    let by = if path.is_empty() { "" } else { key_label(path[path.len() - 1]) }
     let .Some(found) = find_task(config, step.task) else {
         fail Invalid { message: "$by needs ${step.task}, but there is no such task." }
     }
@@ -48,23 +72,90 @@ fn follow(config: Config, path: Vec<Need>, mut done: Vec<Checked>, step: Need) -
     next.push(step.clone())
     let chain: u64 = 1
     for need in needs {
-        let below = follow(config, next, mut done, need)?
+        if !(need.target is .Own) { continue }
+        let below = follow_local(config, next, mut done, StepKey { project: .None, task: need.task.clone(), variant: need.variant.clone() })?
         if below + 1 > chain { chain = below + 1 }
     }
-    // The steps below can have been checked before, from another start.
     if chain > MAX_CHAIN { fail too_long(step) }
-    // A long_running step can only start a chain. Every need that names it must get here again.
     if !endless { done.push(Checked { step: step.clone(), chain }) }
     chain
 }
 
-/// Refuses unknown tasks, unknown variants, long_running steps, cycles and overlong chains in `needs`.
+/// Refuses unknown local tasks, unknown variants, long_running steps, cycles and overlong chains in `needs`.
 // @mara implements REQ-CONFIG-VALID
 fn check_needs(config: Config) fails { Invalid } {
     let done: Vec<Checked> = []
     for task in config.tasks {
         let plain = task.settings.run.is_some() || !(task.settings.needs ?? []).is_empty()
-        if plain { let _ = follow(config, [], mut done, Need { task: task.name.clone(), variant: .None })? }
-        for variant in task.variants { let _ = follow(config, [], mut done, Need { task: task.name.clone(), variant: .Some(variant.name.clone()) })? }
+        if plain { let _ = follow_local(config, [], mut done, StepKey { project: .None, task: task.name.clone(), variant: .None })? }
+        for variant in task.variants { let _ = follow_local(config, [], mut done, StepKey { project: .None, task: task.name.clone(), variant: .Some(variant.name.clone()) })? }
+    }
+}
+
+fn known_projects_hint(known_projects: Vec<str>) -> str {
+    if known_projects.is_empty() { "This repository has no projects." } else { "Projects: ${std.text.join(known_projects, ", ")}." }
+}
+
+/// Follows needs across the whole workspace.
+fn follow_workspace(workspace: dev.projects.Workspace, known_projects: Vec<str>, path: Vec<StepKey>, mut done: Vec<Checked>, step: StepKey) -> u64 fails { Invalid } {
+    for known in done { if known.step == step { return known.chain } }
+    let name = key_label(step)
+    if path.contains(step) {
+        let names = [key_label(earlier) for earlier in path]
+        names.push(name)
+        fail Invalid { message: "needs has a cycle: ${std.text.join(names, ", which needs ")}. Remove one of these needs." }
+    }
+    if path.len() >= MAX_CHAIN { fail too_long(path[0]) }
+    let by = if path.is_empty() { "" } else { key_label(path[path.len() - 1]) }
+    let .Some(config) = config_of(workspace, step.project) else {
+        if step.project is .Some(p) {
+            fail Invalid { message: "$by needs $name, but there is no project named $p. ${known_projects_hint(known_projects)}" }
+        }
+        fail Invalid { message: "$by needs root: ${label(step.task, step.variant)}, but there is no dev.toml at the repository root." }
+    }
+    let where = if step.project is .Some(p) { "project $p" } else { "the root" }
+    let .Some(found) = find_task(config, step.task) else {
+        fail Invalid { message: "$by needs ${step_label(step.project, step.task, .None)}, but $where has no such task." }
+    }
+    let .Some(settings) = settings_of(found, step.variant) else {
+        fail Invalid { message: "$by needs $name, but there is no such variant." }
+    }
+    // @mara implements REQ-LONG-RUNNING
+    let endless = settings.weight is .Some(.LongRunning)
+    if endless && !path.is_empty() {
+        fail Invalid { message: "$by needs $name, which is long_running. It runs until it is stopped, so nothing could start after it. Remove it from needs and start it with a call of its own." }
+    }
+    let needs = settings.needs ?? []
+    if settings.run.is_none() && needs.is_empty() {
+        let target_fields = match step.project {
+            .Some(p) => "project = \"$p\", ",
+            .None => if !path.is_empty() && path[path.len() - 1].project.is_some() { "root = true, " } else { "" },
+        }
+        fail Invalid { message: "$by needs ${step_label(step.project, step.task, .None)}, which runs only as a variant. Write { ${target_fields}task = \"${step.task}\", variant = \"${found.variants[0].name}\" }." }
+    }
+    let next = path.clone()
+    next.push(step.clone())
+    let chain: u64 = 1
+    for need in needs {
+        let below = follow_workspace(workspace, known_projects, next, mut done, resolve_need(step.project, need))?
+        if below + 1 > chain { chain = below + 1 }
+    }
+    if chain > MAX_CHAIN { fail too_long(step) }
+    if !endless { done.push(Checked { step: step.clone(), chain }) }
+    chain
+}
+
+/// Validates every local and cross-project `needs` entry in `workspace`.
+// @mara implements REQ-CONFIG-VALID
+// @mara implements REQ-PROJECT-NEEDS
+// @mara implements ADR-PROJECT-ROOT
+pub fn check_workspace_needs(workspace: dev.projects.Workspace, known_projects: Vec<str>) fails { Invalid } {
+    let done: Vec<Checked> = []
+    for (project_name, config) in dev.projects.configs(workspace, false) {
+        for task in config.tasks {
+            let plain = task.settings.run.is_some() || !(task.settings.needs ?? []).is_empty()
+            if plain { let _ = follow_workspace(workspace, known_projects, [], mut done, StepKey { project: project_name.clone(), task: task.name.clone(), variant: .None })? }
+            for variant in task.variants { let _ = follow_workspace(workspace, known_projects, [], mut done, StepKey { project: project_name.clone(), task: task.name.clone(), variant: .Some(variant.name.clone()) })? }
+        }
     }
 }

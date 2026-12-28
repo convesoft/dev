@@ -5,6 +5,8 @@ namespace dev.preview
 /// no commands, and so no weight.
 @derive(std.Json)
 struct Step {
+    @std.Json(omit_empty)
+    project: Option<str>,
     task: str,
     variant: Option<str>,
     run: Vec<Vec<str>>,
@@ -24,7 +26,7 @@ fn describe(step: dev.plan.Step) -> Step {
     let env: std.Map<str, str> = std.Map.new()
     for variable in step.env { env.insert(variable.name.clone(), variable.value.clone()) }
     let weight: Option<str> = if run.is_empty() { .None } else { .Some(dev.list.name_of(step.weight)) }
-    Step { task: step.task.clone(), variant: step.variant.clone(), run, env, cwd: step.cwd.clone(), weight, after: step.after.clone() }
+    Step { project: step.project.clone(), task: step.task.clone(), variant: step.variant.clone(), run, env, cwd: step.cwd.clone(), weight, after: step.after.clone() }
 }
 
 /// Several lines about each step that has commands, or one line if there is none.
@@ -34,10 +36,10 @@ pub fn text(steps: Vec<dev.plan.Step>) -> str {
     for step in steps {
         let shown = describe(step)
         let .Some(weight) = shown.weight else { continue }
-        lines.push(dev.config.label(shown.task, shown.variant))
+        lines.push(dev.config.step_label(shown.project, shown.task, shown.variant))
         if !shown.after.is_empty() {
             let names: Vec<str> = []
-            for i in shown.after { names.push(dev.config.label(steps[i].task, steps[i].variant)) }
+            for i in shown.after { names.push(dev.config.step_label(steps[i].project, steps[i].task, steps[i].variant)) }
             lines.push("  needs: ${std.text.join(names, ", ")}")
         }
         lines.push("  cwd: ${dev.call.to_shell([shown.cwd.clone()])}")

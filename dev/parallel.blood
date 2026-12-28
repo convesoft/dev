@@ -362,7 +362,7 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     let room = room()
     let part: Vec<u8> = Vec.filled(dev.output.PART, 0u8)
     let c = Call {
-        steps: steps.clone(), names: [dev.config.label(step.task, step.variant) for step in steps], states: [.Waiting for _ in steps],
+        steps: steps.clone(), names: [dev.config.step_label(step.project, step.task, step.variant) for step in steps], states: [.Waiting for _ in steps],
         lanes: [dev.output.Lane.none() for _ in steps], together, told: dev.scope.Told.nothing(),
         jobs: [], writer: 0, writing: .None, refused_at: .None,
         signal: .None, hit: [false for _ in steps], cancelled: .None, interrupted: false, deadline: .None,
