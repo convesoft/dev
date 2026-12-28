@@ -377,12 +377,168 @@ fn ends_explanation(line: str) -> bool {
     text.byte(0) == '#' && size <= 6 && (size == text.len() || text.byte(size) == ' ')
 }
 
+/// One paragraph line waiting to be rendered with `flush_paragraph`.
+struct ParaLine { lead: str, body: str }
+
+/// Index of the paragraph line containing byte offset `pos` in the `\n`-joined text.
+priv fn line_of_offset(line_ends: Vec<u64>, pos: u64) -> u64 {
+    for i in 0..line_ends.len() {
+        if pos <= line_ends[i] { return i }
+    }
+    line_ends.len() - 1
+}
+
+/// Emits one rendered paragraph line, escaping a leading `=` or `:` so it cannot become a heading
+/// or table separator below another line.
+priv fn emit_para_line(mut out: Vec<str>, lead: str, text: str) {
+    let safe = if text.starts_with("=") || text.starts_with(":") { "\\$text" } else { text }
+    out.push("$lead$safe")
+}
+
+/// Whether `text` (already `plain`) is a Setext heading underline (`=`, `==`, `===`, `-`, `--`, `---`, ...).
+priv fn is_underline_bar(text: str) -> bool {
+    if text.is_empty() { return false }
+    let first = text.byte(0)
+    if first != '=' && first != '-' { return false }
+    run_at(text, 0) == text.len()
+}
+
+/// Whether `text` (already `plain`) is a thematic break (`***`, `___`, `---`, `* * *`, `_ _ _`, ...).
+priv fn is_thematic_bar(text: str) -> bool {
+    if text.len() < 3 { return false }
+    let first = text.byte(0)
+    if first != '*' && first != '_' && first != '-' { return false }
+    let count: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == first { count += 1 } else if b != ' ' { return false }
+    }
+    count >= 3
+}
+
+/// Whether `text` (already `plain`) is a structural line (bare list marker, ATX heading at any
+/// indentation, underline/thematic break, or blockquote) that must not be joined into a paragraph's
+/// inline code spans.
+priv fn breaks_paragraph(text: str) -> bool {
+    if text.is_empty() { return true }
+    let first = text.byte(0)
+    if text.len() == 1 && (first == '-' || first == '*' || first == '+') { return true }
+    let digits: u64 = 0
+    while digits < text.len() && is_digit(text.byte(digits).to_u32()) { digits += 1 }
+    if digits > 0 && digits <= 9 && digits + 1 == text.len() {
+        let sign = text.byte(digits)
+        if sign == '.' || sign == ')' { return true }
+    }
+    if first == '#' {
+        let size = run_at(text, 0)
+        if size <= 6 && (size == text.len() || text.byte(size) == ' ') { return true }
+    }
+    if is_underline_bar(text) || is_thematic_bar(text) { return true }
+    first == '>'
+}
+
+/// Renders one paragraph whose lines were collected in `para`, preserving inline code spans that
+/// wrap across consecutive lines of the same paragraph (e.g. GitHub's 72-character squash wrap)
+/// by joining the wrapped lines of each matched span with a single space. Unmatched backticks
+/// stay escaped, and spans never pair across paragraph, list-item, heading, or fence boundaries.
+priv fn flush_paragraph(mut out: Vec<str>, mut para: Vec<ParaLine>) {
+    if para.is_empty() { return }
+    if para.len() == 1 {
+        out.push("${para[0].lead}${inline(para[0].body)}")
+        para.clear()
+        return
+    }
+    let joined = ""
+    let line_ends: Vec<u64> = []
+    for i in 0..para.len() {
+        if i > 0 { joined.push("\n") }
+        joined.push(para[i].body)
+        line_ends.push(joined.len())
+    }
+    let cur_line: u64 = 0
+    let cur_out = ""
+    let seg_start: u64 = 0
+    let at: u64 = 0
+    while at < joined.len() {
+        let ch = joined.byte(at)
+        if ch == '\n' {
+            cur_out.push(escaped(joined[seg_start..at]))
+            emit_para_line(mut out, para[cur_line].lead, cur_out)
+            at += 1
+            cur_line = line_of_offset(line_ends, at)
+            cur_out = ""
+            seg_start = at
+            continue
+        }
+        if ch == '`' {
+            let size = run_at(joined, at)
+            let end = at + size
+            while end < joined.len() && (joined.byte(end) != '`' || run_at(joined, end) != size) { end += run_at(joined, end) }
+            if end < joined.len() {
+                let close_end = end + size
+                cur_out.push(escaped(joined[seg_start..at]))
+                let raw_span = joined[at..close_end].clone()
+                if !raw_span.contains("\n") {
+                    cur_out.push(raw_span)
+                    at = close_end
+                    seg_start = close_end
+                    continue
+                }
+                cur_out.push(raw_span.replace("\n", " "))
+                let close_line = line_of_offset(line_ends, close_end)
+                let close_limit = line_ends[close_line]
+                // Keep immediately adjacent non-space text without backticks (such as `,` or `).`) on the same line.
+                let glue_end = close_end
+                while glue_end < close_limit {
+                    let b = joined.byte(glue_end)
+                    if b == ' ' || b == '\t' || b == '`' { break }
+                    glue_end += 1
+                }
+                if glue_end > close_end { cur_out.push(escaped(joined[close_end..glue_end])) }
+                // If another backtick immediately follows without whitespace (e.g. `` `a\nb`/`c` ``),
+                // keep scanning on the same output line so no spurious space is introduced.
+                if glue_end < close_limit && joined.byte(glue_end) == '`' {
+                    at = glue_end
+                    seg_start = glue_end
+                    continue
+                }
+                let rest = glue_end
+                while rest < close_limit && (joined.byte(rest) == ' ' || joined.byte(rest) == '\t') { rest += 1 }
+                if rest < close_limit {
+                    emit_para_line(mut out, para[cur_line].lead, cur_out)
+                    cur_line = close_line
+                    cur_out = ""
+                    at = rest
+                    seg_start = rest
+                } else if rest < joined.len() {
+                    emit_para_line(mut out, para[cur_line].lead, cur_out)
+                    at = rest + 1
+                    cur_line = line_of_offset(line_ends, at)
+                    cur_out = ""
+                    seg_start = at
+                } else {
+                    at = rest
+                    seg_start = rest
+                }
+                continue
+            }
+            at += size
+            continue
+        }
+        at += 1
+    }
+    cur_out.push(escaped(joined[seg_start..joined.len()]))
+    emit_para_line(mut out, para[cur_line].lead, cur_out)
+    para.clear()
+}
+
 /// Adds the explanation that starts in the line `first` to `out`, and returns the line where it ends.
 ///
 /// It writes the lists and code blocks anew, with an indentation of its own, and every other line as
 /// it is. So GitHub cannot read more into the text than this function did.
 fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
     let levels: Vec<Level> = []
+    let para: Vec<ParaLine> = []
     // Whether the last line is text that the next line can continue.
     let open = false
     let gap = !out.is_empty()
@@ -392,6 +548,7 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
         let text = plain(line)
         at += 1
         if text.is_empty() {
+            flush_paragraph(mut out, mut para)
             open = false
             gap = true
             continue
@@ -405,7 +562,13 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
         let sentence = open && depth == levels.len() && marker is .Some(sign) && is_digit(sign.byte(0).to_u32()) && sign != "1." && sign != "1)"
         if sentence { marker = .None }
         let fence = fence_of(text)
-        if !open || marker.is_some() || fence.is_some() { levels.truncate(depth) }
+        let structural = breaks_paragraph(text)
+        if !open || marker.is_some() || fence.is_some() {
+            flush_paragraph(mut out, mut para)
+            levels.truncate(depth)
+        } else if structural {
+            flush_paragraph(mut out, mut para)
+        }
         if gap && !out.is_empty() { out.push("") }
         gap = false
         let inside = if levels.is_empty() { Level { from: 0, to: 2 } } else { levels[levels.len() - 1] }
@@ -453,9 +616,11 @@ fn push_explanation(mut out: Vec<str>, lines: Vec<str>, first: u64) -> u64 {
             open = false
             continue
         }
-        out.push("$lead${inline(trimmed(raw, true))}")
+        para.push(ParaLine { lead, body: trimmed(raw, true) })
+        if fence.is_some() || structural || breaks_paragraph(text) { flush_paragraph(mut out, mut para) }
         open = true
     }
+    flush_paragraph(mut out, mut para)
     at
 }
 
