@@ -12,6 +12,7 @@ pub struct Step {
     pub project: Option<str>,
     pub task: str,
     pub variant: Option<str>,
+    pub extension: Option<str> = .None,
     pub commands: Vec<dev.config.Command>,
     pub env: Vec<dev.config.Variable>,
     pub root: str,
@@ -80,6 +81,14 @@ pub fn commands_of(run: Vec<dev.config.Command>, declared: Vec<str>) -> Vec<dev.
         break
     } }
     place(run, args, "") ?? run.clone()
+}
+
+/// Appends `args` directly to a synthesized extension command, keeping a literal task name like `{args}` intact.
+pub fn append_words(run: Vec<dev.config.Command>, args: Vec<str>) -> Vec<dev.config.Command> {
+    if run.is_empty() { return [] }
+    let out = run.clone()
+    for arg in args { out[0].words.push(arg.clone()) }
+    out
 }
 
 fn variant_list(task: dev.config.Task) -> str {
@@ -166,7 +175,7 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
     if settings.run is .Some(run) {
         let all = settings.args.clone()
         for arg in args { all.push(arg.clone()) }
-        commands = place(run, all, display)?
+        commands = if settings.extension.is_some() { append_words(run, all) } else { place(run, all, display)? }
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
         let hint = if scoped { "Pass --variant ${task.variants[0].name}" } else { "For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }
@@ -195,7 +204,7 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
         after.push(add(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope)?)
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
-    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
+    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), commands, env: settings.env.clone(), root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
     steps.len() - 1
 }
 

@@ -206,7 +206,7 @@ With `--plan --json`, it prints the same steps as JSON, with the steps that must
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a queued task of this repository would not find, with the `PATH` of `dev.toml` or else of the [settings file](queue.mara.md) of the machine. It also reports an invalid settings file. It exits with 1 if a program is missing or that file is invalid, and starts none of the programs. Without a `[doctor]` section, it checks no programs.
+`dev doctor` validates `dev.toml` and reports each program in `[doctor] programs` that a queued task of this repository would not find, with the `PATH` of `dev.toml` or else of the [settings file](queue.mara.md) of the machine. It also checks `dev-NAME` for each task or variant that declares `extension = "NAME"`, using the `PATH` and directory of that step. It also reports an invalid settings file. It exits with 1 if a program is missing or that file is invalid, and starts none of the programs. Without a `[doctor]` section and without any extension task, it checks no programs.
 
 ```toml
 [doctor]

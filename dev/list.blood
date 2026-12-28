@@ -14,11 +14,30 @@ struct Need {
 /// What a call of one variant runs, with the declared arguments in place. `{args}` stays where
 /// arguments of the caller go. A group has no commands, and so no weight, `env` or `cwd`.
 @derive(std.Json)
-struct Variant { name: str, run: Vec<Vec<str>>, needs: Vec<Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str> }
+struct Variant {
+    name: str,
+    @std.Json(omit_empty)
+    extension: Option<str>,
+    run: Vec<Vec<str>>,
+    needs: Vec<Need>,
+    weight: Option<str>,
+    env: Map<str, str>,
+    cwd: Option<str>,
+}
 
 /// The same without a variant. A task that runs only as a variant has neither commands nor needs.
 @derive(std.Json)
-struct Task { name: str, run: Vec<Vec<str>>, needs: Vec<Need>, weight: Option<str>, env: Map<str, str>, cwd: Option<str>, variants: Vec<Variant> }
+struct Task {
+    name: str,
+    @std.Json(omit_empty)
+    extension: Option<str>,
+    run: Vec<Vec<str>>,
+    needs: Vec<Need>,
+    weight: Option<str>,
+    env: Map<str, str>,
+    cwd: Option<str>,
+    variants: Vec<Variant>,
+}
 
 @derive(std.Json)
 struct Project { name: str, tasks: Vec<Task> }
@@ -46,14 +65,19 @@ fn describe_need(need: dev.config.Need) -> Need {
 
 fn describe_as(name: str, settings: dev.config.Settings) -> Variant {
     let run: Vec<Vec<str>> = []
-    for command in dev.plan.commands_of(settings.run ?? [], settings.args) { run.push(command.words.clone()) }
+    let cmds = if settings.extension.is_some() {
+        dev.plan.append_words(settings.run ?? [], settings.args)
+    } else {
+        dev.plan.commands_of(settings.run ?? [], settings.args)
+    }
+    for command in cmds { run.push(command.words.clone()) }
     let weight = name_of(settings.weight ?? .Shared)
     let has_weight = !run.is_empty()
     let env: Map<str, str> = Map.new()
     if has_weight { for variable in settings.env { env.insert(variable.name.clone(), variable.value.clone()) } }
     let cwd: Option<str> = if has_weight { settings.cwd.clone() } else { .None }
     let needs = [describe_need(need) for need in (settings.needs ?? [])]
-    Variant { name: name.clone(), run, needs, weight: if has_weight { .Some(weight) } else { .None }, env, cwd }
+    Variant { name: name.clone(), extension: settings.extension.clone(), run, needs, weight: if has_weight { .Some(weight) } else { .None }, env, cwd }
 }
 
 fn describe(task: dev.config.Task) -> Task {
@@ -61,8 +85,8 @@ fn describe(task: dev.config.Task) -> Task {
     for variant in task.variants {
         variants.push(describe_as(variant.name, dev.config.combine(task.settings, variant.settings)))
     }
-    let Variant { name, run, needs, weight, env, cwd } = describe_as(task.name, task.settings)
-    Task { name, run, needs, weight, env, cwd, variants }
+    let Variant { name, extension, run, needs, weight, env, cwd } = describe_as(task.name, task.settings)
+    Task { name, extension, run, needs, weight, env, cwd, variants }
 }
 
 /// `words` as a shell command. `{args}` stands for arguments, so it gets no quotes.

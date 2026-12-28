@@ -13,7 +13,7 @@ An extension is something else: a program that the operator calls through `dev`.
 client = "pnpm"
 ```
 
-Later, a task can call an extension in place of a command. This version of `dev` refuses that:
+A task can call an extension in place of a command:
 
 ```toml
 [task.pack]
@@ -76,7 +76,7 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. In a repository with projects, `dev` hands an extension no settings of the projects. Each extension reads the `dev.toml` files that it needs. `dev-npm` knows the keys in [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1), [REQ-NPM-SETTINGS](npm.mara.md#01MAW7TN401KXABD6BEKPTWPAT) and [REQ-NPM-PROJECTS](npm.mara.md#01MAWEF9ZCWMJ04CFDJKQM95BE). No such table changes what `dev` does, and it needs no installed program.
+`dev.toml` can hold a table `[extension.NAME]` for each extension. `dev` checks only that `NAME` can be the name of an extension and that the value is a table. The program `dev-NAME` reads the table itself, and decides which keys exist and what they mean. In a repository with projects, `dev` hands an extension no settings of the projects. Each extension reads the `dev.toml` files that it needs. `dev-npm` knows the keys in [REQ-NPM-CLIENT](npm.mara.md#01MAW6EWG88VDQYRBEVFAAMTP1), [REQ-NPM-SETTINGS](npm.mara.md#01MAW7TN401KXABD6BEKPTWPAT) and [REQ-NPM-PROJECTS](npm.mara.md#01MAWEF9ZCWMJ04CFDJKQM95BE). No such table changes what `dev` does, and the table alone needs no installed program.
 
 ---
 
@@ -87,7 +87,7 @@ Without such a program, the call fails like that of any undeclared task. Only `d
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-EXTENSION-TASK |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -129,7 +129,7 @@ Programs such as `dev-npm` can be called as `dev npm`, as with Git and Cargo. `d
 
 - A command of `dev` and a declared task always win, so no installed program changes what a task does.
 - `dev list` and its JSON show only what the repository declares.
-- `needs` can name only declared tasks. A repository that relies on an extension names the program in a command, such as `publish` of `[release]`.
+- `needs` can name only declared tasks. A repository that relies on an extension names it in a task with `extension = "NAME"`, in `version` of `[release]`, or in a command.
 
 `dev` cannot show the plan of an extension. `--plan` after its name is a word for the program, which decides what it means.
 
@@ -149,7 +149,7 @@ Rejected:
 | Type | Decision |
 | --- | --- |
 | ID | ADR-EXTENSION-TASK |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
 
 `dev.toml` still shows everything that a repository can do, and no task in it has to call `dev` again. Rejected: tasks that appear because a program is installed, because they would differ between machines. Rejected: a list of extensions for the whole repository, and names such as `npm.publish` in `needs`, because both hide which task runs.
