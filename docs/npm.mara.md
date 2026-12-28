@@ -1,6 +1,6 @@
 # npm
 
-`npm install -g --allow-scripts=@convesoft/dev @convesoft/dev` installs `dev`. Six packages share each version:
+`npm install -g --allow-scripts=@convesoft/dev @convesoft/dev` installs `dev`. Nine packages share each version:
 
 | Package | Content |
 | --- | --- |
@@ -10,19 +10,22 @@
 | `@convesoft/dev-npm-linux-x64` | The static program `dev-npm` for x86-64 |
 | `@convesoft/dev-npm-linux-arm64` | The static program `dev-npm` for ARM64 |
 | `@convesoft/dev-npm` | The same install script for `dev-npm`, which sets up, packs and publishes the packages of any repository |
+| `@convesoft/dev-cargo-linux-x64` | The static program `dev-cargo` for x86-64 |
+| `@convesoft/dev-cargo-linux-arm64` | The static program `dev-cargo` for ARM64 |
+| `@convesoft/dev-cargo` | The same install script for `dev-cargo`, which reads and sets crate versions, publishes to crates.io and sets up Trusted Publishing |
 
-With `@convesoft/dev` or `@convesoft/dev-npm`, npm installs only the platform package that fits the machine.
+With `@convesoft/dev`, `@convesoft/dev-npm` or `@convesoft/dev-cargo`, npm installs only the platform package that fits the machine.
 
 ```sh
 scripts/build.sh dist/linux-x64              # on x86-64, and dist/linux-arm64 on ARM64
-dev pack                                     # packs all six as dist/npm/*.tgz, and dist/release for GitHub
+dev pack                                     # packs all nine as dist/npm/*.tgz, and dist/release for GitHub
 dev npm publish 0.5.0 dist/npm --dry-run     # shows what it would publish
 dev npm publish 0.5.0 dist/npm               # publishes it
 ```
 
 This repository declares its packages in `dev.toml`, and `dev npm pack` makes them, as for any other. `scripts/pack-release.sh` adds only what npm does not cover: `docs/VERSION`, which `dev --help` needs, and the archives for GitHub. The packages are made and published by the `dev-npm` that `.github/tools` pins, not by the one that is released.
 
-`@convesoft/dev-npm` has a README of its own, so `from` names its folder `npm/package/`.
+`@convesoft/dev-npm` and `@convesoft/dev-cargo` have READMEs of their own, so `from` names their folders `npm/package/` and `cargo/package/`.
 
 As the `publish` command of `[release]`, this is `dev npm publish {version} dist/npm`. The workflows run it with the version of `@convesoft/dev-npm` that `.github/tools` pins, because this repository cannot install its own unpublished version. [npm/package/README.md](../npm/package/README.md) shows the same for another repository.
 
@@ -120,7 +123,7 @@ npm accepts a Trusted Publisher only for a package that exists. `dev-npm init` c
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
 
-With `launcher = "shell"` or `"direct"`, which `dev` and `dev-npm` themselves use, the program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
+With `launcher = "shell"` or `"direct"`, which `dev`, `dev-npm` and `dev-cargo` themselves use, the program that npm installed runs in the process that the caller started. It gets the arguments byte for byte, and the same streams, terminal, process group, ignored signals and limits as in a direct call. Its exit status is the caller's.
 
 ---
 
@@ -156,7 +159,7 @@ It checks everything before the first upload. It is an error if a tarball has an
 
 A tarball must have exactly one `package.json` that npm could read, as `package/package.json`. After a signal, the program starts nothing more, and ends when the client that it runs has ended.
 
-A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing; if `DIRECTORY` does not exist or holds no `*.tgz` yet, it checks the client, says that the tarballs were not checked, and fails.
+A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing; if `DIRECTORY` does not exist or holds no `*.tgz` yet, it checks the client, says that the tarballs were not checked, gives a working pack command and directory to run it in, and fails. If a tarball has another version, it also names that pack command and directory.
 
 ---
 
@@ -453,7 +456,7 @@ Rejected:
 
 The npm package `@convesoft/dev-npm` installs a program that publishes finished tarballs. A repository names it in `publish` of `[release]`, so `dev` itself knows nothing about npm. It needs no protocol, because `publish` is a plain command. The order of the packages comes from the dependencies between the tarballs, so there is nothing to configure.
 
-The program shares the version of `dev`, because this version of `dev` knows only one release for each repository. It is a static program in Blood, like `dev`, and shares its code to run programs and find `dev.toml`. So it needs no Node of its own, and nothing but its own two platform packages is installed where the right to publish is.
+The program shares the version of `dev` (when it was introduced, `dev` knew only one release for each repository, and the programs still share one version). It is a static program in Blood, like `dev`, and shares its code to run programs and find `dev.toml`. So it needs no Node of its own, and nothing but its own two platform packages is installed where the right to publish is.
 
 It leaves to other programs what they do already: npm or pnpm asks the registry and uploads, and `tar` reads the tarballs.
 
@@ -547,7 +550,7 @@ Rejected:
 | Status | Accepted |
 | Justifies | [REQ-NPM-TRANSPARENT](#01MAVHNQMX24EHDNRWGPQH848R) |
 
-`dev` runs before every task, so it starts directly, with `launcher = "direct"` for both commands. If the install script is blocked, the command says how to allow it, and does not start the program in another way. The operator decided this on 2026-12-27.
+`dev` runs before every task, so it starts directly, with `launcher = "direct"` for `dev`, `dev-npm` and `dev-cargo`. If the install script is blocked, the command says how to allow it, and does not start the program in another way. The operator decided this on 2026-12-27.
 
 The price is one more step for people whose package manager blocks install scripts. So the README allows the script in the first command.
 

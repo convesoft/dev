@@ -10,6 +10,7 @@ pnpm add -g --allow-build=@convesoft/dev-npm @convesoft/dev-npm@VERSION       # 
 Replace `VERSION` with a fixed version, because the program runs where the right to publish is. An install script puts the program in place. Without the permission in these commands, `dev-npm` only says that the script did not run, and exits with 127. npm needs the permission again for each update.
 
 ```sh
+dev-npm version [VERSION]                 # prints or writes the version in package.json and lockfile
 dev-npm init                              # creates the packages and names their publisher
 dev-npm pack [VERSION [DIRECTORY]]        # makes the tarballs (defaults: DEV_VERSION, dist/npm)
 dev-npm publish [VERSION [DIRECTORY]] --dry-run  # shows what it would publish

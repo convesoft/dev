@@ -993,16 +993,69 @@ class Publish(NpmTest):
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_dry_run_without_packed_tarballs_checks_client_and_never_passes(self):
-        # Missing default dist/npm directory fails clearly saying tarballs were not checked.
+        # Without [[extension.npm.package]] declared, missing directory explains external tarballs
+        # must be supplied instead of suggesting a failing `dev-npm pack`.
+        ran_ext = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_ext.returncode, ran_ext.stdout), (1, ""))
+        self.assertIn("were not checked", ran_ext.stderr)
+        self.assertIn("no [[extension.npm.package]] is declared", ran_ext.stderr)
+        self.assertNotIn("Run `dev-npm pack", ran_ext.stderr)
+
+        # With [[extension.npm.package]] declared, missing default dist/npm directory fails clearly
+        # saying tarballs were not checked and names a working pack command with the folder to run it in.
+        (self.repository / "dev.toml").write_text('format = 1\n[[extension.npm.package]]\nname = "@me/tool"\nfrom = "."\n')
         ran = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran.returncode, ran.stdout), (1, ""))
         self.assertIn("were not checked", ran.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran.stderr)
 
-        # Empty dist/npm directory also fails clearly saying tarballs were not checked.
+        # Empty dist/npm directory also fails clearly with the same pack command.
         (self.repository / "dist/npm").mkdir(parents=True)
         ran_empty = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran_empty.returncode, ran_empty.stdout), (1, ""))
         self.assertIn("were not checked", ran_empty.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran_empty.stderr)
+
+        # Directory with non-tarball files (e.g. .gitkeep or repo root `.`) directs to a dedicated
+        # directory without advising deletion of existing files or packing into that directory.
+        (self.repository / "dist/npm/.gitkeep").write_text("")
+        ran_other = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_other.returncode, ran_other.stdout), (1, ""))
+        self.assertIn("were not checked", ran_other.stderr)
+        self.assertIn("holds other files", ran_other.stderr)
+        self.assertIn("dedicated directory", ran_other.stderr)
+        self.assertNotIn("Remove other files", ran_other.stderr)
+        self.assertNotIn("Run `dev-npm pack", ran_other.stderr)
+
+        # Stale tarball alongside a non-tarball file also warns instead of suggesting an unusable pack.
+        self.write_tarball("old", "@me/tool", "1.2.2")
+        shutil.copy(self.tarballs / "old.tgz", self.repository / "dist/npm/old.tgz")
+        ran_stale_other = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_stale_other.returncode, ran_stale_other.stdout), (1, ""))
+        self.assertIn("has the version 1.2.2, not 1.2.3.", ran_stale_other.stderr)
+        self.assertIn("holds other files", ran_stale_other.stderr)
+        self.assertNotIn("Run `dev-npm pack", ran_stale_other.stderr)
+        (self.repository / "dist/npm/.gitkeep").unlink()
+
+        # Stale tarballs alone in dist/npm name the working pack command and folder.
+        ran_stale = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_stale.returncode, ran_stale.stdout), (1, ""))
+        self.assertIn("has the version 1.2.2, not 1.2.3.", ran_stale.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3` in {self.repository} first.", ran_stale.stderr)
+
+        # Custom directory argument is preserved in the suggested pack command.
+        ran_custom = self.run_program("publish", "1.2.3", "out/tarballs", "--dry-run")
+        self.assertEqual((ran_custom.returncode, ran_custom.stdout), (1, ""))
+        self.assertIn("were not checked", ran_custom.stderr)
+        self.assertIn(f"Run `dev-npm pack 1.2.3 out/tarballs` in {self.repository} first.", ran_custom.stderr)
+
+        # Passing `.` (repository root) never suggests deleting files or packing into `.`.
+        ran_dot = self.run_program("publish", "1.2.3", ".", "--dry-run")
+        self.assertEqual((ran_dot.returncode, ran_dot.stdout), (1, ""))
+        self.assertIn("holds other files", ran_dot.stderr)
+        self.assertIn("dedicated directory", ran_dot.stderr)
+        self.assertNotIn("Remove", ran_dot.stderr)
+        self.assertNotIn("dev-npm pack 1.2.3 .", ran_dot.stderr)
 
         # An unsupported client is still reported first even before tarballs exist.
         (self.repository / "dev.toml").write_text('format = 1\n[extension.npm]\nclient = "pnpm"\n')

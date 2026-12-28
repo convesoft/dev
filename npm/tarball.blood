@@ -141,18 +141,63 @@ pub fn read_tarball(file: str) -> Tarball needs { std.sys.Fs, Machine } fails { 
     Tarball { file: file.clone(), name, version: text_in(manifest, "version"), integrity: "sha512-${std.enc.base64_str(sum, .Standard)}", tags, needs }
 }
 
+/// How `publish` tells the user to prepare tarballs when the directory is missing, empty, or stale.
+pub enum PackAdvice {
+    /// Packages are declared in `dev.toml`, so `dev-npm pack` can create them in a clean directory.
+    Command { cmd: str, cwd: str },
+    /// No `[[extension.npm.package]]` is declared for this scope; tarballs must be supplied externally.
+    External { version: str },
+}
+
+/// Why a tarball directory was rejected before publishing.
+@derive(Copy)
+pub enum PackIssue { MissingOrEmpty, HasOtherFiles, Stale }
+
+/// Formats the action suffix for a missing/empty directory or stale tarball using `advice`.
+pub fn format_pack_advice(directory: str, advice: Option<PackAdvice>, issue: PackIssue) -> str {
+    let .Some(kind) = advice else { return "" }
+    match kind {
+        .Command { cmd, cwd } => match issue {
+            .HasOtherFiles => " $directory holds other files, so `dev-npm pack` will not replace it; pack into a dedicated directory (such as dist/npm) and publish from there.",
+            .MissingOrEmpty | .Stale => " Run `$cmd` in $cwd first.",
+        }
+        .External { version } => match issue {
+            .Stale => " Supply tarballs packed for version $version (no [[extension.npm.package]] is declared in dev.toml for dev-npm pack).",
+            .HasOtherFiles => " Put the tarballs for version $version in a dedicated directory and publish from there (no [[extension.npm.package]] is declared in dev.toml for dev-npm pack).",
+            .MissingOrEmpty => " Pack the tarballs for version $version into $directory first (no [[extension.npm.package]] is declared in dev.toml for dev-npm pack).",
+        }
+    }
+}
+
 /// The tarballs in `directory`, which is absolute, each after those that it depends on. `needs` holds
 /// only these.
 // @mara implements REQ-NPM-PUBLISH
 pub fn read_tarballs(directory: str, version: str) -> Vec<Tarball> needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
-    let entries = std.sys.Fs.list(directory) catch { std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind.") }
+    read_tarballs_with_advice(directory, version, .None)?
+}
+
+/// Like `read_tarballs`, appending `advice` when `directory` is missing/empty or a tarball holds
+/// another version so callers of `publish` see how to prepare tarballs.
+// @mara implements REQ-NPM-PUBLISH
+pub fn read_tarballs_with_advice(directory: str, version: str, advice: Option<PackAdvice>) -> Vec<Tarball> needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let entries = std.sys.Fs.list(directory) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail failure("Cannot read $directory: NotFound.${format_pack_advice(directory, advice, .MissingOrEmpty)}"),
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind."),
+    }
     let files = [entry.name.clone() for entry in entries if entry.name.ends_with(".tgz")]
-    if files.is_empty() { fail failure("$directory has no *.tgz.") }
+    let has_other_files = files.len() < entries.len()
+    if files.is_empty() {
+        let issue = if has_other_files { PackIssue.HasOtherFiles } else { PackIssue.MissingOrEmpty }
+        fail failure("$directory has no *.tgz.${format_pack_advice(directory, advice, issue)}")
+    }
     files.sort()
     let all: Vec<Tarball> = []
     for file in files {
         let tarball = read_tarball(std.path.join(directory, file))?
-        if tarball.version != version { fail failure("${tarball.file} has the version ${tarball.version}, not $version.") }
+        if tarball.version != version {
+            let issue = if has_other_files { PackIssue.HasOtherFiles } else { PackIssue.Stale }
+            fail failure("${tarball.file} has the version ${tarball.version}, not $version.${format_pack_advice(directory, advice, issue)}")
+        }
         for same in all { if same.name == tarball.name { fail failure("${same.file} and ${tarball.file} are both ${tarball.name}.") } }
         all.push(tarball)
     }

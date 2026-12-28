@@ -20,13 +20,15 @@ publish = "scripts/publish.sh {version}"
 assets = ["dist/*.tar.gz"]
 ```
 
-`tag` and `read_version` are required. `read_version` prints the version in the manifest. `set_version` updates manifests and lockfiles. `publish` must be safe to repeat, and a repository that only has a GitHub release needs none. It must leave no changes in the checkout, or running it again is refused. `assets` lists [files and patterns](#REQ-RELEASE-ASSETS) for the GitHub release, which must exist before you publish. Each command is one command or a list, as in a task. They run like `[setup] run`: from the directory of `dev.toml`, with the shared `[env]` and without waiting in the queue.
+A release needs `tag` and either `version` or `read_version`. `read_version` prints the version in the manifest. `set_version` updates manifests and lockfiles. `publish` must be safe to repeat, and a repository that only has a GitHub release needs none. It must leave no changes in the checkout, or running it again is refused. `assets` lists [files and patterns](#REQ-RELEASE-ASSETS) for the GitHub release, which must exist before you publish. Each command is one command or a list, as in a task. They run like `[setup] run`: from the directory of `dev.toml`, with the shared `[env]` and without waiting in the queue.
 
 A release takes three steps:
 
 1. Run `dev release plan` to see the next version, the notes and every command.
 2. Run `dev release apply` and open a release pull request, where the versions are reviewed.
 3. After the merge, build the files in `assets`, if there are any, and run `dev release publish`. If it stops, run it again on the same commit.
+
+`dev release publish --dry-run` checks the repository, remote and GitHub state, prints the steps that are left, and runs each named extension publish task with `--dry-run`. It does **not** run tasks before the tag (such as `pack`), so files that an extension publish task reads — such as `dist/npm/*.tgz` for `dev-npm publish` — must already exist for the planned version. Before running `dev release publish --dry-run`, create those files first (for example `dev npm pack 1.0.2` in the project folder, or `DEV_VERSION=1.0.2 dev pack`); otherwise the dry run fails rather than passing without checking the tarballs.
 
 ### Explain a breaking change
 
@@ -82,6 +84,8 @@ version = { extension = "cargo" }
 
 ```toml
 # dev.toml at the root
+format = 1
+
 [release]
 tag = "v{version}"
 version = { extension = "cargo" }
@@ -90,6 +94,15 @@ publish = { task = "publish" }
 
 ```toml
 # packages/web/dev.toml
+format = 1
+
+[[extension.npm.package]]
+name = "@me/web"
+from = "."
+
+[task.pack]
+extension = "npm"
+
 [task.publish]
 extension = "npm"
 needs = ["pack"]
@@ -114,16 +127,26 @@ The root says what is usual for all [projects](projects.mara.md), and a project 
 
 ```toml
 # crates/engine/dev.toml
+format = 1
+
 [release]
 tag = "engine-v{version}"
+
+[task.publish]
+extension = "cargo"
 ```
 
 This one has the version of the root, but publishes with another task:
 
 ```toml
 # services/mail/dev.toml
+format = 1
+
 [release]
 publish = { task = "send" }
+
+[task.send]
+run = "scripts/send.sh {version}"
 ```
 
 Projects with the same `tag` are one release. They share the version, the notes and the GitHub release, wherever their folders are.
@@ -133,6 +156,8 @@ dev release plan                          # every release
 dev release apply --project crates/engine # writes one version
 dev release publish                       # every version that is not published yet
 ```
+
+`dev release plan --json` prints a single flat JSON object (`current`, `next`, `tag`, `prerelease`, `since`, `notes`, `apply`, optional `write_files`, `publish`) when one release covers the whole repository and neither `--project` nor `--root` is given. Otherwise — when there are several releases, when the only release is in a project folder without a root `tag`, or when `--project` or `--root` is passed — it prints `{"releases": [...]}` where each element adds `pattern`, `root`, `projects` and `latest`.
 
 A commit counts for a release only when it changes a file owned by one of its projects, or by the root if the release includes the root. A commit that changes only a file outside a project's folder, such as a root lockfile or shared code at the root, does not cause a release of that project. If you want to release a project after such a change, write the next version into its manifest yourself in a commit (or share one `tag` across projects that must release together). Conversely, when `apply` for a project also updates a lockfile at the root, that commit counts for the root release if the root has a `tag`, and nothing releases until you choose it with `dev release apply --root`.
 
@@ -153,7 +178,7 @@ A project with a `tag` of its own must keep its version in its own manifest, not
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`[release]` accepts `tag`, `version`, `read_version`, `set_version`, `publish` and `assets`, and needs `tag` and either `version` or `read_version`, not both. `version` cannot be combined with `set_version` either. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. `publish` is a command, a list of commands, or `{ task = "NAME" }`. A project's `[release]` can set `publish = { task = "NAME" }`. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
+`[release]` accepts `tag`, `version`, `read_version`, `set_version`, `publish`, `assets` and `latest`. At the root, `[release]` needs `tag` and either `version` or `read_version` (not both), unless it holds only defaults (`version` and/or `publish = { task = "NAME" }`) for projects that declare `tag`. `version` cannot be combined with `read_version` or `set_version`, and `latest` is accepted only in a project's `[release]` (as `latest = true`) when the root has no `tag`. `tag` holds `{version}` exactly once and makes a name that Git accepts and that does not start with `-`. `set_version` holds `{version}` at least once. `publish` is a command, a list of commands, or `{ task = "NAME" }`. A project's `[release]` can set `tag`, `version`, `read_version`, `set_version`, `publish`, `assets` or `latest = true`. In `set_version` and `publish`, `{version}` becomes the planned version inside its word and never adds a word.
 
 ---
 
@@ -168,7 +193,7 @@ A project with a `tag` of its own must keep its version in its own manifest, not
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release plan` prints the current and the next version, the notes, and every command that writes and publishes that version. `--json` prints the same as data. The only declared command it runs is `read_version`. It changes no file and no Git reference. Without a commit since the last release, it says that there is nothing to release and succeeds, also with `--version` or `--pre`.
+`dev release plan` prints the current and the next version, the notes, and every command that writes and publishes that version. `--json` prints the same as data: one flat object (`current`, `next`, `tag`, `prerelease`, `since`, `notes`, `apply`, optional `write_files`, `publish`) when a single release covers the whole repository and neither `--project` nor `--root` is passed, and `{"releases": [...]}` (each entry adding `pattern`, `root`, `projects` and `latest`) otherwise. The only declared command it runs is `read_version` (or extension version readers in `version`). It changes no file and no Git reference. Without a commit since the last release, it says that there is nothing to release and succeeds, also with `--version` or `--pre`.
 
 The planned commands push the commit as a tag without a signature or a message, and nothing else, whatever the Git configuration says. Then they fetch this tag, so the local one is always that of the remote.
 
@@ -278,7 +303,7 @@ In a shallow clone, or if the remote has a tag that fits `tag` and is missing he
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`dev release apply` computes the same plan as `dev release plan` and runs `set_version` with the planned version. Then `read_version` must print that version, or `apply` fails. It creates no commit and no tag, and it publishes nothing. Without `set_version`, it is an error.
+`dev release apply` computes the same plan as `dev release plan` and writes the planned version through `version` or `set_version`. Then reading back through `version` or `read_version` must match that version, or `apply` fails. It creates no commit and no tag, and it publishes nothing. Without `version` or `set_version`, it is an error.
 
 ---
 
@@ -477,7 +502,7 @@ Arguments after `--` go to the `publish` command or single publish task, such as
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of the declared commands, except that each named publish task calling an extension runs with `--dry-run`. If tasks run before the tag, missing `assets` are named instead of stopping the dry run. It changes no tag, no branch and nothing on GitHub.
+`dev release publish --dry-run` makes the same checks as the same call without it, prints the steps that are left, and runs none of the declared commands except version readers (`read_version` or extension readers in `version`) and each named publish task calling an extension with `--dry-run`. If tasks run before the tag, missing `assets` are named instead of stopping the dry run. Because tasks before the tag do not run during `--dry-run`, files read by an extension publish task (such as packed npm tarballs) must already exist for the planned version; otherwise the extension dry run fails rather than passing unchecked. It changes no tag, no branch and nothing on GitHub.
 
 ---
 
