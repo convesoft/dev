@@ -993,16 +993,33 @@ class Publish(NpmTest):
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_dry_run_without_packed_tarballs_checks_client_and_never_passes(self):
-        # Missing default dist/npm directory fails clearly saying tarballs were not checked.
+        # Missing default dist/npm directory fails clearly saying tarballs were not checked
+        # and names a working pack command with the folder to run it in.
         ran = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran.returncode, ran.stdout), (1, ""))
         self.assertIn("were not checked", ran.stderr)
+        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran.stderr)
 
-        # Empty dist/npm directory also fails clearly saying tarballs were not checked.
+        # Empty dist/npm directory also fails clearly with the same pack command.
         (self.repository / "dist/npm").mkdir(parents=True)
         ran_empty = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
         self.assertEqual((ran_empty.returncode, ran_empty.stdout), (1, ""))
         self.assertIn("were not checked", ran_empty.stderr)
+        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran_empty.stderr)
+
+        # Stale tarballs from an earlier version also name the working pack command and folder.
+        self.write_tarball("old", "@me/tool", "1.2.2")
+        shutil.copy(self.tarballs / "old.tgz", self.repository / "dist/npm/old.tgz")
+        ran_stale = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_stale.returncode, ran_stale.stdout), (1, ""))
+        self.assertIn("has the version 1.2.2, not 1.2.3.", ran_stale.stderr)
+        self.assertIn(f"Run `dev npm pack 1.2.3` in {self.repository} first.", ran_stale.stderr)
+
+        # Custom directory argument is preserved in the suggested pack command.
+        ran_custom = self.run_program("publish", "1.2.3", "out/tarballs", "--dry-run")
+        self.assertEqual((ran_custom.returncode, ran_custom.stdout), (1, ""))
+        self.assertIn("were not checked", ran_custom.stderr)
+        self.assertIn(f"Run `dev npm pack 1.2.3 out/tarballs` in {self.repository} first.", ran_custom.stderr)
 
         # An unsupported client is still reported first even before tarballs exist.
         (self.repository / "dev.toml").write_text('format = 1\n[extension.npm]\nclient = "pnpm"\n')

@@ -181,8 +181,37 @@ fn settings_for(cwd: str, request: Request) -> Settings needs { std.sys.Env, std
     }
 }
 
+/// Builds a copyable pack command for `publish` error messages when tarballs are missing or hold
+/// another version. Includes `DEV_PROJECT=...` only when needed to keep the active project scope
+/// (such as at the root of a monorepo whose projects also declare npm packages).
+// @mara implements REQ-NPM-PUBLISH
+fn publish_pack_hint(cwd: str, version: str, directory: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let words: Vec<str> = ["dev", "npm", "pack", version.clone()]
+    if directory is .Some(dir) && dir != DEFAULT_DIRECTORY {
+        if dir.starts_with("-") && dir != "-" { words.push("--") }
+        words.push(dir.clone())
+    }
+    let env_prefix = ""
+    if std.sys.Env.var_bytes("DEV_PROJECT") is .Some(raw) {
+        if (try raw.to_str()) is .Ok(scope) {
+            let found: Option<Repository> = try repository_of(cwd)
+            if found is .Some(repo) {
+                if scope.is_empty() {
+                    let has_project_npm = for project in repo.projects {
+                        if !project.declared.is_empty() { break true }
+                    } else { false }
+                    if has_project_npm { env_prefix = "DEV_PROJECT=\"\" " }
+                } else if repo.current != .Some(scope.clone()) {
+                    env_prefix = "DEV_PROJECT=${dev.call.to_shell([scope])} "
+                }
+            }
+        }
+    }
+    "Run `$env_prefix${dev.call.to_shell(words)}` in $cwd first."
+}
+
 /// Does what `request` asks for with `settings`.
-fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, Usage } {
+fn answer(cwd: str, settings: Settings, request: Request, pack_hint: Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, Usage } {
     match request {
         .Help | .SelfVersion => {}
         .Version { set } => match set {
@@ -196,7 +225,7 @@ fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock,
         }
         .Publish { version, directory, dry_run } => {
             let .Some(resolved) = version else { fail usage("publish needs VERSION, or DEV_VERSION in the environment.") }
-            publish(settings.client, resolved, place_on_disk(std.path.join(cwd, directory ?? DEFAULT_DIRECTORY))?, dry_run)?
+            publish(settings.client, resolved, place_on_disk(std.path.join(cwd, directory ?? DEFAULT_DIRECTORY))?, dry_run, pack_hint)?
         }
         .Check { names } => check(settings, names)?,
         .Verify { version, names } => verify(settings, version, names)?,
@@ -251,6 +280,10 @@ pub fn main() -> u8 {
                 return 1
             }
         }
+        let pack_hint: Option<str> = match request {
+            .Publish { version: .Some(ver), directory, .. } => .Some(publish_pack_hint(cwd, ver, directory)),
+            _ => .None,
+        }
         let signals = dev.process.watch() catch {
             dev.process.NoProcfs {} => {
                 std.sys.Stdio.eprintln("dev-npm: Cannot read /proc, which dev-npm needs to stop what a program leaves running.")
@@ -259,7 +292,7 @@ pub fn main() -> u8 {
         }
         provide { Machine.Live(signals) } {
             try {
-                answer(cwd, settings, request)?
+                answer(cwd, settings, request, pack_hint)?
                 0
             } catch {
                 Usage { message } => {

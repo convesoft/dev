@@ -131,7 +131,7 @@ fn write_set() needs { std.sys.Fs } fails { std.sys.IoError } {
 
 fn outcome() -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } {
     try {
-        publish(.Npm, "1.2.3", "/set", false)?
+        publish(.Npm, "1.2.3", "/set", false, .None)?
         "done"
     } catch {
         Failure { message } => message,

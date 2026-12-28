@@ -1,6 +1,6 @@
 # Configuration
 
-`dev.toml` is in the root of the repository. This example is for a Rust repository:
+`dev.toml` is in the root of the repository, and each [project](projects.mara.md) of a monorepo has its own `dev.toml`. This example is for a Rust repository:
 
 ```toml
 format = 1
@@ -37,6 +37,7 @@ run = "pnpm nx affected -t lint --base=origin/main"
 | Key | Meaning |
 | --- | --- |
 | `run` | One command, or a list that runs in order and stops at the first failure |
+| `extension` | Call the [extension](adapters.mara.md) `dev-NAME` with the task name in place of `run` |
 | `args` | Arguments added to `run`, mostly for [variants](variants.mara.md) |
 | `env` | Environment variables, added to those of the top-level `[env]` |
 | `cwd` | Working directory |
@@ -167,7 +168,7 @@ The variables in the top-level `[env]` reach the commands of every task, of `dev
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task's commands run in its `cwd`, which starts from the repository root. Without `cwd`, a repository task runs in the repository root.
+A task's commands run in its `cwd`, which starts from the directory of its `dev.toml` (the repository root for a root task, or the project folder for a project task). Without `cwd`, a task runs in that directory.
 
 ## Decisions
 

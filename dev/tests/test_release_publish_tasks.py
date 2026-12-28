@@ -688,10 +688,15 @@ needs = ["pack"]
             write(root / f"{proj}/README.md", f"{pkg}\n")
         self.finish_setup(root, bare)
 
-        # Dry-run before pack fails clearly saying tarballs were not checked (never counts as a pass).
+        # Dry-run before pack fails clearly saying tarballs were not checked (never counts as a pass)
+        # and prints a working pack command with the folder to run it in (DEV_PROJECT="" at the
+        # monorepo root so root packing stays scoped to root packages, and plain in project folders).
         dry_before = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(dry_before.returncode, 1)
         self.assertIn("were not checked", dry_before.stderr)
+        self.assertIn(f'Run `DEV_PROJECT="" dev npm pack 1.0.0` in {root} first.', dry_before.stderr)
+        self.assertIn(f"Run `dev npm pack 1.0.0` in {root / 'packages/a'} first.", dry_before.stderr)
+        self.assertIn(f"Run `dev npm pack 1.0.0` in {root / 'packages/b'} first.", dry_before.stderr)
 
         # Real `dev release publish` packs each scope separately and publishes all 3 packages once.
         ran = self.call("release", "publish", cwd=root, env=env)
@@ -708,10 +713,24 @@ needs = ["pack"]
         )
         self.assertIsNotNone(self.public_release(base, "v1.0.0"))
 
-        # On a new version 1.1.0, after packing, `dev release publish --dry-run` succeeds and publishes nothing.
+        # On a new version 1.1.0, dry-run before repacking names the exact working pack commands
+        # for the stale 1.0.0 tarballs, and following those exact commands makes dry-run succeed.
         self.merge_commit(root, bare, message="feat: next", VERSION="1.1.0\n")
-        packed = self.call("pack", cwd=root, env={**env, "DEV_VERSION": "1.1.0"})
-        self.assertEqual(packed.returncode, 0, packed.stderr)
+        dry_stale = self.call("release", "publish", "--dry-run", cwd=root, env=env)
+        self.assertEqual(dry_stale.returncode, 1)
+        self.assertIn("has the version 1.0.0, not 1.1.0.", dry_stale.stderr)
+        self.assertIn(f'Run `DEV_PROJECT="" dev npm pack 1.1.0` in {root} first.', dry_stale.stderr)
+        self.assertIn(f"Run `dev npm pack 1.1.0` in {root / 'packages/a'} first.", dry_stale.stderr)
+        self.assertIn(f"Run `dev npm pack 1.1.0` in {root / 'packages/b'} first.", dry_stale.stderr)
+
+        # Follow the exact suggested pack commands in each folder and verify dry-run now passes.
+        for cmd_cwd, extra_env in (
+            (root, {"DEV_PROJECT": ""}),
+            (root / "packages/a", {}),
+            (root / "packages/b", {}),
+        ):
+            packed = self.call("npm", "pack", "1.1.0", cwd=cmd_cwd, env={**env, **extra_env})
+            self.assertEqual(packed.returncode, 0, packed.stderr)
         npm_uploads.unlink()
         dry_after = self.call("release", "publish", "--dry-run", cwd=root, env=env)
         self.assertEqual(dry_after.returncode, 0, dry_after.stderr)

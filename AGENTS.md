@@ -22,7 +22,7 @@ They need Linux on x86-64 or ARM64, Python 3, Clang 16 or later, Node 26.1 or la
 
 In this repository, `dev` must be later than 0.4.0, because 0.4.0 refuses the table `[extension.npm]` in `dev.toml`.
 
-`dev build` builds the static programs of a release, `dev` and `dev-npm`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests both, as CI does.
+`dev build` builds the static programs of a release, `dev`, `dev-npm` and `dev-cargo`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests all three, as CI does.
 
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
 
@@ -51,7 +51,7 @@ In this repository, `dev` must be later than 0.4.0, because 0.4.0 refuses the ta
 
 ## The packages on npm
 
-All six packages exist and let `release.yml` publish them. For a new one, add it to `[extension.npm]` in `dev.toml`, and the operator runs `dev npm init`. A release must follow within two days, or npm drops the permission.
+Nine packages are declared in `[extension.npm]` in `dev.toml` (three each for `dev`, `dev-npm` and `dev-cargo`) so `release.yml` can publish them. For a new one, add it to `[extension.npm]` in `dev.toml`, and the operator runs `dev npm init`. A release must follow within two days, or npm drops the permission.
 
 ## Delegation
 
@@ -67,6 +67,6 @@ Defaults for the children that this project's threads start, under the names `or
 
 ## Repo invariants & sharp edges
 
-- Keep knowledge of specific languages, build tools and package managers out of `dev`. A repository's `dev.toml` holds it. What is about npm belongs to the package `npm/`, which is the program `dev-npm`. It uses the code of `dev`, never the other way round.
+- Keep knowledge of specific languages, build tools and package managers out of `dev`. A repository's `dev.toml` holds it. What is about npm belongs to the package `npm/` (`dev-npm`), and what is about Cargo belongs to `cargo/` (`dev-cargo`). Both use the code of `dev`, never the other way round.
 - Blood is pre-alpha and breaks compatibility between releases. Pin the compiler version and upgrade it as a change of its own.
 - `dev/tests/run.py` runs unittest and writes the report in the form of pytest, because Mara has no reader for unittest. A Blood file with tests must end in `_tests.blood`, or `scripts/check-results.py` does not pass it to Mara.

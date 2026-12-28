@@ -145,14 +145,25 @@ pub fn read_tarball(file: str) -> Tarball needs { std.sys.Fs, Machine } fails { 
 /// only these.
 // @mara implements REQ-NPM-PUBLISH
 pub fn read_tarballs(directory: str, version: str) -> Vec<Tarball> needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
-    let entries = std.sys.Fs.list(directory) catch { std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind.") }
+    read_tarballs_with_hint(directory, version, .None)?
+}
+
+/// Like `read_tarballs`, appending `hint` when `directory` is missing/empty or a tarball holds
+/// another version so callers of `publish` see the exact pack command to run.
+// @mara implements REQ-NPM-PUBLISH
+pub fn read_tarballs_with_hint(directory: str, version: str, hint: Option<str>) -> Vec<Tarball> needs { std.sys.Fs, Machine } fails { Failure, Stopped } {
+    let suffix = if hint is .Some(text) { " $text" } else { "" }
+    let entries = std.sys.Fs.list(directory) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail failure("Cannot read $directory: NotFound.$suffix"),
+        std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind."),
+    }
     let files = [entry.name.clone() for entry in entries if entry.name.ends_with(".tgz")]
-    if files.is_empty() { fail failure("$directory has no *.tgz.") }
+    if files.is_empty() { fail failure("$directory has no *.tgz.$suffix") }
     files.sort()
     let all: Vec<Tarball> = []
     for file in files {
         let tarball = read_tarball(std.path.join(directory, file))?
-        if tarball.version != version { fail failure("${tarball.file} has the version ${tarball.version}, not $version.") }
+        if tarball.version != version { fail failure("${tarball.file} has the version ${tarball.version}, not $version.$suffix") }
         for same in all { if same.name == tarball.name { fail failure("${same.file} and ${tarball.file} are both ${tarball.name}.") } }
         all.push(tarball)
     }

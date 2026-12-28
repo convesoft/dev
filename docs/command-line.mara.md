@@ -13,18 +13,17 @@
 | `dev setup` | Prepare a checkout or worktree |
 | `dev cleanup` | Undo what setup created outside the checkout |
 | `dev doctor` | Validate `dev.toml` and the settings of the machine, and check the programs that `dev.toml` lists |
-| `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it |
-| `dev release apply` | Write the version that `dev release plan` shows |
-| `dev release publish` | Publish the version in the manifest, or finish a release that stopped |
+| `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it. `--project` and `--root` select releases |
+| `dev release apply` | Write the version that `dev release plan` shows. `--project` and `--root` select releases |
+| `dev release publish` | Publish the version in the manifest, or finish a release that stopped. `--project` and `--root` select releases |
 | `dev hook install` | Make agents call `dev` instead of the [commands that a repository refuses](queue.mara.md) |
 | `dev hook uninstall` | Remove that hook |
 
-These commands do not exist yet. Their requirements are drafts:
+This command does not exist yet. Its requirement is a draft:
 
 | Planned command | What it will do |
 | --- | --- |
 | `dev init` | Write a starting `dev.toml` and the `t3.json` hooks |
-| `dev release plan <name>` | Plan one of several [releases](releases.mara.md). `apply` and `publish` take a name too |
 
 Flags of `dev` come before `--`. Everything else belongs to the task.
 
@@ -37,7 +36,7 @@ dev checks --plan --json
 
 `dev` passes arguments on unchanged, and the task's own command decides what they mean. `cargo nextest run`, for example, takes a part of a test's name and not the path of a file.
 
-A command runs in the repository root, even if you call `dev` from another directory. So write a relative path from the root, or an absolute one.
+A root task runs in the repository root, and a project task runs in its project folder (unless `cwd` names another directory), even if you call `dev` from another directory. So write a relative path from that directory, or an absolute one.
 
 ## Requirements
 
