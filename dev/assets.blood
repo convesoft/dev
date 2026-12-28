@@ -151,9 +151,10 @@ fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.s
 
 /// Scans `declared` below `root`. With `allow_missing`, entries without files yet are recorded in
 /// the second list and given placeholder `NAME` entries for preview, while files that exist are
-/// still validated.
+/// still validated without colliding with placeholders or counting placeholders toward `MOST`.
 fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
-    let out: Vec<File> = []
+    let real: Vec<File> = []
+    let preview: Vec<File> = []
     let absent: Vec<str> = []
     try {
         for entry in declared {
@@ -172,15 +173,19 @@ fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<s
                 if !is_kept(name) { fail refused("GitHub would change the name of the file $shown in assets. A name can have the letters a-z and A-Z, digits, - and _, and single dots between them") }
                 std.sys.Fs.close(move std.sys.Fs.open(path, .Read)?)?
                 let known = false
-                for file in out {
+                for file in real {
                     if file.path == path { known = true } else if file.name == name { fail refused("two files in assets have the same name: ${dev.call.to_shell([file.path.clone()])} and $shown") }
                 }
-                if !known { out.push(File { path: path.clone(), name }) }
+                if !known {
+                    let found = File { path: path.clone(), name }
+                    real.push(found.clone())
+                    preview.push(found)
+                }
             }
             if !any {
                 if allow_missing {
                     absent.push(entry.clone())
-                    out.push(File { path: entry.clone(), name: "NAME" })
+                    preview.push(File { path: entry.clone(), name: "NAME" })
                 } else {
                     fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish")
                 }
@@ -190,8 +195,8 @@ fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<s
         dev.version.Refused { message } => fail refused(message),
         std.sys.IoError { path, kind } => fail refused("cannot read ${dev.call.to_shell([path])}, which assets of [release] names: $kind"),
     }
-    if out.len() > MOST { fail refused("assets of [release] fit ${out.len()} files, and GitHub accepts $MOST") }
-    (out, absent)
+    if real.len() > MOST { fail refused("assets of [release] fit ${real.len()} files, and GitHub accepts $MOST") }
+    (if allow_missing { preview } else { real }, absent)
 }
 
 /// The files that `declared` names below `root`. A pattern that fits nothing can still be the name of

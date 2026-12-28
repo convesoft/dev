@@ -284,7 +284,8 @@ run = "true"
         self.assertIn("packages/a: publish: dry-run failed with status 1", dry_fail.stderr)
         (base / "fail-ext").unlink()
 
-        # 3. Direct calls of release publish tasks (including via --plan and groups) are refused.
+        # 3. Direct calls of release publish tasks (including via --plan and groups) are refused,
+        # and the message names preview commands too so `--plan` users never trigger a live release.
         log.unlink()
         for words in (
             ("publish",),
@@ -297,7 +298,16 @@ run = "true"
                 refused = self.call(*words, cwd=root, env=env)
                 self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
                 self.assertIn("dev release publish", refused.stderr)
+                self.assertIn("dev release publish --dry-run", refused.stderr)
         self.assertFalse(log.exists())
+
+        # `dev publish --help` (multi-project) shows a usable release invocation.
+        helped = self.call("publish", "--help", cwd=root, env=env)
+        self.assertEqual(helped.returncode, 0, helped.stderr)
+        self.assertIn("dev release publish [--dry-run]", helped.stdout)
+        helped_only_release = self.call("publish", "--help", "--project", "packages/a", "--project", "packages/b", cwd=root, env=env)
+        self.assertEqual(helped_only_release.returncode, 0, helped_only_release.stderr)
+        self.assertIn("Example: dev release publish --dry-run", helped_only_release.stdout)
 
         # `services/mail: publish` is NOT its release publish task (it overrode to `send`), so direct call works.
         ordinary = self.call("publish", "--project", "services/mail", cwd=root, env=env)
@@ -403,7 +413,8 @@ publish = { task = "publish" }
         base, root, bare, tools, env = self.make_repo("resume")
         # Enable 2 queue slots so independent publish tasks truly run side by side.
         qdir = base / "queue"
-        qenv = {**queue_environment(str(qdir), "slots = 2\n"), **env}
+        qcfg = queue_environment(str(qdir), "slots = 2\n")
+        qenv = {**env, "XDG_CONFIG_HOME": qcfg["XDG_CONFIG_HOME"], "DEV_RUNTIME_DIR": qcfg["DEV_RUNTIME_DIR"]}
 
         state_dir = base / "state"
         state_dir.mkdir()
@@ -444,6 +455,7 @@ if [ -e "{state_dir}/sync-b-fails" ]; then
     sleep 0.02
     i=$((i + 1))
   done
+  if [ ! -e "{state_dir}/b-failed" ]; then exit 99; fi
   sleep 0.05
 fi
 echo "pub-a:$DEV_VERSION" >> "{state_dir}/pub.log"
@@ -464,6 +476,7 @@ if [ -e "{state_dir}/sync-b-fails" ]; then
     sleep 0.02
     i=$((i + 1))
   done
+  if [ ! -e "{state_dir}/a-started" ]; then exit 98; fi
   touch "{state_dir}/b-failed"
   exit 9
 fi
@@ -538,11 +551,11 @@ assets = ["dist/app.tgz"]
         (root / "untracked.txt").unlink()
         (state_dir / "dirty-pre").unlink()
 
-        # Point 4: Tag succeeds; A and B publish side by side; B fails while A is still running!
-        # A MUST finish cleanly, C MUST be skipped, NO GitHub release created.
+        # Point 4: Tag succeeds; A and B publish side by side; B fails with exit 9 while A is still running!
+        # A MUST finish cleanly, C MUST be skipped, NO GitHub release created, and exit status is 9.
         (state_dir / "sync-b-fails").touch()
         r4 = self.call("release", "publish", cwd=root, env=qenv)
-        self.assertEqual(r4.returncode, 1)
+        self.assertEqual(r4.returncode, 9, r4.stdout + r4.stderr)
         self.assertIn("publishing failed for packages/b: publish", r4.stderr)
         self.assertIn("skipped packages/c: publish", r4.stderr)
         self.assertIn("packages/a: publish succeeded", r4.stderr)
@@ -838,3 +851,160 @@ needs = ["pack"]
         self.assertEqual(cargo_pubs2[0]["dev_version"], "0.2.0")
         self.assertIn("0.2.0", json.loads(npm_state.read_text())["@me/web"])
         self.assertIsNotNone(self.public_release(base, "v0.2.0"))
+
+    # @mara verifies REQ-RELEASE-PUBLISH-TASKS
+    # @mara verifies REQ-RELEASE-MERGED
+    # @mara verifies REQ-RELEASE-PUBLISH-DRY-RUN
+    # @mara verifies REQ-RELEASE-ASSETS
+    def test_review_hardening_variants_queue_toctou_forwarded_flags_finished_and_assets(self):
+        base, root, bare, tools, env = self.make_repo("hardening")
+        ext_log = base / "ext.log"
+        make_exec(
+            tools / "dev-fakeext",
+            f"#!/bin/sh\necho \"$*:$DEV_VERSION\" >> \"{ext_log}\"\n",
+        )
+        write(root / ".gitignore", "dist/\n")
+        write(root / "VERSION", "0.1.0\n")
+        write(root / "dist/NAME", "real asset named NAME\n")
+        write(
+            root / "dev.toml",
+            """format = 1
+
+[release]
+tag = "v{version}"
+version = { file = "VERSION", line = "{version}" }
+publish = { task = "publish" }
+assets = ["dist/future.zip", "dist/NAME"]
+""",
+        )
+        write(
+            root / "a/dev.toml",
+            """format = 1
+
+[task.pack]
+run = "true"
+
+[task.publish]
+extension = "fakeext"
+needs = ["pack"]
+
+[task.publish.variant.beta]
+args = ["--beta"]
+""",
+        )
+        write(
+            root / "b/dev.toml",
+            """format = 1
+
+[task.publish]
+needs = [{ project = "a", task = "publish", variant = "beta" }]
+run = "true"
+""",
+        )
+        self.finish_setup(root, bare)
+
+        # 1. Publish variant `a: publish --variant beta` stays AFTER `tag` (never in pre-tag!)
+        # and is checked by `dev release publish --dry-run`.
+        plan_json = json.loads(self.call("release", "plan", "--json", cwd=root, env=env).stdout)
+        labels = [(s.get("project"), s["task"], s.get("variant")) for s in plan_json["publish"]]
+        tag_pos = labels.index((None, "tag", None))
+        beta_pos = labels.index(("a", "publish", "beta"))
+        self.assertGreater(beta_pos, tag_pos, f"publish variant ran before tag: {labels}")
+
+        # 2. Missing asset placeholder `dist/future.zip` does NOT collide with real file `dist/NAME`.
+        dry = self.call("release", "publish", "--dry-run", cwd=root, env=env)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("dist/future.zip", dry.stderr)
+        lines = ext_log.read_text().splitlines()
+        self.assertIn("publish --dry-run:0.1.0", lines)
+        self.assertIn("publish --beta --dry-run:0.1.0", lines)
+
+        # 3. Dry-run refuses when the checkout commit changes during preflight, without running the extension.
+        ext_log.unlink()
+        (base / "fault.json").write_text(json.dumps({
+            "call": "name",
+            "run": f"git -C '{root}' -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m 'fix: drift'",
+        }))
+        dry_drift = self.call("release", "publish", "--dry-run", cwd=root, env=env)
+        self.assertEqual(dry_drift.returncode, 1)
+        self.assertIn("checkout is now at the commit", dry_drift.stderr)
+        self.assertFalse(ext_log.exists(), "extension ran after commit drifted")
+        git("reset", "-q", "--hard", "HEAD~1", cwd=root)
+
+        # 4. Forwarded `--dry-run`, `--help`, `--version` to an extension publish task are refused.
+        self.merge_commit(
+            root,
+            bare,
+            **{
+                "dev.toml": 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\npublish = { task = "publish" }\n',
+                "b/dev.toml": 'format = 1\n[task.noop]\nrun = "true"\n',
+            },
+        )
+        for bad_flag in ("--dry-run", "--help", "-h", "--version", "-V"):
+            with self.subTest(bad_flag=bad_flag):
+                refused = self.call("release", "publish", "--", bad_flag, cwd=root, env=env)
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertEqual(self.remote_tag(bare, "v0.1.0"), "")
+
+        # 5. Queued publish task re-checks checkout AFTER acquiring its queue slot (eliminates TOCTOU).
+        self.merge_commit(
+            root,
+            bare,
+            **{
+                "a/dev.toml": f'format = 1\n[task.publish]\nrun = "sh -c \'echo RAN >> {ext_log}\'"\n',
+            },
+        )
+        qdir = base / "q-toctou"
+        qcfg = queue_environment(str(qdir), "slots = 1\n")
+        qenv = {**env, "XDG_CONFIG_HOME": qcfg["XDG_CONFIG_HOME"], "DEV_RUNTIME_DIR": qcfg["DEV_RUNTIME_DIR"]}
+        holder_ready = base / "holder-ready"
+        holder_release = base / "holder-release"
+        holder = subprocess.Popen(
+            [self.dev, "exec", "sh", "-c", f'touch "{holder_ready}"; while [ ! -e "{holder_release}" ]; do sleep 0.02; done'],
+            cwd=root,
+            env=qenv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while not holder_ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(holder_ready.exists(), "slot holder did not start")
+            pub = subprocess.Popen(
+                [self.dev, "release", "publish"],
+                cwd=root,
+                env=qenv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            # Wait until tag push succeeded (meaning publish task is now queued waiting for the slot).
+            deadline = time.monotonic() + 10
+            while self.remote_tag(bare, "v0.1.0") == "" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertNotEqual(self.remote_tag(bare, "v0.1.0"), "")
+            # Dirty the checkout WHILE the publish task is waiting in the queue, then release the slot!
+            write(root / "dirty-while-queued.txt", "changed\n")
+            holder_release.touch()
+            _, pub_err = pub.communicate(timeout=15)
+            self.assertEqual(pub.returncode, 1, pub_err)
+            self.assertIn("uncommitted changes", pub_err)
+            self.assertFalse(ext_log.exists(), "queued publish task ran on dirty checkout")
+        finally:
+            holder_release.touch()
+            holder.wait(timeout=10)
+            (root / "dirty-while-queued.txt").unlink(missing_ok=True)
+
+        # Clean up and finish 0.1.0, then remove the last publish task in a later commit:
+        # `dev release publish` must still report finished and exit 0!
+        ok = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.merge_commit(root, bare, **{"a/dev.toml": 'format = 1\n[task.noop]\nrun = "true"\n'})
+        already = self.call("release", "publish", cwd=root, env=env)
+        self.assertEqual(already.returncode, 0, already.stderr)
+        self.assertIn("finished already", already.stderr)
+        already_dry = self.call("release", "publish", "--dry-run", cwd=root, env=env)
+        self.assertEqual(already_dry.returncode, 0, already_dry.stderr)
+        self.assertIn("finished already", already_dry.stderr)

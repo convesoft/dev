@@ -19,6 +19,7 @@ pub struct Step {
     pub cwd: str,
     pub weight: dev.config.Weight,
     pub after: Vec<u64>,
+    pub expect_commit: Option<str> = .None,
 }
 
 /// The configuration does not allow this call.
@@ -427,7 +428,7 @@ fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: V
     for step in steps {
         if release_publish_task(workspace, step.project) is .Some(pub_task) && step.task == pub_task {
             let display = dev.config.step_label(step.project, step.task, step.variant)
-            fail Refused { message: "$display runs only as part of a release. Use dev release publish instead" }
+            fail Refused { message: "$display runs only as part of a release. Preview with dev release plan or dev release publish --dry-run, or release with dev release publish" }
         }
     }
     steps

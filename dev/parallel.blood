@@ -88,7 +88,7 @@ priv fn end_of(status: u8, is_printed: bool) -> State {
 
 /// In a new process: runs `step` as its worker, and ends with its status.
 // @mara implements ADR-STEP-PROCESS
-fn work(signals: dev.process.Signals, step: dev.plan.Step, ends: dev.output.Ends, call: i32, told: dev.scope.Told, strip_git: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn work(signals: dev.process.Signals, step: dev.plan.Step, ends: dev.output.Ends, call: i32, told: dev.scope.Told, strip_git: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     if !dev.process.end_with(call) { dev.process.Libc.exit(1) }
     dev.process.adopt_orphans()
     let place = ends.place(call)
@@ -127,7 +127,7 @@ const NOT_STARTED: str = "no process could start to print it"
 /// for one that a server got. What does not end until `deadline` is killed.
 struct Call {
     steps: Vec<dev.plan.Step>, names: Vec<str>, states: Vec<State>, lanes: Vec<dev.output.Lane>, together: bool, told: dev.scope.Told, strip_git: bool,
-    jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>,
+    jobs: Vec<Job>, writer: i32, writing: Option<u64>, refused_at: Option<u64>, gave_up_output: bool,
     signal: Option<i32>, hit: Vec<bool>, cancelled: Option<i32>, interrupted: bool, deadline: Option<u64>,
 }
 
@@ -189,7 +189,7 @@ fn Call.catch_up(mut c: Call, signals: dev.process.Signals, newest: Option<u64>)
 }
 
 /// Starts the worker of the step `i`.
-fn Call.start(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
+fn Call.start(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
     let call = dev.process.Libc.getpid()
     let (lane, ends) = dev.output.Lane.new(c.together)?
     // The end of a step shows only if nobody else holds its pipes.
@@ -207,7 +207,7 @@ fn Call.start(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys
 
 /// Runs the `long_running` step `i` in `dev` itself. Nothing else runs or prints now, so it can have the
 /// terminal.
-fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn Call.serve(mut c: Call, signals: dev.process.Signals, i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     // `dev` reads no pipe until the end of the server. If this fails, it does so then.
     let _ = c.hand_over(signals)
     let step = c.steps[i]
@@ -306,6 +306,7 @@ fn Call.print(mut c: Call) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc
 
 /// Drops what is not printed yet, and tells the user `why` for the output of steps.
 fn Call.give_up(mut c: Call, why: str) needs { std.sys.ProcSys, dev.process.Libc } {
+    c.gave_up_output = true
     if c.writer != 0 { dev.process.send(c.writer, dev.process.KILL) }
     let dropped = std.mem.take(mut c.jobs)
     for job in dropped { if job.step is .Some(i) {
@@ -346,8 +347,10 @@ fn Call.wait(mut c: Call, events: i32, mut part: Vec<u8>) needs { std.sys.Env, s
 /// Summary of a parallel run, for callers that report per-step outcomes before propagating Ctrl-C.
 pub struct Report {
     pub status: u8,
+    pub first_failure_status: Option<u8>,
     pub stopped_by: Option<i32>,
     pub interrupted: bool,
+    pub gave_up_output: bool,
     pub passed: Vec<str>,
     pub failed: Vec<str>,
     pub skipped: Vec<str>,
@@ -358,7 +361,7 @@ pub struct Report {
 // @mara implements REQ-PARALLEL-STEPS
 // @mara implements REQ-GROUP-FAILURE
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
-pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip_git: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip_git: bool) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let together = false
     let events: i32 = -1
     try {
@@ -367,14 +370,14 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
     } catch { std.os.Errno { code } => {
         std.sys.Stdio.eprintln("dev: cannot run several steps (error $code)")
         let skipped = [dev.config.step_label(step.project, step.task, step.variant) for step in steps if !step.commands.is_empty()]
-        return Report { status: 1, stopped_by: .None, interrupted: false, passed: [], failed: [], skipped }
+        return Report { status: 1, first_failure_status: .None, stopped_by: .None, interrupted: false, gave_up_output: false, passed: [], failed: [], skipped }
     } }
     let room = room()
     let part: Vec<u8> = Vec.filled(dev.output.PART, 0u8)
     let c = Call {
         steps: steps.clone(), names: [dev.config.step_label(step.project, step.task, step.variant) for step in steps], states: [.Waiting for _ in steps],
         lanes: [dev.output.Lane.none() for _ in steps], together, told: dev.scope.Told.nothing(), strip_git,
-        jobs: [], writer: 0, writing: .None, refused_at: .None,
+        jobs: [], writer: 0, writing: .None, refused_at: .None, gave_up_output: false,
         signal: .None, hit: [false for _ in steps], cancelled: .None, interrupted: false, deadline: .None,
     }
     let announced: Option<u64> = .None
@@ -430,16 +433,20 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
     let passed: Vec<str> = []
     let failed: Vec<str> = []
     let skipped: Vec<str> = []
+    let first_failure_status: Option<u8> = .None
     for i in 0..c.steps.len() {
         if c.steps[i].commands.is_empty() { continue }
         match c.states[i] {
             .Passed => passed.push(c.names[i].clone()),
-            .Failed { .. } => failed.push(c.names[i].clone()),
+            .Failed { status: step_status } => {
+                failed.push(c.names[i].clone())
+                if first_failure_status.is_none() { first_failure_status = .Some(step_status) }
+            }
             _ => skipped.push(c.names[i].clone()),
         }
     }
     let stopped_by: Option<i32> = if c.cancelled.is_some() { c.cancelled } else if status != 0 { c.signal } else { .None }
-    Report { status, stopped_by, interrupted, passed, failed, skipped }
+    Report { status, first_failure_status, stopped_by, interrupted, gave_up_output: c.gave_up_output, passed, failed, skipped }
 }
 
 /// Runs `steps`, at least two of which have commands, and returns the exit status of `dev`.
@@ -448,7 +455,7 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
 /// of each step is listed.
 // @mara implements REQ-PARALLEL-STEPS
 // @mara implements REQ-GROUP-FAILURE
-pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     let report = run_report(signals, steps, false)
     if report.interrupted { dev.process.interrupt(signals) }
     report.status
