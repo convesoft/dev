@@ -53,6 +53,8 @@ fn variables_of(at: str, value: toml.Value) -> Vec<Variable> fails { Invalid } {
         }
         // The runner sets it for the directory of the command, so a declared value would never count.
         if entry.key == "PWD" { fail invalid("$at.PWD", "has no effect, because PWD always names the directory of the command. Use cwd, or remove it.") }
+        // @mara implements REQ-BASE-VARIABLE
+        if entry.key == "DEV_BASE" { fail invalid("$at.DEV_BASE", "cannot be declared, because dev always sets it to the base commit of --changed. Remove it.") }
         variables.push(Variable { name: entry.key.clone(), value: text_of("$at.${entry.key}", entry.value)? })
     }
     variables

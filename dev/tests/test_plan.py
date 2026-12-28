@@ -59,7 +59,7 @@ class Plan(DevTest):
 
     def step(self, task, run, variant=None, env=None, cwd=None, weight="shared", after=()):
         folder = os.path.join(self.root, cwd) if cwd else self.root
-        return {"task": task, "variant": variant, "run": run, "env": env or {}, "cwd": folder, "weight": weight, "after": list(after)}
+        return {"task": task, "variant": variant, "run": run, "env": {**(env or {}), "DEV_BASE": ""}, "cwd": folder, "weight": weight, "after": list(after)}
 
     def refused(self, *words):
         ran = self.call(*words)

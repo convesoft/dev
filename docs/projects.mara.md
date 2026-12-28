@@ -46,6 +46,19 @@ dev test --changed --variant affected
 - `--changed` lets `dev` choose the projects.
 - `--variant affected` lets the tool of each project choose inside it, such as the packages or the tests. `dev` gives the name of the variant no meaning.
 
+The tool should compare with the same commit as `dev`. With `--changed`, each command gets the full ID of that commit in the variable `DEV_BASE`. Without `--changed`, the variable is empty. `dev` starts no shell, so `$DEV_BASE` in `run` stays text. A script passes it to the tool, for example in `package.json`:
+
+```json
+"test:affected": "nx affected -t test --base=${DEV_BASE:-origin/main}"
+```
+
+The variant then calls that script:
+
+```toml
+[task.test.variant.affected]
+run = "pnpm test:affected"
+```
+
 A tool can miss a change outside the folder of its project. So the settings of that tool must name such files too, for example `forceRerunTriggers` of Vitest. If it has no such setting, leave out the variant.
 
 Keep only quick checks of the whole repository at the root, such as the format, because every change runs them. Give each language a folder of its own.
@@ -200,6 +213,25 @@ If there is no such branch, no such revision or no merge base, `dev` starts noth
 
 ---
 
+<a id="01MAXW56YCNW9EVBMMD5Y2RTAK"></a>
+
+### Pass the base commit to the commands
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-BASE-VARIABLE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+With `--changed`, every command of the call gets the variable `DEV_BASE`, also the commands of tasks that another task needs. It holds the full ID of the base commit that `dev` compared with. With `--base <revision>`, that is the merge base too, and not the revision.
+
+In a call of a task without `--changed`, `DEV_BASE` is empty. So a call inside another call of `dev` never gets the base commit of the outer one. The text of `--plan` leaves out the empty variable, and the JSON has it.
+
+`DEV_BASE` always comes from `dev`, so declaring it in an `env` is an error.
+
+---
+
 <a id="01MAT5N01P225J3SDB06K1RGJ3"></a>
 
 ### Use the task's affected command
@@ -310,7 +342,23 @@ A project can use a single file of another one, also across languages. No packag
 | Status | Accepted |
 | Justifies | [REQ-VARIANT-KEYS](variants.mara.md#01MAT5N01PVDMTS3N080WRT91Y) |
 
-An `affected` key is a second command of a task under a fixed name, which is what a variant already does. Dropping `affected` and `--affected` leaves one mechanism for alternate commands, and frees project selection to use `--changed` without confusion. Tools such as Nx and cargo-affected find their own base commit. Rejected: keeping `affected` and `--affected` beside variants and `--changed`.
+An `affected` key is a second command of a task under a fixed name, which is what a variant already does. Dropping `affected` and `--affected` leaves one mechanism for alternate commands, and frees project selection to use `--changed` without confusion. Tools such as Nx and cargo-affected find their own base commit, or take the one in `DEV_BASE`. Rejected: keeping `affected` and `--affected` beside variants and `--changed`.
+
+---
+
+<a id="01MAXW56YCGNA4JB392A004ZVR"></a>
+
+### Pass the base commit in a variable
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-BASE-VARIABLE |
+| Status | Accepted |
+| Justifies | [REQ-BASE-VARIABLE](#01MAXW56YCNW9EVBMMD5Y2RTAK) |
+
+A tool with a fixed base, such as `origin/main`, runs too much in a branch that builds on another branch. `dev` already knows the right commit. A variable reaches every command and changes none of them, and a script maps it to the option of its tool. It is empty and not missing without `--changed`, so that a script can fall back to a base of its own.
+
+Rejected: a placeholder `{base}` in `run`. It has no value without `--changed`, so it needs a rule of its own.
 
 ## Risks
 
