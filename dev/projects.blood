@@ -373,7 +373,7 @@ fn effective_variants(ws: Workspace, call: dev.call.Call) -> Vec<str> {
 pub fn load_for_call(start: str, call: dev.call.Call) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = discover(start)? else { fail missing_config(start)? }
     let explicit = !call.projects.is_empty() || call.root
-    if !explicit && found.current.is_none() { return load(start)? }
+    if call.changed.is_some() || (!explicit && found.current.is_none()) { return load(start)? }
     let initial: Vec<str> = []
     if explicit {
         for name in call.projects { initial.push(name.clone()) }

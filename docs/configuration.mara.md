@@ -43,7 +43,7 @@ run = "pnpm nx affected -t lint --base=origin/main"
 | `needs` | [Tasks that must succeed first](task-order.mara.md) |
 | `weight` | [How the task shares the machine](queue.mara.md) |
 
-`[extension.NAME]` holds the settings of the [extension](adapters.mara.md) `dev NAME`. `exclude` at the top level of the root file ignores folders when [finding projects](projects.mara.md). `[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md), `[guard]`, which `dev` 0.4.0 and older refuse, in [Machine queue](queue.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).
+`[extension.NAME]` holds the settings of the [extension](adapters.mara.md) `dev NAME`. `exclude` at the top level of the root file ignores folders when [finding projects](projects.mara.md), and `affected_by` at the top level of a project file lists outside files that affect that project under `--changed`. `[setup]` is described in [Setup](setup.mara.md), `[release]` in [Releases](releases.mara.md), `[guard]`, which `dev` 0.4.0 and older refuse, in [Machine queue](queue.mara.md) and `[doctor]` under [`dev doctor`](command-line.mara.md#01MAT5N01PFHPQD81XMCD9245Y).
 
 A string is one command. A list holds several commands, never the words of one. Put pipelines and other shell logic in a script.
 

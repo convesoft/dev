@@ -1,11 +1,26 @@
-/// Asks Git what changed since a base commit.
+/// Asks Git what changed since a base commit and decides which projects are affected.
 namespace dev.changes
 
 /// Git cannot say what changed. `message` says why.
 pub struct Unknown { pub message: str }
 
+/// Changed paths relative to the repository root, directories whose contents changed or could not
+/// be enumerated (changed submodules and unreadable directories), plus an optional non-file change
+/// (such as an unreadable `.gitignore` warning) that counts as an unclaimed change.
+@derive(std.Eq, std.Show)
+pub struct Changes {
+    pub files: Vec<str>,
+    pub dirs: Vec<str>,
+    pub unknown_change: Option<str>,
+}
+
+/// Whether no change was found since the base commit.
+pub fn is_empty(changes: Changes) -> bool {
+    changes.files.is_empty() && changes.dirs.is_empty() && changes.unknown_change.is_none()
+}
+
 /// The line that `git` prints when it runs with `words` in `dir`.
-priv fn line_of(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+fn line_of(dir: str, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     std.text.from_utf8(dev.checkout.ask(dir, words)?)?.trim()
 }
 
@@ -19,13 +34,13 @@ pub fn known_remote(dir: str) -> Option<str> needs { std.sys.Env, std.sys.Proces
 }
 
 /// The remote whose default branch counts.
-priv fn remote_of(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+fn remote_of(dir: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     let .Some(name) = known_remote(dir)? else { fail dev.checkout.Refused { message: "the repository has no remote" } }
     name
 }
 
 /// The commit that `revision` names.
-priv fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     // The ending would change the meaning of a revision such as `:/text`, so it follows the ID.
     let id = line_of(dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", revision.clone()])?
     line_of(dir, ["rev-parse", "--verify", "--quiet", "$id^{commit}"])?
@@ -35,9 +50,10 @@ priv fn commit_of(dir: str, revision: str) -> str needs { std.sys.Env, std.sys.P
 /// for the repository that holds `root`.
 // @mara implements REQ-AFFECTED-CHANGES
 // @mara implements REQ-AFFECTED-BASE
-priv fn base(root: str, revision: Option<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+pub fn base(root: str, revision: Option<str>) -> str needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
     // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
-    let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
     let remote = "<remote>"
     let problem = try {
         // A cut history can hide the merge base and show an older one.
@@ -70,16 +86,16 @@ const FIXED: [str; 6] = [
     "-c", "status.showUntrackedFiles=normal",
 ]
 
-/// Runs `git` with the options of `FIXED`.
+/// Runs `git` with the options of `FIXED` and `LC_ALL=C`.
 fn asked(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
     let all: Vec<str> = []
     for word in FIXED { all.push(word.clone()) }
     for word in words { all.push(word.clone()) }
-    dev.checkout.answer(dir, all)?
+    dev.checkout.answer_with(dir, all, [("LC_ALL", "C")])?
 }
 
-/// The submodules of the working tree `top` that have a checkout.
-pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+/// All submodule (gitlink) relative paths in the index of `top`, whether checked out or not.
+fn gitlink_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
     let out: Vec<str> = []
     // An entry is "MODE ID STAGE<TAB>PATH", and only a submodule has this mode.
     let mode = std.bytes.of_str("160000 ")
@@ -87,11 +103,34 @@ pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys
         if entry.len() < mode.len() || entry.slice(0, mode.len()) != mode { continue }
         let at: u64 = 0
         while entry[at] != 9 { at += 1 }
-        let path = std.path.join(top, std.text.from_utf8(entry.slice(at + 1, entry.len()))?)
-        // Without its own `.git`, Git would look at the repository around it again.
-        if std.sys.Fs.exists(std.path.join(path, ".git"))? { out.push(path) }
+        out.push(std.text.from_utf8(entry.slice(at + 1, entry.len()))?)
     }
     out
+}
+
+/// Relative paths of the submodules of `top` that have a checkout.
+fn submodule_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    let out: Vec<str> = []
+    for rel in gitlink_rel_paths(top)? {
+        let path = std.path.join(top, rel)
+        // Without its own `.git`, Git would look at the repository around it again.
+        if std.sys.Fs.exists(std.path.join(path, ".git"))? { out.push(rel.clone()) }
+    }
+    out
+}
+
+/// The submodules of the working tree `top` that have a checkout.
+pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    [std.path.join(top, rel) for rel in submodule_rel_paths(top)?]
+}
+
+/// Whether stderr from Git (run with `LC_ALL=C`) contains any warning line.
+fn has_warning(said: Vec<u8>) -> bool {
+    if said.is_empty() { return false }
+    for line in std.text.from_utf8_lossy(said).lines() {
+        if line.trim().starts_with("warning: ") { return true }
+    }
+    false
 }
 
 /// Whether the working tree `top` differs from the commit `base`. Without one, whether `git status`
@@ -99,12 +138,12 @@ pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys
 fn differs(top: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     let calls: Vec<Vec<str>> = [["status", "--porcelain", "--ignore-submodules=none"]]
     if base is .Some(commit) {
-        calls = [["diff", "--name-only", "-z", "--ignore-submodules=none", commit.clone(), "--"], ["ls-files", "--others", "--exclude-standard", "-z"]]
+        calls = [["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", commit.clone(), "--"], ["ls-files", "--others", "--exclude-standard", "-z"]]
     }
     for words in calls {
         let got = asked(top, words)?
         // Git only warns about a directory that it cannot read. It can hold a new file, so it counts.
-        if !got.out.is_empty() || (words[0] != "diff" && !got.said.is_empty()) { return true }
+        if !got.out.is_empty() || (words[0] != "diff" && has_warning(got.said)) { return true }
     }
     // A submodule can tell Git to ignore the submodules in it, so each one is asked itself.
     for path in submodules(top)? { if differs(path, .None)? { return true } }
@@ -113,7 +152,6 @@ fn differs(top: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs,
 
 /// Whether the working tree that holds `root` differs from the commit `base`, or has an untracked
 /// file that Git does not ignore. Without `base`, every line of `git status` counts.
-// @mara implements REQ-AFFECTED-CHANGES
 // @mara implements REQ-RELEASE-MERGED
 pub fn has_changes(root: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Unknown } {
     let problem = try {
@@ -125,4 +163,219 @@ pub fn has_changes(root: str, base: Option<str>) -> bool needs { std.sys.Env, st
         std.Malformed { .. } => "Git names a path that is not valid UTF-8",
     }
     fail Unknown { message: "cannot compare the working tree with ${if base is .Some(commit) { "the base commit $commit" } else { "the current commit" }}: $problem" }
+}
+
+fn push_unique(mut items: Vec<str>, item: str) {
+    if !item.is_empty() && !items.contains(item) { items.push(item.clone()) }
+}
+
+/// Extracts unreadable directory warnings from `said` into `dirs` (prefixed with `prefix`),
+/// recording any other Git warnings in `unknown_change`.
+fn collect_unreadable(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unknown_change: Option<str>) {
+    let dir_prefix = "warning: could not open directory '"
+    for line in std.text.from_utf8_lossy(said).lines() {
+        let trimmed = line.trim()
+        if !trimmed.starts_with("warning: ") { continue }
+        if trimmed.starts_with(dir_prefix) {
+            let rest = trimmed[dir_prefix.len()..trimmed.len()].clone()
+            if dev.projects.rfind(rest, "': ") is .Some(end) {
+                let dir = rest[0..end].clone()
+                if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+                if !dir.is_empty() {
+                    push_unique(mut dirs, "$prefix$dir")
+                    continue
+                }
+            }
+        }
+        if unknown_change.is_none() { unknown_change = .Some(trimmed) }
+    }
+}
+
+/// Collects dirty/untracked/unreadable changes inside a checked-out submodule at `dir` (whose
+/// repository-relative prefix with trailing `/` is `prefix`), recursing into nested submodules.
+fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>, mut dirs: Vec<str>, mut unknown_change: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
+    let before_files = files.len()
+    let before_dirs = dirs.len()
+    let before_unknown = unknown_change.is_some()
+    let gitlinks = gitlink_rel_paths(dir)?
+    let sub_rels = submodule_rel_paths(dir)?
+    let diff_res = try asked(dir, ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", "HEAD", "--"])
+    if diff_res is .Ok(got) {
+        for entry in dev.checkout.fields(got.out) {
+            let path = std.text.from_utf8_lossy(entry)
+            if gitlinks.contains(path) { push_unique(mut dirs, "$prefix$path") } else { push_unique(mut files, "$prefix$path") }
+        }
+    }
+    let untracked = asked(dir, ["ls-files", "--others", "--exclude-standard", "-z"])?
+    for entry in dev.checkout.fields(untracked.out) {
+        push_unique(mut files, "$prefix${std.text.from_utf8_lossy(entry)}")
+    }
+    collect_unreadable(untracked.said, prefix, mut dirs, mut unknown_change)
+    for sub in sub_rels {
+        collect_submodule_dirty(std.path.join(dir, sub), "$prefix$sub", "$prefix$sub/", mut files, mut dirs, mut unknown_change)?
+    }
+    // Catch any change that `diff HEAD` could not enumerate (e.g. unborn HEAD or staged-only status).
+    let added = files.len() > before_files || dirs.len() > before_dirs || (unknown_change.is_some() && !before_unknown)
+    if !added {
+        let status = asked(dir, ["status", "--porcelain", "--ignore-submodules=none"])?
+        if !status.out.is_empty() || has_warning(status.said) { push_unique(mut dirs, rel) }
+    }
+}
+
+/// The changed paths in the working tree holding `root` relative to the Git top level, compared
+/// with `base`. Uncommitted, untracked, submodule changes and unreadable directories all count.
+// @mara implements REQ-AFFECTED-CHANGES
+pub fn changed_files(root: str, base: str) -> Changes needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unknown } {
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    let files: Vec<str> = []
+    let dirs: Vec<str> = []
+    let unknown_change: Option<str> = .None
+    let problem = try {
+        let top = dev.checkout.path_of(root, "--show-toplevel")?
+        let gitlinks = gitlink_rel_paths(top)?
+        let sub_rels = submodule_rel_paths(top)?
+        let diff_out = asked(top, ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", base.clone(), "--"])?
+        for entry in dev.checkout.fields(diff_out.out) {
+            let path = std.text.from_utf8_lossy(entry)
+            // A changed submodule pointer (even if not checked out) can alter any file inside it.
+            if gitlinks.contains(path) { push_unique(mut dirs, path) } else { push_unique(mut files, path) }
+        }
+        let untracked = asked(top, ["ls-files", "--others", "--exclude-standard", "-z"])?
+        for entry in dev.checkout.fields(untracked.out) {
+            push_unique(mut files, std.text.from_utf8_lossy(entry))
+        }
+        // Git only warns about a directory that it cannot read; it can hold any new file inside it.
+        collect_unreadable(untracked.said, "", mut dirs, mut unknown_change)
+        // A submodule can tell Git to ignore nested submodules, so each one is inspected directly.
+        for rel in sub_rels {
+            collect_submodule_dirty(std.path.join(top, rel), rel, "$rel/", mut files, mut dirs, mut unknown_change)?
+        }
+        return Changes { files, dirs, unknown_change }
+    } catch {
+        dev.checkout.Refused { message } => message,
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "Git names a path that is not valid UTF-8",
+    }
+    fail Unknown { message: "cannot compare the working tree with the base commit $base: $problem" }
+}
+
+/// Whether `file` (relative to repo root) is inside `project_name`.
+fn in_project(file: str, project_name: str) -> bool {
+    file == project_name || file.starts_with("$project_name/")
+}
+
+/// Computes the affected projects in `workspace` for `changes`, returning a map from project name
+/// to the human-readable reason why it was kept.
+// @mara implements REQ-AFFECTED-PROJECTS
+// @mara implements ADR-AFFECTED-BY
+pub fn affected_projects(workspace: dev.projects.Workspace, changes: Changes) -> std.Map<str, str> {
+    let reasons: std.Map<str, str> = std.Map.new()
+    if is_empty(changes) { return reasons }
+    // Rules 1 & 2: changed file/dir inside project folder (including nested projects) or matching affected_by.
+    for project in workspace.projects {
+        for file in changes.files {
+            if in_project(file, project.name) {
+                reasons.insert(project.name.clone(), "changed file $file")
+                break
+            }
+        }
+        if !reasons.contains(project.name) {
+            for dir in changes.dirs {
+                if in_project(dir, project.name) || in_project(project.name, dir) {
+                    reasons.insert(project.name.clone(), "changed directory $dir")
+                    break
+                }
+            }
+        }
+        if reasons.contains(project.name) { continue }
+        for pattern in project.config.affected_by {
+            let matched: Option<str> = .None
+            for file in changes.files {
+                if dev.glob.matches(pattern, file) {
+                    matched = .Some(file.clone())
+                    break
+                }
+            }
+            if matched.is_none() {
+                for dir in changes.dirs {
+                    if dev.glob.matches_subtree(pattern, dir) {
+                        matched = .Some(dir.clone())
+                        break
+                    }
+                }
+            }
+            if matched is .Some(item) {
+                reasons.insert(project.name.clone(), "affected_by \"$pattern\" matched $item")
+                break
+            }
+        }
+    }
+    // Rule 3: transitive cross-project needs (excluding root, because every change affects root).
+    let changed = true
+    while changed {
+        changed = false
+        for project in workspace.projects {
+            if reasons.contains(project.name) { continue }
+            for dep in dev.projects.referenced_projects(project.config) {
+                if reasons.contains(dep) {
+                    reasons.insert(project.name.clone(), "needs project $dep")
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+    // Rule 4: any changed file or directory that is in no project and fits no affected_by keeps every project.
+    let unclaimed = changes.unknown_change.clone()
+    if unclaimed.is_none() {
+        for file in changes.files {
+            let claimed = false
+            for project in workspace.projects {
+                if in_project(file, project.name) {
+                    claimed = true
+                    break
+                }
+                for pattern in project.config.affected_by {
+                    if dev.glob.matches(pattern, file) {
+                        claimed = true
+                        break
+                    }
+                }
+                if claimed { break }
+            }
+            if !claimed {
+                unclaimed = .Some("unclaimed file $file")
+                break
+            }
+        }
+    }
+    if unclaimed.is_none() {
+        for dir in changes.dirs {
+            let claimed = false
+            for project in workspace.projects {
+                if in_project(dir, project.name) {
+                    claimed = true
+                    break
+                }
+                for pattern in project.config.affected_by {
+                    if dev.glob.matches_subtree(pattern, dir) {
+                        claimed = true
+                        break
+                    }
+                }
+                if claimed { break }
+            }
+            if !claimed {
+                unclaimed = .Some("unclaimed directory $dir")
+                break
+            }
+        }
+    }
+    if unclaimed is .Some(why) {
+        for project in workspace.projects {
+            if !reasons.contains(project.name) { reasons.insert(project.name.clone(), why.clone()) }
+        }
+    }
+    reasons
 }

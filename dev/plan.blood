@@ -287,15 +287,12 @@ fn task_has_variant(task: dev.config.Task, name: str) -> bool {
     false
 }
 
-/// The steps of `call` in `workspace`, in the order in which they run.
-// @mara implements REQ-RUN-TASK
-// @mara implements REQ-VARIANT-SELECT
-// @mara implements REQ-PROJECT-RUN
-// @mara implements REQ-PROJECT-VARIANT
-// @mara implements REQ-PROJECT-ARGUMENTS
-// @mara enforces ADR-ONE-PLANNER
-pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step> fails { Refused } {
-    let targets = select_targets(workspace, call)?
+/// The steps of `call` and any status notes to print (for example why `--changed` kept a project).
+pub struct Planned { pub steps: Vec<Step>, pub notes: Vec<str> }
+
+/// Plans `call` over `targets`. `allow_fallback` enables `REQ-PROJECT-VARIANT` fallback to the
+/// plain task when a project lacks a requested variant.
+fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: Vec<Selected>, allow_fallback: bool) -> Vec<Step> fails { Refused } {
     let variants = call.variants.clone()
     let args = call.args.clone()
     // @mara implements REQ-VARIANT-WORD
@@ -333,7 +330,7 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
         fail Refused { message: "arguments need one variant, and this call selects ${variants.len()}: ${std.text.join(variants, ", ")}. Call dev once for each" }
     }
     // @mara implements REQ-PROJECT-VARIANT
-    if targets.len() > 1 && !variants.is_empty() {
+    if allow_fallback && !variants.is_empty() {
         for variant in variants {
             if !repo_has_variant(workspace, call.task, variant) {
                 let known = repo_variants(workspace, call.task)
@@ -346,7 +343,7 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     for target in targets {
         if variants.is_empty() {
             let _ = add(workspace, mut steps, target.project, target.config, target.task, .None, args, explicit_scope)?
-        } else if targets.len() == 1 {
+        } else if !allow_fallback {
             for variant in variants {
                 let _ = add(workspace, mut steps, target.project, target.config, target.task, .Some(variant.clone()), args, explicit_scope)?
             }
@@ -365,6 +362,50 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
         }
     }
     steps
+}
+
+/// The steps of `call` in `workspace`, in the order in which they run.
+// @mara implements REQ-RUN-TASK
+// @mara implements REQ-VARIANT-SELECT
+// @mara implements REQ-PROJECT-RUN
+// @mara implements REQ-PROJECT-VARIANT
+// @mara implements REQ-PROJECT-ARGUMENTS
+// @mara enforces ADR-ONE-PLANNER
+pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step> fails { Refused } {
+    let targets = select_targets(workspace, call)?
+    build_plan(workspace, call, targets, targets.len() > 1)?
+}
+
+/// Plans `call` filtered by `--changed` against `changes` from `base_commit`.
+/// Validates the call even when nothing changed so refused calls always fail.
+// @mara implements REQ-AFFECTED-PROJECTS
+// @mara enforces ADR-ONE-PLANNER
+pub fn plan_changed(workspace: dev.projects.Workspace, call: dev.call.Call, base_commit: str, changes: dev.changes.Changes) -> Planned fails { Refused } {
+    let all_targets = select_targets(workspace, call)?
+    let allow_fallback = all_targets.len() > 1
+    // A call that cannot run is refused even when nothing changed.
+    let _ = build_plan(workspace, call, all_targets, allow_fallback)?
+    if dev.changes.is_empty(changes) {
+        return Planned { steps: [], notes: ["nothing changed since the commit $base_commit, so nothing runs"] }
+    }
+    let affected = dev.changes.affected_projects(workspace, changes)
+    let kept: Vec<Selected> = []
+    let notes: Vec<str> = []
+    for target in all_targets {
+        if target.project is .Some(name) {
+            if affected.lookup(name) is .Some(why) {
+                kept.push(target.clone())
+                notes.push("$name: selected ($why)")
+            }
+        } else {
+            kept.push(target.clone())
+            if !workspace.projects.is_empty() { notes.push("root: selected (repository changed)") }
+        }
+    }
+    if kept.is_empty() {
+        return Planned { steps: [], notes: ["no selected project changed since the commit $base_commit, so nothing runs"] }
+    }
+    Planned { steps: build_plan(workspace, call, kept, allow_fallback)?, notes }
 }
 
 /// The step of `dev setup` or `dev cleanup`, which `name` tells apart. Without a main checkout the

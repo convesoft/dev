@@ -27,9 +27,20 @@ fn release_config() -> dev.config.Config needs { std.sys.Env, std.sys.FsSys, std
     dev.projects.load_root(std.sys.cwd()?)?
 }
 
-/// The steps of `call`.
-fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown, dev.plan.Refused, std.sys.IoError } {
-    dev.plan.plan(dev.projects.load_for_call(std.sys.cwd()?, call)?, call)?
+/// The steps of `call`. With `--changed`, prints why each kept project was selected (or why nothing
+/// runs) to stderr.
+fn planned(call: dev.call.Call) -> Vec<dev.plan.Step> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { dev.config.Invalid, dev.checkout.Unknown, dev.plan.Refused, dev.changes.Unknown, std.sys.IoError } {
+    let ws = dev.projects.load_for_call(std.sys.cwd()?, call)?
+    let .Some(from) = call.changed else { return dev.plan.plan(ws, call)? }
+    let revision: Option<str> = match from {
+        .DefaultBranch => .None,
+        .Revision { name } => .Some(name.clone()),
+    }
+    let base_commit = dev.changes.base(ws.root, revision)?
+    let changes = dev.changes.changed_files(ws.root, base_commit)?
+    let result = dev.plan.plan_changed(ws, call, base_commit, changes)?
+    for note in result.notes { std.sys.Stdio.eprintln("dev: $note") }
+    result.steps
 }
 
 pub fn main() -> u8 {
@@ -52,7 +63,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
                 .Help { topic: .Some(name) } => show(dev.help.task(workspace()?, name, [], false)?),
                 .HelpTask { task, projects, root } => {
-                    let call = dev.call.Call { task: task.clone(), variants: [], projects: projects.clone(), root, args: [], bare: false }
+                    let call = dev.call.Call { task: task.clone(), variants: [], projects: projects.clone(), root, changed: .None, args: [], bare: false }
                     show(dev.help.task(dev.projects.load_for_call(std.sys.cwd()?, call)?, task, projects, root)?)
                 },
                 .Version => show("dev ${dev.help.VERSION}"),

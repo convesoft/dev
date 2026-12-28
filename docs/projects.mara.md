@@ -2,7 +2,7 @@
 
 In a monorepo, each folder with a `dev.toml` of its own is a project. A repository without such folders is one project.
 
-`dev` finds projects, shares root settings across them, and runs tasks across projects with `--project`, `--root`, cross-project `needs` and variant fallback. `--changed` is still a draft.
+`dev` finds projects, shares root settings across them, runs tasks across projects side by side with `--project`, `--root`, cross-project `needs` and variant fallback, and selects affected projects with `--changed` and `affected_by`.
 
 The root is the top folder of the Git repository. The `dev.toml` there needs no mark:
 
@@ -158,7 +158,7 @@ A project adds to the settings of the root and never has to repeat them:
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-PROJECT-NEEDS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -173,7 +173,7 @@ A `needs` entry can name a task of another project. With `root = true` in place 
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-CHANGES |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
@@ -190,7 +190,7 @@ The base commit is the merge base of `HEAD` and the default branch of the remote
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-BASE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -239,7 +239,7 @@ In a repository without projects, any change affects every task. Without a chang
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-AFFECTED-PROJECTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -277,7 +277,7 @@ The `dev.toml` in a folder already says that the folder has tasks of its own. So
 | Type | Decision |
 | --- | --- |
 | ID | ADR-AFFECTED-BY |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-AFFECTED-PROJECTS](#01MAT5N01PE1QVEHHNA8VMPJZ5) |
 
 A project can use a single file of another one, also across languages. No package manager sees such a link, and a dependency on the whole project would run too much. So `affected_by` names files. A file that nobody claims runs every project, because running too much is safer than a test that is skipped.

@@ -47,6 +47,7 @@ dev build --variant release
 dev test --variant affected    # any named variant of a task
 dev test --project web         # run a task in one project of a monorepo
 dev test --root                # run only the root task of a monorepo
+dev test --changed             # run a task only in the projects affected by changes
 dev checks                     # everything it needs, side by side, with a list of results
 dev checks --plan              # what that would run
 dev exec cargo test slots      # any command, in the queue of this machine
