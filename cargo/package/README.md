@@ -1,6 +1,6 @@
 # dev-cargo
 
-Reads and sets the version of Rust crates and workspaces, publishes them to crates.io, and sets up Trusted Publishing with GitHub Actions. It is a static program for Linux on x86-64 and ARM64, and needs `cargo` and `curl`. Publishing multiple crates in one workspace needs Cargo 1.90 or later.
+Reads and sets the version of Rust crates and workspaces, publishes them to crates.io, and sets up Trusted Publishing with GitHub Actions. It is a static program for Linux on x86-64 and ARM64, and needs `cargo`, `curl` and, in a Git repository, `git`. Publishing multiple crates in one workspace needs Cargo 1.90 or later.
 
 ```sh
 npm install -g --allow-scripts=@convesoft/dev-cargo @convesoft/dev-cargo@VERSION
