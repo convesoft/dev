@@ -293,3 +293,56 @@ assets = ["dist/root.bin"]
         self.assertEqual(pathlib.Path("VERSION").read_text(), "1.1.0\n")
         self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "2.1.0\n")
 
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-VERSION
+    def test_apply_rolls_back_earlier_project_when_second_project_extension_fails(self):
+        tools = os.path.join(self.base, "tools")
+        os.makedirs(tools, exist_ok=True)
+        fake_ext = os.path.join(tools, "dev-fakeext")
+        pathlib.Path(fake_ext).write_text(
+            """#!/bin/sh
+set -eu
+if [ $# -eq 1 ] && [ "$1" = "version" ]; then
+  cat VERSION
+  exit 0
+fi
+if [ $# -eq 2 ] && [ "$1" = "version" ]; then
+  if [ -e FAIL_WRITE ]; then
+    echo "boom" >&2
+    exit 1
+  fi
+  printf '%s\\n' "$2" > VERSION
+  exit 0
+fi
+exit 2
+"""
+        )
+        os.chmod(fake_ext, 0o755)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+
+        write_file("dev.toml", 'format = 1\n[release]\nversion = { extension = "fakeext" }\n')
+        write_file("crates/a/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\n')
+        write_file("crates/a/VERSION", "1.0.0\n")
+        write_file("crates/b/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\n')
+        write_file("crates/b/VERSION", "1.0.0\n")
+        write_file("crates/b/FAIL_WRITE", "yes\n")
+        commit("chore: init")
+        git("tag", "engine-v1.0.0")
+        write_file("crates/a/lib.rs", "1\n")
+        commit("feat: change a")
+
+        ran = self.call("release", "apply", "--project", "crates/a", env=env)
+        self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+        self.assertIn("reverted crates/a: extension fakeext to 1.0.0", ran.stderr)
+        # crates/a was rolled back cleanly to 1.0.0 when crates/b failed.
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "1.0.0\n")
+        self.assertEqual(pathlib.Path("crates/b/VERSION").read_text(), "1.0.0\n")
+
+        # After removing the failure trigger, apply --pre rc writes both projects cleanly.
+        pathlib.Path("crates/b/FAIL_WRITE").unlink()
+        ok = self.call("release", "apply", "--project", "crates/a", "--pre", "rc", env=env)
+        self.assertEqual((ok.returncode, ok.stderr), (0, ""), ok.stdout + ok.stderr)
+        self.assertEqual(pathlib.Path("crates/a/VERSION").read_text(), "1.1.0-rc.1\n")
+        self.assertEqual(pathlib.Path("crates/b/VERSION").read_text(), "1.1.0-rc.1\n")
+
