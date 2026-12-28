@@ -11,9 +11,9 @@ Replace `VERSION` with a fixed version, because the program runs where the right
 
 ```sh
 dev-npm init                              # creates the packages and names their publisher
-dev-npm pack 1.2.3 dist/npm               # makes the tarballs of the packages in dev.toml
-dev-npm publish 1.2.3 dist/npm --dry-run  # shows what it would publish
-dev-npm publish 1.2.3 dist/npm            # publishes every *.tgz in dist/npm
+dev-npm pack [VERSION [DIRECTORY]]        # makes the tarballs (defaults: DEV_VERSION, dist/npm)
+dev-npm publish [VERSION [DIRECTORY]] --dry-run  # shows what it would publish
+dev-npm publish [VERSION [DIRECTORY]]     # publishes every *.tgz in DIRECTORY
 dev-npm check                             # fails if npm lacks a package in dev.toml
 dev-npm verify 1.2.3                      # installs them from npm and starts them
 ```
@@ -128,7 +128,7 @@ from = "packages/library"                       # or "." if package.json is besi
 In a repository with projects, each folder with a `dev.toml` can declare its own `[[extension.npm.package]]` tables. Every path in a package table starts at the folder of its `dev.toml`.
 
 - Put `client`, `workflow`, `environment` and `license` only in the `dev.toml` at the root. In a project `dev.toml`, they are an error.
-- At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of every project. Inside the folder of a project, they cover only the packages of that project.
+- At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of every project. Inside the folder of a project, they cover only the packages of that project. When `DEV_PROJECT` is set (as for an extension task), they cover only that project, or only the root `dev.toml` when it is empty.
 - Two `dev.toml` files cannot declare the same package name.
 - A project without a `LICENSE` file beside its `dev.toml` gets the `LICENSE` files of the root.
 - `dev-npm` uses the same project discovery as `dev`, so `exclude`, `.gitignore` and submodules apply here too. Finding projects needs `git`; in a repository with a single `dev.toml` at the root, `pack`, `publish`, `check` and `verify` still work without `git`.

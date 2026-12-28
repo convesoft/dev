@@ -1,7 +1,7 @@
 namespace npm
 
 test "options stand anywhere before --" {
-    let wanted = Request.Publish { version: "1.2.3", directory: "-out", dry_run: true }
+    let wanted = Request.Publish { version: .Some("1.2.3"), directory: .Some("-out"), dry_run: true }
     assert parse(["--dry-run", "publish", "1.2.3", "--", "-out"])? == wanted
     assert parse(["publish", "--help", "wrong"])? == .Help
     assert parse(["--version"])? == .SelfVersion
@@ -12,7 +12,11 @@ test "options stand anywhere before --" {
     assert (try parse(["version", "not-a-ver"])) == .Err(usage("Not a version: not-a-ver"))
     assert (try parse(["publish", "1.2.3", "a", "-n"])) == .Err(usage("Not an option: -n"))
     for version in ["1.2", "v1.2.3", "1.2.3+build", "01.2.3", "1.2.3-", "99999999999999999999.0.0"] { assert (try parse(["publish", version.clone(), "a"])) == .Err(usage("Not a version: $version")) }
-    assert parse(["pack", "1.2.3", "out"])? == Request.Pack { version: "1.2.3", directory: "out" }
-    assert (try parse(["pack", "1.2.3"])) == .Err(usage("pack needs VERSION and DIRECTORY."))
+    assert parse(["pack", "1.2.3", "out"])? == Request.Pack { version: .Some("1.2.3"), directory: .Some("out") }
+    assert parse(["pack", "1.2.3"])? == Request.Pack { version: .Some("1.2.3"), directory: .None }
+    assert parse(["pack"])? == Request.Pack { version: .None, directory: .None }
+    assert parse(["publish", "--dry-run"])? == Request.Publish { version: .None, directory: .None, dry_run: true }
+    assert parse(["publish", "1.2.3"])? == Request.Publish { version: .Some("1.2.3"), directory: .None, dry_run: false }
+    assert (try parse(["pack", "1.2.3", "out", "extra"])) == .Err(usage("pack takes at most VERSION and DIRECTORY."))
     assert (try parse(["pack", "1.2.3", "out", "--dry-run"])) == .Err(usage("pack has no --dry-run. It publishes nothing."))
 }

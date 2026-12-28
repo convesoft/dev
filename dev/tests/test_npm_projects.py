@@ -448,3 +448,89 @@ elif "rev-parse" in sys.argv and "--show-toplevel" in sys.argv:
         (repo / "dev.toml").write_text('format = 1\nexclude = "fixtures/**"\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/lib"\n')
         pub_root = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.4", "dist/npm", "--dry-run"], cwd=repo, env=no_git_env, capture_output=True, text=True, timeout=60)
         self.assertEqual(pub_root.returncode, 0, pub_root.stderr)
+
+    # @mara verifies REQ-NPM-PROJECTS
+    # @mara verifies REQ-NPM-PACK
+    def test_dev_project_scopes_pack_to_single_dev_toml_and_defaults_from_dev_version(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        repo = folder / "repository"
+        repo.mkdir()
+        git("init", "-q", cwd=repo)
+        (repo / ".gitignore").write_text("dist/\n")
+        (repo / "LICENSE-MIT").write_text("MIT")
+        (repo / "README.md").write_text("root")
+        (repo / "dev.toml").write_text('format = 1\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/root"\nfrom = "."\n')
+        (repo / "package.json").write_text(json.dumps({"name": "@me/root", "version": "0.0.0", "main": "index.js", "files": ["index.js"]}))
+        (repo / "index.js").write_text("export default 0\n")
+        for proj, pkg in (("packages/a", "@me/a"), ("packages/b", "@me/b")):
+            pdir = repo / proj
+            pdir.mkdir(parents=True)
+            (pdir / "dev.toml").write_text(f'format = 1\n[[extension.npm.package]]\nname = "{pkg}"\nfrom = "."\n')
+            (pdir / "package.json").write_text(json.dumps({"name": pkg, "version": "0.0.0", "main": "index.js", "files": ["index.js"]}))
+            (pdir / "index.js").write_text("export default 1\n")
+            (pdir / "README.md").write_text(pkg)
+
+        base_env = {k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_", "pnpm_", "git_"))}
+
+        # DEV_PROJECT="" at root packs ONLY the root package into <root>/dist/npm, using DEV_VERSION.
+        root_pack = subprocess.run(
+            [os.environ["DEV_NPM"], "pack"],
+            cwd=repo,
+            env={**base_env, "DEV_VERSION": "1.2.3", "DEV_PROJECT": ""},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(root_pack.returncode, 0, root_pack.stderr)
+        self.assertEqual([f.name for f in (repo / "dist/npm").iterdir()], ["me-root-1.2.3.tgz"])
+
+        # DEV_PROJECT="packages/a" in packages/a packs ONLY @me/a into packages/a/dist/npm.
+        a_pack = subprocess.run(
+            [os.environ["DEV_NPM"], "pack"],
+            cwd=repo / "packages/a",
+            env={**base_env, "DEV_VERSION": "1.2.3", "DEV_PROJECT": "packages/a"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(a_pack.returncode, 0, a_pack.stderr)
+        self.assertEqual([f.name for f in (repo / "packages/a/dist/npm").iterdir()], ["me-a-1.2.3.tgz"])
+
+        # DEV_PROJECT="packages/b" in packages/b packs ONLY @me/b into packages/b/dist/npm.
+        b_pack = subprocess.run(
+            [os.environ["DEV_NPM"], "pack"],
+            cwd=repo / "packages/b",
+            env={**base_env, "DEV_VERSION": "1.2.3", "DEV_PROJECT": "packages/b"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(b_pack.returncode, 0, b_pack.stderr)
+        self.assertEqual([f.name for f in (repo / "packages/b/dist/npm").iterdir()], ["me-b-1.2.3.tgz"])
+
+        # Direct CLI without DEV_PROJECT at root still packs all three packages (REQ-NPM-PROJECTS).
+        all_pack = subprocess.run(
+            [os.environ["DEV_NPM"], "pack", "1.2.3", "out-all"],
+            cwd=repo,
+            env=base_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(all_pack.returncode, 0, all_pack.stderr)
+        self.assertEqual(
+            sorted(f.name for f in (repo / "out-all").iterdir()),
+            ["me-a-1.2.3.tgz", "me-b-1.2.3.tgz", "me-root-1.2.3.tgz"],
+        )
+
+        # Unknown DEV_PROJECT is refused.
+        bad = subprocess.run(
+            [os.environ["DEV_NPM"], "pack"],
+            cwd=repo,
+            env={**base_env, "DEV_VERSION": "1.2.3", "DEV_PROJECT": "packages/nope"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("packages/nope", bad.stderr)

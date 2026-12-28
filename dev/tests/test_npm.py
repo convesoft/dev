@@ -802,14 +802,15 @@ class Publish(NpmTest):
     def test_command_line_is_explained(self):
         ran = self.run_program("--help")
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-        self.assertIn("dev-npm publish VERSION DIRECTORY [--dry-run]", ran.stdout)
+        self.assertIn("dev-npm publish [VERSION [DIRECTORY]] [--dry-run]", ran.stdout)
         cases = [
             ((), "A command is missing."),
             (("upload",), "Not a command: upload"),
             (("check", "a", "b/c"), "Not the name of a package: b/c"),
             (("check", "a", "--dry-run"), "check has no --dry-run."),
-            (("publish", "1.2.3"), "publish needs VERSION and DIRECTORY."),
-            (("publish", "1.2.3", self.tarballs, "more", "--dry-run"), "publish needs VERSION and DIRECTORY."),
+            (("publish",), "publish needs VERSION, or DEV_VERSION in the environment."),
+            (("pack",), "pack needs VERSION, or DEV_VERSION in the environment."),
+            (("publish", "1.2.3", self.tarballs, "more", "--dry-run"), "publish takes at most VERSION and DIRECTORY."),
             (("publish", "1.2", self.tarballs), "Not a version: 1.2"),
             (("publish", "1.2.3", self.tarballs, "--dryrun"), "--dryrun"),
             (("publish", "1.2.3", self.tarballs, "--dry-run=false"), "--dry-run"),
@@ -953,6 +954,60 @@ class Publish(NpmTest):
         self.assertEqual(len(self.published()), 3)
         for options in self.published():
             self.assertLessEqual({"--access=public", "--tag=latest", "--dry-run=true"}, set(options))
+
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_publish_defaults_version_from_env_and_directory_to_dist_npm(self):
+        # Put tarballs into dist/npm inside cwd and omit both VERSION and DIRECTORY.
+        default_dir = self.repository / "dist/npm"
+        default_dir.mkdir(parents=True)
+        for tgz in self.tarballs.glob("*.tgz"):
+            shutil.copy2(tgz, default_dir / tgz.name)
+
+        # Without VERSION, DEV_VERSION supplies it and DIRECTORY defaults to dist/npm.
+        ran = self.run_program("publish", DEV_VERSION="1.2.3")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.packages(), {f"{name}@1.2.3": "latest" for name in NAMES})
+
+        # Explicit VERSION with omitted DIRECTORY also uses dist/npm.
+        self.reset()
+        ran2 = self.run_program("publish", "1.2.3")
+        self.assertEqual(ran2.returncode, 0, ran2.stderr)
+        self.assertEqual(self.packages(), {f"{name}@1.2.3": "latest" for name in NAMES})
+
+        # Conflicting or invalid DEV_VERSION is refused before touching the registry.
+        self.reset()
+        for words, env_val, msg in (
+            (("publish", "1.2.3"), "2.0.0", "Argument version 1.2.3 does not match DEV_VERSION (2.0.0)."),
+            (("publish",), "", "DEV_VERSION is empty."),
+            (("publish",), "1.2.3+build", "DEV_VERSION is not a valid version"),
+        ):
+            with self.subTest(words=words, env_val=env_val):
+                bad = self.run_program(*words, DEV_VERSION=env_val)
+                self.assertEqual((bad.returncode, bad.stdout), (1, ""))
+                self.assertIn(msg, bad.stderr)
+        self.assertEqual(self.calls(), [])
+
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_dry_run_without_packed_tarballs_checks_client_and_never_passes(self):
+        # Missing default dist/npm directory fails clearly saying tarballs were not checked.
+        ran = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran.returncode, ran.stdout), (1, ""))
+        self.assertIn("were not checked", ran.stderr)
+
+        # Empty dist/npm directory also fails clearly saying tarballs were not checked.
+        (self.repository / "dist/npm").mkdir(parents=True)
+        ran_empty = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_empty.returncode, ran_empty.stdout), (1, ""))
+        self.assertIn("were not checked", ran_empty.stderr)
+
+        # An unsupported client is still reported first even before tarballs exist.
+        (self.repository / "dev.toml").write_text('format = 1\n[extension.npm]\nclient = "pnpm"\n')
+        old_pnpm = self.folder / "bin/pnpm"
+        old_pnpm.write_text("#!/bin/sh\necho 11.0.0\n")
+        old_pnpm.chmod(0o755)
+        ran_old = self.run_program("publish", "--dry-run", DEV_VERSION="1.2.3")
+        self.assertEqual((ran_old.returncode, ran_old.stdout), (1, ""))
+        self.assertIn("pnpm 11.0.0 is too old", ran_old.stderr)
 
     # @mara verifies REQ-NPM-PUBLISH
     def test_tag_never_moves_to_a_lower_version(self):
