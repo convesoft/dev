@@ -306,9 +306,15 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
         dev.call.add_variants(mut variants, args[0], call.task) catch { dev.call.Usage { message: _ } => {
             let common: Option<str> = .None
             for v in targets[0].task.variants {
-                let fits_all = true
-                for t in targets { fits_all = fits_all && (task_has_variant(t.task, v.name) || !is_variant_only(t.task)) }
-                if fits_all {
+                let candidate = dev.call.Call {
+                    task: call.task.clone(),
+                    variants: [v.name.clone()],
+                    projects: call.projects.clone(),
+                    root: call.root,
+                    args: [],
+                    bare: false,
+                }
+                if (try plan(workspace, candidate)).is_ok() {
                     common = .Some(v.name.clone())
                     break
                 }

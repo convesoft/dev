@@ -466,3 +466,27 @@ run = "echo web-prod"
         self.write("web/dev.toml", 'format = 1\n[task]\ndeploy = "echo web-deploy"\n[task.ship.variant.prod]\nrun = "echo w-prod"\n')
         self.assertIn("dev deploy --project web -- prod", self.refused("deploy", "--", "prod"))
         self.assertIn("dev ship --project web --root prod", self.refused("ship", "--root", "--project", "web", "prod,"))
+
+        # 10. Bare and --variant behave identically with broken sibling; empty --project doesn't launch extension;
+        # malformed variant hint skips variants that fail planning (such as `{args}`).
+        self.write("dev.toml", '''format = 1
+[task.npm]
+run = "echo root-npm"
+[task.ship.variant.custom]
+run = "echo root-custom"
+[task.ship.variant.check]
+run = "echo root-check"
+''')
+        self.write("web/dev.toml", '''format = 1
+[task.ship.variant.custom]
+run = "{args}"
+[task.ship.variant.check]
+run = "echo web-check"
+''')
+        self.write("broken/dev.toml", "broken =\n")
+        self.assertEqual(sorted(self.ok("ship", "--root", "--project", "web", "check").splitlines()), ["root-check", "web-check"])
+        self.assertEqual(sorted(self.ok("ship", "--root", "--project", "web", "--variant", "check").splitlines()), ["root-check", "web-check"])
+        self.assertIn("dev ship --project web --root check", self.refused("ship", "--root", "--project", "web", "check,"))
+        os.unlink("broken/dev.toml")
+        self.assertIn("--project needs a name", self.refused("npm", "--project", "", cwd="web"))
+        self.assertIn("--project needs a name", self.refused("npm", "--project=", cwd="web"))

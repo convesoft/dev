@@ -318,24 +318,76 @@ pub fn load(start: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     load_scope(start, false)?
 }
 
+/// Whether `ws` already declares `variant` on `task_name` in at least one loaded configuration.
+fn loaded_has_variant(ws: Workspace, task_name: str, variant: str) -> bool {
+    for (_, cfg) in configs(ws, false) {
+        for task in cfg.tasks {
+            if task.name != task_name { continue }
+            for known in task.variants { if known.name == variant { return true } }
+        }
+    }
+    false
+}
+
+/// The variant names requested by `call`, including a bare variant word when every targeted task
+/// in `ws` runs only as a variant.
+fn effective_variants(ws: Workspace, call: dev.call.Call) -> Vec<str> {
+    if !call.variants.is_empty() { return call.variants.clone() }
+    if !call.bare || call.args.is_empty() { return [] }
+    let all_vo = true
+    let any_found = false
+    if call.root {
+        if ws.root_config is .Some(cfg) {
+            for t in cfg.tasks {
+                if t.name == call.task {
+                    any_found = true
+                    all_vo = all_vo && dev.plan.is_variant_only(t)
+                }
+            }
+        }
+    }
+    for name in call.projects {
+        for loaded in ws.projects {
+            if loaded.name != name { continue }
+            for t in loaded.config.tasks {
+                if t.name == call.task {
+                    any_found = true
+                    all_vo = all_vo && dev.plan.is_variant_only(t)
+                }
+            }
+        }
+    }
+    if !any_found || !all_vo { return [] }
+    let out: Vec<str> = []
+    for part in call.args[0].split(",") {
+        if !part.is_empty() && !out.contains(part) { out.push(part.clone()) }
+    }
+    out
+}
+
 /// Loads the configurations needed for `call` from `start`, following cross-project `needs`
-/// transitively and validating them. Unrelated broken sibling projects are skipped when the call
-/// targets a single project without cross-project variant lookup.
+/// transitively and validating them. Unrelated broken sibling projects are skipped unless a
+/// multi-project variant call needs to check unselected projects for a missing variant.
 // @mara implements REQ-PROJECT-RUN
 // @mara implements REQ-PROJECT-NEEDS
 pub fn load_for_call(start: str, call: dev.call.Call) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = discover(start)? else { fail missing_config(start)? }
     let explicit = !call.projects.is_empty() || call.root
-    let target_count = call.projects.len() + (if call.root { 1 } else { 0 })
-    let needs_all = (!explicit && found.current.is_none()) || (explicit && target_count > 1 && !call.variants.is_empty())
-    if needs_all { return load(start)? }
+    if !explicit && found.current.is_none() { return load(start)? }
     let initial: Vec<str> = []
     if explicit {
         for name in call.projects { initial.push(name.clone()) }
     } else if found.current is .Some(cur) {
         initial.push(cur.name.clone())
     }
-    load_reachable(found, initial)?
+    let ws = load_reachable(found, initial)?
+    let target_count = call.projects.len() + (if call.root { 1 } else { 0 })
+    if explicit && target_count > 1 {
+        for variant in effective_variants(ws, call) {
+            if !loaded_has_variant(ws, call.task, variant) { return load(start)? }
+        }
+    }
+    ws
 }
 
 /// Loads and validates the repository root `dev.toml` (including any cross-project `needs` it

@@ -10,10 +10,12 @@ fn name_of(raw: std.bytes.Bytes) -> Option<str> {
     .Some(name)
 }
 
-/// Extracts explicit `--project` names and `--root` from `raw` before `--`.
-fn explicit_targets(raw: Vec<std.bytes.Bytes>) -> (Vec<str>, bool) {
+/// Extracts explicit `--project` names, `--root`, and whether any `--project` flag appeared
+/// (even with an empty or missing value) from `raw` before `--`.
+fn explicit_targets(raw: Vec<std.bytes.Bytes>) -> (Vec<str>, bool, bool) {
     let projects: Vec<str> = []
     let root = false
+    let saw_project = false
     let next_proj = false
     for i in 1..raw.len() {
         let word = raw[i].to_str() catch { std.Malformed { .. } => continue }
@@ -27,14 +29,16 @@ fn explicit_targets(raw: Vec<std.bytes.Bytes>) -> (Vec<str>, bool) {
         if word == "--root" {
             root = true
         } else if word == "--project" {
+            saw_project = true
             next_proj = true
         } else if word.starts_with("--project=") {
+            saw_project = true
             let v = word["--project=".len()..word.len()].clone()
             let name = if v.ends_with("/") { v[0..v.len() - 1].clone() } else { v }
             if !name.is_empty() && !projects.contains(name) { projects.push(name) }
         }
     }
-    (projects, root)
+    (projects, root, saw_project)
 }
 
 fn has_task(config: dev.config.Config, name: str) -> bool {
@@ -46,8 +50,8 @@ fn has_task(config: dev.config.Config, name: str) -> bool {
 /// no repository, but a `dev.toml` that is not valid is an error, because it could declare the task.
 fn is_task(name: str, raw: Vec<std.bytes.Bytes>, cwd: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     let .Some(found) = dev.projects.discover(cwd)? else { return false }
-    let (projects, root) = explicit_targets(raw)
-    if !projects.is_empty() || root {
+    let (projects, root, saw_project) = explicit_targets(raw)
+    if saw_project || root {
         let ws = dev.projects.load_reachable(found, projects)?
         for (_, config) in dev.projects.configs(ws, false) {
             if has_task(config, name) { return true }
