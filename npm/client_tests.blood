@@ -3,14 +3,26 @@ namespace npm
 fn entry(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
 
 // @mara verifies REQ-NPM-PUBLISH
+// @mara verifies REQ-NPM-CLIENT
 test "only settings to reach the registry stay in the environment" {
     for kept in ["npm_config_//registry.npmjs.org/:_authToken=a", "NPM_CONFIG_HTTPS_PROXY=a", "npm_config_noproxy=a", "npm_config_userconfig=a", "pnpm_config_npmrc_auth_file=a", "PNPM_CONFIG_CAFILE=a", "PATH=a", "HTTPS_PROXY=a", "npm_configuration=a", "EMPTY="] { assert stays(entry(kept), false, true) }
-    for dropped in ["npm_config_dry_run=true", "NPM_CONFIG_TAG=a", "npm_config_prefer-offline=true", "npm_config_registry=a", "npm_config_@me:registry=a", "PNPM_CONFIG_DRY_RUN=true", "pnpm_config_registry=a", "TAR_OPTIONS=-v", "GZIP=-9"] { assert !stays(entry(dropped), false, true) }
+    for dropped in ["npm_config_dry_run=true", "NPM_CONFIG_TAG=a", "npm_config_prefer-offline=true", "npm_config_registry=a", "npm_config_@me:registry=a", "PNPM_CONFIG_DRY_RUN=true", "pnpm_config_registry=a", "TAR_OPTIONS=-v", "GZIP=-9", "COREPACK_ENABLE_PROJECT_SPEC=1", "COREPACK_ENABLE_AUTO_PIN=1"] { assert !stays(entry(dropped), false, true) }
     // The rest of a name that is not UTF-8 is no setting that stays.
     let odd = entry("npm_config_a")
     odd.push_byte(0xff)
     odd.push_str("=b")
     assert !stays(odd, false, true)
+}
+
+// @mara verifies REQ-NPM-CLIENT
+test "client calls disable Corepack project specs and auto-pinning" {
+    let inherited: Vec<std.bytes.Bytes> = [entry("PATH=/usr/bin"), entry("COREPACK_ENABLE_PROJECT_SPEC=1"), entry("COREPACK_ENABLE_AUTO_PIN=1")]
+    for client in ["npm", "pnpm"] {
+        let env = [std.text.from_utf8_lossy(e) for e in environment_for(inherited, [client.clone(), "--version"], [], false, false)]
+        assert env == ["PATH=/usr/bin", "COREPACK_ENABLE_PROJECT_SPEC=0", "COREPACK_ENABLE_AUTO_PIN=0"]
+    }
+    let other = [std.text.from_utf8_lossy(e) for e in environment_for(inherited, ["node", "-v"], [], true, false)]
+    assert other == ["PATH=/usr/bin"]
 }
 
 // @mara verifies REQ-NPM-LOGIN

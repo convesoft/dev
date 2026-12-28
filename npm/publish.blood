@@ -106,13 +106,37 @@ fn plan(client: Client, tarballs: Vec<Tarball>, channel: str) -> Vec<Upload> nee
     all
 }
 
+/// Verifies that the configured package client can run before reporting missing tarballs in a dry run.
+fn check_dry_run_client(client: Client) needs { Machine } fails { Failure, Stopped } {
+    if client is .Pnpm {
+        check_client(client)?
+        return
+    }
+    let answer = Machine.ask(["npm", "--version"])?
+    if answer.status != 0 { fail failure("Cannot run npm${reason(answer)}") }
+}
+
 /// Publishes the tarballs in `directory`, which is absolute. Every package is checked before the first
 /// one goes up, and one goes up after the registry shows those that it depends on.
+/// With `dry_run`, the client is checked first; if `directory` does not exist or holds no `*.tgz`
+/// yet, it reports that the tarballs were not checked and fails.
 // @mara implements REQ-NPM-PUBLISH
 // @mara implements ADR-NPM-EXTENSION
 pub fn publish(client: Client, version: str, directory: str, dry_run: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
-    let tarballs = read_tarballs(directory, version)?
-    check_client(client)?
+    let tarballs: Vec<Tarball> = if dry_run {
+        check_dry_run_client(client)?
+        let entries = std.sys.Fs.list(directory) catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail failure("$directory does not exist yet, so the packed tarballs were not checked. Pack them first."),
+            std.sys.IoError { kind, .. } => fail failure("Cannot read $directory: $kind."),
+        }
+        let has_tgz = for entry in entries { if entry.name.ends_with(".tgz") { break true } } else { false }
+        if !has_tgz { fail failure("$directory has no packed tarballs yet, so the tarballs were not checked. Pack them first.") }
+        read_tarballs(directory, version)?
+    } else {
+        let found = read_tarballs(directory, version)?
+        check_client(client)?
+        found
+    }
     let uploads = plan(client, tarballs, channel_of(version))?
     for i in 0..uploads.len() {
         let tarball = uploads[i].tarball.clone()

@@ -61,7 +61,7 @@ npm 11.21 and pnpm 12.23.0, 12.25.1, 12.27.0 and 12.31.0 chose the same files in
 | A package of a workspace with its own `.npmignore` or `.gitignore` | The file at the root counts too | Only its own file counts | As pnpm |
 | Where a workspace is declared | `workspaces` in `package.json` | `pnpm-workspace.yaml` | As pnpm |
 
-Of 50 settings in `pnpm-workspace.yaml`, `.npmrc` and the files of the user, and 19 variables, only `embedReadme` and `skipManifestObfuscation` in `pnpm-workspace.yaml` changed the tarball, apart from hooks, scripts and `packageManager`. An option turns each of these off. Tried on 2026-12-28 with pnpm 12.1.0 and 12.31.0: without `--config.pm-on-fail=ignore`, pnpm downloads and runs the version in `packageManager` for `--version`, `view`, `dist-tag ls` and `publish`, and `pnpm --version` writes a `pnpm-lock.yaml`. With `--config.pm-on-fail=ignore`, every call uses the pnpm on the `PATH`, even if `pnpm-workspace.yaml` sets `pmOnFail: error`. Every pnpm call of `dev-npm` passes this option.
+Of 50 settings in `pnpm-workspace.yaml`, `.npmrc` and the files of the user, and 19 variables, only `embedReadme` and `skipManifestObfuscation` in `pnpm-workspace.yaml` changed the tarball, apart from hooks, scripts and `packageManager`. An option turns each of these off. Tried on 2026-12-28 with pnpm 12.1.0 and 12.31.0: without `--config.pm-on-fail=ignore`, pnpm downloads and runs the version in `packageManager` for `--version`, `view`, `dist-tag ls` and `publish`, and `pnpm --version` writes a `pnpm-lock.yaml`. With `--config.pm-on-fail=ignore`, every call uses the pnpm on the `PATH`, even if `pnpm-workspace.yaml` sets `pmOnFail: error`. Every pnpm call of `dev-npm` passes this option. Tried on 2026-12-28 with Corepack 0.34.5 and 0.37.0: when `pnpm` on the `PATH` is a Corepack shim, Corepack intercepts the call before pnpm sees `--config.pm-on-fail=ignore`. Setting `COREPACK_ENABLE_PROJECT_SPEC=0` and `COREPACK_ENABLE_AUTO_PIN=0` makes Corepack 0.34.5 or later ignore `packageManager` and `devEngines.packageManager` and run its active default pnpm 12 instead, without writing `package.json`. Corepack older than 0.34.5 cannot launch pnpm 12, and a Corepack cache with no active pnpm still downloads its own default once.
 
 pnpm 12.0 writes errors as text although it gets `--json`, so the program needs 12.1 or later. Before 12.11, pnpm also ignores `fetch-retries=0` and repeats a failed request twice, which takes 70 seconds. With such a pnpm, it takes about five minutes until the program gives up on a registry that is down.
 
@@ -150,13 +150,13 @@ Without the package for its platform in exactly its own version, or on a platfor
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-npm publish` publishes every tarball in a directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
+`dev-npm publish [VERSION [DIRECTORY]] [--dry-run]` publishes every tarball in a directory. Without `VERSION`, it reads `DEV_VERSION`; if both are set and disagree, it stops. Without `DIRECTORY`, it reads `dist/npm` inside the current directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
 
 It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another access, registry or dist-tag than the program uses, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
 
 A tarball must have exactly one `package.json` that npm could read, as `package/package.json`. After a signal, the program starts nothing more, and ends when the client that it runs has ended.
 
-A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
+A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing; if `DIRECTORY` does not exist or holds no `*.tgz` yet, it checks the client, says that the tarballs were not checked, and fails.
 
 ---
 
@@ -190,7 +190,7 @@ A prerelease gets the dist-tag `next`, and any other version gets `latest`. If t
 
 `dev-npm` reads the table `[extension.npm]` in the `dev.toml` of the repository around the current directory. Its key `client` is `"npm"` or `"pnpm"`. Without the key, the table or the file, it is `"npm"`. Any other value is an error that names it. The rest of `dev.toml` can be of a newer `dev`, so only its TOML and its `format` have to be valid.
 
-With `"pnpm"`, every question and every upload of `publish`, `check` and `verify` goes through the pnpm on the `PATH`, with the same promises, and `pack` packs with it. It does not download or run the version in `packageManager` and writes no lockfile into the repository. An older pnpm than 12.1.0 is an error, and for `pack` one older than 12.23.0. Version 12.0 does not write its errors as JSON, and those before pass the registry of a scope on in a form that npm ignores.
+With `"pnpm"`, every question and every upload of `publish`, `check` and `verify` goes through the pnpm on the `PATH`, with the same promises, and `pack` packs with it. It does not download or run the version in `packageManager` (including through a Corepack 0.34.5 or later shim with an active pnpm 12) and writes no lockfile into the repository. An older pnpm than 12.1.0 is an error, and for `pack` one older than 12.23.0. Version 12.0 does not write its errors as JSON, and those before pass the registry of a scope on in a form that npm ignores.
 
 ---
 
@@ -224,7 +224,7 @@ Two packages with the same name are an error, and so is any other key or value. 
 | Enforcement | Behavioral |
 | Derives from | [REQ-PROJECT-FOUND](projects.mara.md#01MAWCVE9ED6SDB35P2GNXK9MQ) |
 
-In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. The same name in two files is an error that names both.
+In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. When `DEV_PROJECT` is set (as for an extension task), they cover only that project, or only the root `dev.toml` when it is empty. The same name in two files is an error that names both.
 
 `client`, `workflow`, `environment` and `license` count for the whole repository, so only the `dev.toml` at the root can have them. In a project they are an error. A project without a `LICENSE` file gets those of the root, and packing fails if neither has one.
 
@@ -279,7 +279,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev-npm pack VERSION DIRECTORY` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. `publish VERSION DIRECTORY` accepts them as they are. The same input with the same client gives the same bytes. npm makes them, or pnpm with `client = "pnpm"`.
+`dev-npm pack [VERSION [DIRECTORY]]` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. Without `VERSION`, it reads `DEV_VERSION`; if both are set and disagree, it stops. Without `DIRECTORY`, it writes into `dist/npm` inside the current directory. `publish` accepts them as they are. The same input with the same client gives the same bytes. npm makes them, or pnpm with `client = "pnpm"`.
 
 - The package of a platform holds the `program` and the `platform_files`, and names its `os`, `cpu` and `libc`. The main package holds the `files`, and depends optionally on exactly this version of each platform package.
 - A file keeps its path from the folder of `dev.toml`. One of `platform_files` keeps only what follows the part with `{platform}`, or its name if nothing follows. A folder brings everything in it.
