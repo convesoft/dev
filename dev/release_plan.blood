@@ -276,9 +276,10 @@ fn check_cross_group_writes(items: Vec<GroupPlan>) needs { std.sys.Fs } fails { 
     }
     if active.len() <= 1 { return }
     let combined: Vec<dev.version_file.CombinedEntry> = []
-    for (g, next) in active {
+    for gi in 0..active.len() {
+        let (g, next) = active[gi]
         for s in scoped_file_sources(g) {
-            combined.push(dev.version_file.CombinedEntry { dir: s.dir.clone(), label_prefix: s.label_prefix.clone(), sources: s.sources.clone(), next: next.clone() })
+            combined.push(dev.version_file.CombinedEntry { group_index: gi, dir: s.dir.clone(), label_prefix: s.label_prefix.clone(), sources: s.sources.clone(), next: next.clone() })
         }
     }
     if !combined.is_empty() {

@@ -610,9 +610,34 @@ version = { file = "SHARED", line = "r=1.0.0 p={version}" }
         self.assertIn("conflict on a version file", self.refused("apply", "--dry-run", "--root", "--project", "p"))
         self.assertIn("conflict on a version file", self.refused("apply", "--root", "--project", "p"))
         self.assertEqual(pathlib.Path("p/SHARED").read_text(), "r=1.0.0 p=2.0.0\n")
+        # Intermediate sequential write ambiguity (final combined state would be unique,
+        # but after root writes, p's rule matches twice before p writes).
+        write_file("p/SHARED", "A r=1.0.0 p=2.0.0 q=2.0.0 a\nB r=1.0.1 p=2.0.0 q=2.0.0 b\n")
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "p/SHARED", line = "A r={version} " }
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+tag = "p-v{version}"
+version = [
+  { file = "SHARED", line = "r=1.0.1 p={version} q=2.0.0" },
+  { file = "SHARED", line = "q={version} a" },
+]
+""",
+        )
+        self.assertIn("conflict on a version file", self.refused("apply", "--dry-run", "--root", "--project", "p"))
+        self.assertIn("conflict on a version file", self.refused("apply", "--root", "--project", "p"))
+        self.assertEqual(pathlib.Path("p/SHARED").read_text(), "A r=1.0.0 p=2.0.0 q=2.0.0 a\nB r=1.0.1 p=2.0.0 q=2.0.0 b\n")
 
-        # 2. Missing writer program in a later release is refused in preflight (127) BEFORE earlier
-        # releases write anything, in both dry-run and real apply, without false attribution.
+        # 2. Missing writer program (127) and non-executable writer (126) are distinguished in
+        # preflight BEFORE earlier releases write anything, without false attribution.
         write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
         write_file("VERSION", "1.0.0\n")
         write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "cat VERSION"\nset_version = "no-such-writer-prog {version}"\n')
@@ -624,6 +649,13 @@ version = { file = "SHARED", line = "r=1.0.0 p={version}" }
         self.assertEqual(real_miss.returncode, 127)
         self.assertIn("cannot find the program no-such-writer-prog", real_miss.stderr)
         self.assertNotIn("may already have changed files", real_miss.stderr)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+        write_file("p/writer.sh", "#!/bin/sh\necho $1 > VERSION\n")
+        os.chmod("p/writer.sh", 0o644)
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "cat VERSION"\nset_version = "./writer.sh {version}"\n')
+        no_exec = self.call("release", "apply", "--root", "--project", "p")
+        self.assertEqual(no_exec.returncode, 126, no_exec.stderr)
+        self.assertIn("cannot start ./writer.sh (error 13)", no_exec.stderr)
         self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
 
         # 3. Single set_version that modifies a file and exits 23 warns about its possible changes

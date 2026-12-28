@@ -28,17 +28,15 @@ priv fn owner_ext_write(repo_root: str, owner: dev.release_groups.VersionOwner, 
     step
 }
 
-/// Checks that every program needed by the planned `apply` steps exists before writing anything.
+/// Checks that every program needed by the planned `apply` steps can be started before writing anything.
 priv fn check_apply_programs(wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { dev.execute.Stopped } {
-    let no_machine: Vec<dev.config.Variable> = []
     for item in wp.items {
         let .Next { release } = item.plan.outcome else { continue }
         for step in release.apply {
             for command in step.commands {
-                let missed = dev.execute.missing([command.words[0].clone()], step.env, no_machine, step.cwd)
-                if !missed.is_empty() {
-                    std.sys.Stdio.eprintln("dev: cannot find the program ${missed[0]}")
-                    fail dev.execute.Stopped { status: 127 }
+                if dev.execute.check_program(command.words[0], step.env, step.cwd) is .Some((status, problem)) {
+                    std.sys.Stdio.eprintln("dev: $problem")
+                    fail dev.execute.Stopped { status }
                 }
             }
         }
@@ -51,7 +49,6 @@ priv fn finish_group_cancelled(
     signals: dev.process.Signals,
     status: u8,
     interrupted: bool,
-    whole_repo: bool,
     earlier_applied: Vec<str>,
     completed: Vec<str>,
     active: Option<str>,
@@ -60,11 +57,7 @@ priv fn finish_group_cancelled(
     if interrupted && !earlier_applied.is_empty() {
         std.sys.Stdio.eprintln("dev: earlier releases were already updated before cancellation: ${std.text.join(earlier_applied, ", ")}; check git diff")
     }
-    if whole_repo && !completed.is_empty() {
-        let touched = completed.clone()
-        if active is .Some(cur) && !touched.contains(cur) { touched.push(cur.clone()) }
-        std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(touched, ", ")} to $version; check git diff and restore or repair the versions")
-    } else if !completed.is_empty() {
+    if !completed.is_empty() {
         if active is .Some(cur) {
             std.sys.Stdio.eprintln("dev: stopped by signal after updating ${std.text.join(completed, ", ")} to $version and while running $cur (files may have changed); check git diff")
         } else {
@@ -263,7 +256,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
                 let ended = run_apply_step(signals, step)
                 if ended.stopped_by is .Some(sig) {
                     let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
-                    finish_group_cancelled(signals, status, ended.interrupted, group.whole_repo, earlier_applied, completed, .Some(label.clone()), release.version)?
+                    finish_group_cancelled(signals, status, ended.interrupted, earlier_applied, completed, .Some(label.clone()), release.version)?
                 }
                 if ended.status != 0 {
                     std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status}")
@@ -283,7 +276,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
                     let ended = run_apply_step(signals, step)
                     if ended.stopped_by is .Some(sig) {
                         let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
-                        finish_group_cancelled(signals, status, ended.interrupted, group.whole_repo, earlier_applied, completed, .Some(label.clone()), release.version)?
+                        finish_group_cancelled(signals, status, ended.interrupted, earlier_applied, completed, .Some(label.clone()), release.version)?
                     }
                     if ended.status != 0 {
                         std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status} ($label may have left partial changes; check git diff)")
@@ -297,7 +290,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
         }
     }
     if dev.process.arrived(signals) is .Some(received) {
-        finish_group_cancelled(signals, 128 + received.signal.to_u8(), dev.process.is_interrupt(received.signal), group.whole_repo, earlier_applied, completed, .None, release.version)?
+        finish_group_cancelled(signals, 128 + received.signal.to_u8(), dev.process.is_interrupt(received.signal), earlier_applied, completed, .None, release.version)?
     }
     // Re-prepare across all owners merged by canonical target, refusing concurrent edits.
     let all_writes = dev.version_file.prepare_scoped_versions(scoped, .Some(release.current.clone()), release.version) catch {
@@ -314,7 +307,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
         dev.version_file.Cancelled { signal, committed } => {
             let done = completed.clone()
             if committed { for u in release.file_updates { done.push(u.file.clone()) } }
-            finish_group_cancelled(signals, 128 + signal.to_u8(), dev.process.is_interrupt(signal), group.whole_repo, earlier_applied, done, .None, release.version)?
+            finish_group_cancelled(signals, 128 + signal.to_u8(), dev.process.is_interrupt(signal), earlier_applied, done, .None, release.version)?
         }
     }
     match verify_group_versions(signals, repo_root, group, release.version) {
@@ -331,7 +324,7 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
         .Cancelled { signal: _, status, interrupted } => {
             let done = completed.clone()
             for u in release.file_updates { done.push(u.file.clone()) }
-            finish_group_cancelled(signals, status, interrupted, group.whole_repo, earlier_applied, done, .None, release.version)?
+            finish_group_cancelled(signals, status, interrupted, earlier_applied, done, .None, release.version)?
         }
     }
 }

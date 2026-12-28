@@ -22,24 +22,27 @@ pub struct ScopedSources {
     pub sources: Vec<dev.config.VersionSource>,
 }
 
-/// One release group's file-line sources paired with its planned next version, for checking
-/// combined cross-release edits on shared files before writing.
+/// One release group's file-line sources paired with its execution index and planned next version,
+/// for checking combined and sequential cross-release edits on shared files before writing.
 pub struct CombinedEntry {
+    pub group_index: u64,
     pub dir: str,
     pub label_prefix: str,
     pub sources: Vec<dev.config.VersionSource>,
     pub next: semver.Version,
 }
 
-/// One canonical target file with rules from one or more release groups, each carrying its target version.
+/// One canonical target file with rules from one or more release groups, each carrying its
+/// execution index and target version.
 struct CombinedFileGroup {
     target: str,
     label: str,
-    rules: Vec<(Rule, semver.Version)>,
+    rules: Vec<(u64, Rule, semver.Version)>,
 }
 
-/// Validates that applying every entry's `FileLine` replacements together on shared files produces
-/// non-overlapping edits and leaves every rule uniquely matching its own planned `next` version.
+/// Validates that applying every entry's `FileLine` replacements on shared files — both in the
+/// actual sequential release order and in their combined final result — produces non-overlapping
+/// edits and leaves every rule uniquely matching its own planned `next` version.
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-VERSION
 pub fn check_combined_file_edits(entries: Vec<CombinedEntry>) needs { std.sys.Fs } fails { dev.version.Refused } {
@@ -52,27 +55,56 @@ pub fn check_combined_file_edits(entries: Vec<CombinedEntry>) needs { std.sys.Fs
             let rule = Rule { file: display.clone(), before: before.clone(), after: after.clone() }
             let placed = for i in 0..groups.len() {
                 if groups[i].target == target {
-                    groups[i].rules.push((rule.clone(), entry.next.clone()))
+                    groups[i].rules.push((entry.group_index, rule.clone(), entry.next.clone()))
                     break true
                 }
             } else { false }
             if !placed {
-                groups.push(CombinedFileGroup { target, label: display, rules: [(rule, entry.next.clone())] })
+                groups.push(CombinedFileGroup { target, label: display, rules: [(entry.group_index, rule, entry.next.clone())] })
             }
         }
     }
     for group in groups {
         let original = read_text(group.label, group.target)?
-        let edits: Vec<SpanEdit> = []
-        for (rule, next) in group.rules {
+        // 1. Check that spans across all releases do not overlap and the combined result matches every rule.
+        let all_edits: Vec<SpanEdit> = []
+        let step_ids: Vec<u64> = []
+        for (gi, rule, next) in group.rules {
             let found = find_in_text(rule, original)?
-            edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+            all_edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+            if !step_ids.contains(gi) { step_ids.push(gi) }
         }
-        let updated = apply_edits(group.label, original, edits)?
-        for (rule, next) in group.rules {
-            let check = find_in_text(rule, updated)?
+        let combined = apply_edits(group.label, original, all_edits)?
+        for (_, rule, next) in group.rules {
+            let check = find_in_text(rule, combined)?
             if check.version != next {
                 fail refused("combined version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+            }
+        }
+        // 2. Simulate the actual sequential writes in release order so intermediate states cannot
+        // break a later release's rule match or invalidate an earlier release.
+        let current_text = original.clone()
+        for gi in step_ids {
+            let step_edits: Vec<SpanEdit> = []
+            for (r_gi, rule, next) in group.rules {
+                if r_gi != gi { continue }
+                let found = find_in_text(rule, current_text)?
+                step_edits.push(SpanEdit { start: found.start, end: found.end, replacement: next.to_str() })
+            }
+            let next_text = apply_edits(group.label, current_text, step_edits)?
+            for (r_gi, rule, next) in group.rules {
+                if r_gi != gi { continue }
+                let check = find_in_text(rule, next_text)?
+                if check.version != next {
+                    fail refused("sequential version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
+                }
+            }
+            current_text = next_text
+        }
+        for (_, rule, next) in group.rules {
+            let check = find_in_text(rule, current_text)?
+            if check.version != next {
+                fail refused("sequential version updates in ${group.label} leave ${rule.file} at ${check.version} instead of $next")
             }
         }
     }
