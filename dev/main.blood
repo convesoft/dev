@@ -191,6 +191,11 @@ pub fn main() -> u8 {
                     0
                 },
                 .ReleasePublish { args, dry_run } => {
+                    let ws = workspace()?
+                    let groups = dev.release_groups.resolve(ws)?
+                    if groups.len() > 1 || !groups[0].whole_repo {
+                        fail dev.version.Refused { message: "publishing multiple or project-scoped releases requires Phase 2 (after dev-j866ph 1c)" }
+                    }
                     let config = release_config()?
                     match dev.publish.check(config, args)? {
                         .Never => {

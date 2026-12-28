@@ -486,8 +486,8 @@ version = { file = "FILE_VER", line = "{version}" }
         commit("fix: both")
         partial = self.call("release", "apply", "--root", "--project", "p")
         self.assertEqual(partial.returncode, 1, partial.stdout + partial.stderr)
-        self.assertIn("wrote version 1.0.1 for release v{version} (root)", partial.stdout)
-        self.assertIn("earlier releases were already updated", partial.stderr)
+        self.assertEqual(partial.stdout, "")
+        self.assertIn("earlier releases were already updated before release p-v{version} (p) failed: release v{version} (root) (1.0.1)", partial.stderr)
 
         # Failing initial reader names project p.
         write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nread_version = "false"\n')
@@ -523,4 +523,99 @@ version = { file = "FILE_VER", line = "{version}" }
         multi = {r["pattern"]: r for r in self.plan_json()["releases"]}
         self.assertIn("add p", multi["p-v{version}"]["notes"])
         self.assertEqual(multi["p-v{version}"]["next"], "0.1.0")
+
+        # 4. Publishing inside a multi-release project folder is refused until Phase 2 (never touches root).
+        self.assertIn("Phase 2", self.refused("publish", cwd=os.path.join(self.root, "p")))
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-APPLY
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    def test_idle_overlap_partial_cmd_rollback_unverified_rollback_and_doctor_defaults(self):
+        # 1. Idle/unselected release sharing a version file with an active release is refused before writing.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "p/VERSION", line = "{version}" }\n')
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("p/VERSION", "1.0.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        git("tag", "p-v1.0.0")
+        write_file("root.txt", "1\n")
+        commit("feat: root only")
+        # p is idle AND unselected, yet root --root must refuse because it overlaps p's file!
+        self.assertIn("conflict on a version file", self.refused("apply", "--root"))
+        self.assertEqual(pathlib.Path("p/VERSION").read_text(), "1.0.0\n")
+
+        # 2. Partial failure inside a multi-command set_version rolls back the earlier succeeded command.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'echo $1 > VERSION' _ {version}"
+""",
+        )
+        write_file("VERSION", "1.0.0\n")
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+read_version = "cat VERSION"
+set_version = ["sh -c 'echo $1 > VERSION' _ {version}", "sh -c 'test $1 = 1.0.0' _ {version}"]
+""",
+        )
+        commit("chore: multi cmd")
+        partial_cmd = self.call("release", "apply")
+        self.assertEqual(partial_cmd.returncode, 1, partial_cmd.stdout + partial_cmd.stderr)
+        self.assertIn("reverted p: set_version, root: set_version to 1.0.0", partial_cmd.stderr)
+        self.assertEqual(pathlib.Path("VERSION").read_text(), "1.0.0\n")
+        self.assertEqual(pathlib.Path("p/VERSION").read_text(), "1.0.0\n")
+
+        # 3. Rollback writer that exits 0 without downgrading is reported as rollback failure, not reverted.
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+read_version = "cat VERSION"
+set_version = "sh -c 'if [ $1 != 1.0.0 ]; then echo $1 > VERSION; fi' _ {version}"
+""",
+        )
+        write_file(
+            "p/dev.toml",
+            """format = 1
+[release]
+read_version = "cat VERSION"
+set_version = "sh -c 'true {version}'"
+""",
+        )
+        commit("chore: silent rollback")
+        bad_rb = self.call("release", "apply")
+        self.assertEqual(bad_rb.returncode, 2, bad_rb.stdout + bad_rb.stderr)
+        self.assertIn("rollback to 1.0.0 failed for root: set_version (still 1.1.0)", bad_rb.stderr)
+        self.assertNotIn("reverted root: set_version to 1.0.0", bad_rb.stderr)
+
+        # 4. Unsupported publish = { task = ... } fails at plan time (not silently dropped).
+        write_file("VERSION", "1.0.0\n")
+        write_file(
+            "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = { file = "VERSION", line = "{version}" }
+publish = { task = "ship" }
+[task.ship]
+run = "true"
+""",
+        )
+        write_file("p/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        self.assertIn("requires dev-j866ph 1c", self.refused("plan"))
+
+        # 5. Root-only release defaults without any tagged project fail doctor and task calls.
+        write_file("dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n[task]\nt = "echo ok"\n')
+        doc = self.call("doctor")
+        self.assertEqual(doc.returncode, 2, doc.stdout + doc.stderr)
+        self.assertIn("without tag, and no project sets tag", doc.stderr)
+        task_run = self.call("t")
+        self.assertEqual(task_run.returncode, 2, task_run.stdout + task_run.stderr)
+        self.assertIn("without tag, and no project sets tag", task_run.stderr)
 

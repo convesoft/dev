@@ -285,6 +285,7 @@ pub fn load_reachable(found: Found, initial: Vec<str>) -> Workspace needs { std.
     }
     let ws = Workspace { root: found.root.clone(), root_config, projects, all_projects: all_projects.clone(), current: found.current.clone() }
     dev.config.check_workspace_needs(ws, all_projects)?
+    if found.projects.is_empty() { dev.release_groups.validate_workspace(ws)? }
     ws
 }
 
@@ -307,6 +308,7 @@ pub fn load_scope(start: str, only_current: bool) -> Workspace needs { std.sys.E
     }
     let ws = Workspace { root: found.root.clone(), root_config, projects, all_projects: all_projects.clone(), current: found.current.clone() }
     dev.config.check_workspace_needs(ws, all_projects)?
+    dev.release_groups.validate_workspace(ws)?
     ws
 }
 
@@ -381,6 +383,11 @@ pub fn load_for_call(start: str, call: dev.call.Call) -> Workspace needs { std.s
         initial.push(cur.name.clone())
     }
     let ws = load_reachable(found, initial)?
+    // When the root declares [release] without tag (defaults only), validate across all projects
+    // so broken defaults cannot pass `dev <task>` silently.
+    if ws.root_config is .Some(rc) {
+        if rc.release is .Some(rr) && rr.tag.is_none() { return load(start)? }
+    }
     let target_count = call.projects.len() + (if call.root { 1 } else { 0 })
     if explicit && target_count > 1 {
         for variant in effective_variants(ws, call) {

@@ -121,6 +121,9 @@ pub fn steps(config: dev.config.Config, declared: dev.config.Release, work: Work
 // @mara implements REQ-RELEASE-PLAN
 // @mara implements REQ-RELEASE-OWN-VERSION
 pub fn steps_for_group(repo_root: str, group: dev.release_groups.Group, work: Work) -> Vec<dev.plan.Step> fails { dev.version.Refused } {
+    if !group.publish_tasks.is_empty() || group.expected_publish_task.is_some() {
+        fail refused("publish = { task = ... } requires dev-j866ph 1c")
+    }
     let all: Vec<dev.plan.Step> = []
     let tag = tag_step(repo_root, work)
     let tag_idx: Option<u64> = .None

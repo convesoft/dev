@@ -1,13 +1,15 @@
 /// Writes planned versions across one or more release groups in a workspace.
 namespace dev.release
 
-/// One external writer (extension or `set_version` command) executed during `apply_group`, kept
-/// for rollback on a normal failure.
+/// One external writer (extension or individual `set_version` command) executed during
+/// `apply_group`, kept for rollback and post-rollback verification on a normal failure.
 struct WrittenProc {
     dir: str,
     env: Vec<dev.config.Variable>,
     label: str,
     rollback_commands: Vec<dev.config.Command>,
+    verify_read: Vec<dev.config.Command>,
+    verify_label: str,
 }
 
 fn owner_ext_read(repo_root: str, owner: dev.release_groups.VersionOwner, name: str) -> dev.plan.Step {
@@ -22,6 +24,21 @@ fn owner_ext_write(repo_root: str, owner: dev.release_groups.VersionOwner, name:
     step.root = repo_root.clone()
     step.project = owner.project.clone()
     step
+}
+
+/// Whether `group` runs any external writer (`Commands` or `Extension`) during `apply`.
+fn has_external_writer(group: dev.release_groups.Group) -> bool {
+    for owner in group.versions {
+        match owner.spec {
+            .Commands { set, .. } => if !set.is_empty() { return true },
+            .Sources { items } => {
+                for item in items {
+                    if item is .Extension { .. } { return true }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Verifies every version owner in `group` now reads back `expected`.
@@ -103,7 +120,8 @@ fn verify_group_versions(signals: dev.process.Signals, repo_root: str, group: de
 }
 
 /// Rolls back previously updated files, extensions, and `set_version` commands across all owners
-/// in a group after a normal failure (never called after a signal, per REQ-SIGNALS).
+/// in a group after a normal failure (never called after a signal, per REQ-SIGNALS), verifying
+/// that each external writer actually restored `original`.
 fn rollback_group(signals: dev.process.Signals, repo_root: str, written_procs: Vec<WrittenProc>, committed_files: Vec<dev.version_file.PendingWrite>, original: semver.Version) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
     let failed_files = dev.version_file.rollback_writes(committed_files)
     let reverted_procs: Vec<str> = []
@@ -123,10 +141,40 @@ fn rollback_group(signals: dev.process.Signals, repo_root: str, written_procs: V
             cancelled = .Some((sig, status, ended.interrupted))
             break
         }
-        if ended.status == 0 {
-            reverted_procs.push(item.label.clone())
-        } else {
+        if ended.status != 0 {
             failed_procs.push(item.label.clone())
+            continue
+        }
+        // Confirm the rollback writer actually restored `original` instead of silently ignoring a downgrade.
+        let read_step = dev.plan.own(item.dir, "read_version", item.verify_read, item.env)
+        read_step.root = repo_root.clone()
+        let (r_ended, out) = capture_stdout(signals, read_step) catch {
+            dev.version.Refused { .. } => {
+                failed_procs.push("${item.label} (could not verify)")
+                continue
+            }
+        }
+        if r_ended.stopped_by is .Some(sig) {
+            failed_procs.push(item.label.clone())
+            for rem in 0..i { failed_procs.push(written_procs[rem].label.clone()) }
+            let status = if r_ended.status == 0 { 128 + sig.to_u8() } else { r_ended.status }
+            cancelled = .Some((sig, status, r_ended.interrupted))
+            break
+        }
+        if r_ended.status != 0 {
+            failed_procs.push("${item.label} (could not verify)")
+            continue
+        }
+        let read_back = version_in(item.verify_label, out) catch {
+            dev.version.Refused { .. } => {
+                failed_procs.push("${item.label} (unreadable version)")
+                continue
+            }
+        }
+        if read_back == original {
+            if !reverted_procs.contains(item.label) { reverted_procs.push(item.label.clone()) }
+        } else {
+            failed_procs.push("${item.label} (still $read_back)")
         }
     }
     if !reverted_procs.is_empty() {
@@ -167,31 +215,44 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
     let touched_labels: Vec<str> = []
     for owner in group.versions {
         match owner.spec {
-            .Commands { set, .. } => {
-                let step = dev.plan.own(owner.dir, "set_version", with_version(set, release.version), owner.env)
-                step.root = repo_root.clone()
-                step.project = owner.project.clone()
+            .Commands { read, set } => {
                 let label = owner_source_label(owner, "set_version", qualified)
-                let ended = run_apply_step(signals, step)
-                if ended.stopped_by is .Some(sig) {
-                    let touched = touched_labels.clone()
-                    touched.push(label.clone())
-                    let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
-                    finish_cancelled(signals, status, ended.interrupted, touched, release.version)?
+                let read_label = owner_source_label(owner, "read_version", qualified)
+                let next_cmds = with_version(set, release.version)
+                let back_cmds = with_version(set, release.current)
+                for ci in 0..next_cmds.len() {
+                    let step = dev.plan.own(owner.dir, "set_version", [next_cmds[ci].clone()], owner.env)
+                    step.root = repo_root.clone()
+                    step.project = owner.project.clone()
+                    let ended = run_apply_step(signals, step)
+                    if ended.stopped_by is .Some(sig) {
+                        let touched = touched_labels.clone()
+                        if !touched.contains(label) { touched.push(label.clone()) }
+                        let status = if ended.status == 0 { 128 + sig.to_u8() } else { ended.status }
+                        finish_cancelled(signals, status, ended.interrupted, touched, release.version)?
+                    }
+                    if ended.status != 0 {
+                        std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status}")
+                        rollback_group(signals, repo_root, written_procs, [], release.current)?
+                        fail dev.execute.Stopped { status: ended.status }
+                    }
+                    written_procs.push(WrittenProc {
+                        dir: owner.dir.clone(),
+                        env: owner.env.clone(),
+                        label: label.clone(),
+                        rollback_commands: [back_cmds[ci].clone()],
+                        verify_read: read.clone(),
+                        verify_label: read_label.clone(),
+                    })
+                    if !touched_labels.contains(label) { touched_labels.push(label.clone()) }
                 }
-                if ended.status != 0 {
-                    std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: failed with status ${ended.status}")
-                    rollback_group(signals, repo_root, written_procs, [], release.current)?
-                    fail dev.execute.Stopped { status: ended.status }
-                }
-                written_procs.push(WrittenProc { dir: owner.dir.clone(), env: owner.env.clone(), label: label.clone(), rollback_commands: with_version(set, release.current) })
-                touched_labels.push(label)
             }
             .Sources { items } => {
                 for item in items {
                     let .Extension { name } = item else { continue }
                     let step = owner_ext_write(repo_root, owner, name, release.version)
                     let label = owner_source_label(owner, "extension $name", qualified)
+                    let read_label = owner_source_label(owner, "dev-$name version", qualified)
                     let ended = run_apply_step(signals, step)
                     if ended.stopped_by is .Some(sig) {
                         let touched = touched_labels.clone()
@@ -209,6 +270,8 @@ pub fn apply_group(repo_root: str, group: dev.release_groups.Group, release: Rel
                         env: owner.env.clone(),
                         label: label.clone(),
                         rollback_commands: [dev.config.Command { words: ["dev-$name", "version", release.current.to_str()] }],
+                        verify_read: [dev.config.Command { words: ["dev-$name", "version"] }],
+                        verify_label: read_label,
                     })
                     touched_labels.push(label)
                 }
@@ -289,9 +352,12 @@ pub fn show_apply_workspace(wp: WorkspacePlan) -> str {
     std.text.join(blocks, "\n\n")
 }
 
-/// Executes `apply` across every selected release in `wp`, reporting completed releases immediately,
-/// naming earlier updated releases if a later release fails, and re-verifying all applied releases
-/// when several ran so one release cannot silently overwrite another.
+/// Executes `apply` across every selected release in `wp`.
+///
+/// When external writers (extensions or `set_version` commands) run in a multi-release workspace,
+/// snapshots unselected and idle releases before writing and verifies after writing that no
+/// other release was mutated as a side effect (for example via workspace version inheritance)
+/// before reporting success.
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-OWN-VERSION
 pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs, std.sys.IoError } {
@@ -304,6 +370,29 @@ pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, s
         apply_group(repo_root, wp.items[0].group, release)?
         std.sys.Stdio.write_out("wrote version ${release.version}\n")?
         return
+    }
+    let any_external = false
+    let active_indices: Vec<u64> = []
+    for k in 0..wp.items.len() {
+        if wp.items[k].plan.outcome is .Next { .. } {
+            active_indices.push(wp.selected_indices[k])
+            if has_external_writer(wp.items[k].group) { any_external = true }
+        }
+    }
+    // Snapshot every other (unselected or idle) release when an external writer will run in a
+    // multi-release repo so side-effect bumps (such as Cargo workspace.package inheritance) are caught.
+    let bystanders: Vec<(dev.release_groups.Group, semver.Version)> = []
+    if wp.all_groups.len() > 1 && any_external {
+        for idx in 0..wp.all_groups.len() {
+            if active_indices.contains(idx) { continue }
+            let other = wp.all_groups[idx].clone()
+            let ver = current_for_group(repo_root, other) catch {
+                dev.version.Refused { .. } => continue,
+                dev.execute.Stopped { status } => if status >= 128 { fail dev.execute.Stopped { status } } else { continue },
+                dev.process.NoProcfs {} => fail dev.process.NoProcfs {},
+            }
+            bystanders.push((other, ver))
+        }
     }
     let applied: Vec<(dev.release_groups.Group, Release, str)> = []
     for item in wp.items {
@@ -321,18 +410,34 @@ pub fn apply_workspace(repo_root: str, wp: WorkspacePlan) needs { std.sys.Env, s
                         fail e
                     }
                 }
-                std.sys.Stdio.write_out("wrote version ${release.version} for $heading\n")?
                 applied.push((item.group.clone(), release.clone(), heading))
             }
         }
     }
-    if applied.len() > 1 {
-        // Re-verify all applied releases together so a later command/extension cannot silently overwrite an earlier release.
+    let done = ["$h (${r.version})" for (_, r, h) in applied]
+    if any_external && applied.len() > 1 {
+        // Re-verify earlier applied releases if any later external writer ran.
         for (group, release, heading) in applied {
             let found = current_for_group(repo_root, group)?
             if found != release.version {
+                std.sys.Stdio.eprintln("dev: releases already updated on disk: ${std.text.join(done, ", ")}; check git diff")
                 fail refused("$heading no longer has version ${release.version} (found $found); another release may have overwritten its manifest. Check git diff")
             }
         }
+    }
+    for (other, before) in bystanders {
+        let after = current_for_group(repo_root, other) catch {
+            e => {
+                std.sys.Stdio.eprintln("dev: releases already updated on disk: ${std.text.join(done, ", ")}; check git diff")
+                fail e
+            }
+        }
+        if after != before {
+            std.sys.Stdio.eprintln("dev: releases already updated on disk: ${std.text.join(done, ", ")}; check git diff")
+            fail refused("updating ${std.text.join(done, ", ")} also changed ${dev.release_groups.header(other)} from $before to $after; give them independent manifests or the same tag. Check git diff")
+        }
+    }
+    for (_, release, heading) in applied {
+        std.sys.Stdio.write_out("wrote version ${release.version} for $heading\n")?
     }
 }

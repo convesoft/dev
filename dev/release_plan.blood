@@ -12,6 +12,8 @@ pub struct GroupPlan {
 /// byte-for-byte single-release output.
 pub struct WorkspacePlan {
     pub single_repo: bool,
+    pub all_groups: Vec<dev.release_groups.Group>,
+    pub selected_indices: Vec<u64>,
     pub items: Vec<GroupPlan>,
 }
 
@@ -264,31 +266,47 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
     }
 }
 
-/// Checks that no two distinct releases being written match the same version text or run the same
-/// extension in the same directory.
-fn check_cross_group_writes(items: Vec<GroupPlan>) needs { std.sys.Fs } fails { dev.version.Refused } {
-    if items.len() <= 1 { return }
-    let combined_files: Vec<dev.version_file.ScopedSources> = []
-    let ext_owners: Vec<(str, str, str)> = []
-    for item in items {
-        if !(item.plan.outcome is .Next { .. }) { continue }
-        let heading = dev.release_groups.header(item.group)
-        for s in scoped_file_sources(item.group) { combined_files.push(s.clone()) }
-        for owner in item.group.versions {
-            let .Sources { items: sources } = owner.spec else { continue }
-            for src in sources {
-                let .Extension { name } = src else { continue }
-                for (prev_dir, prev_ext, prev_heading) in ext_owners {
-                    if prev_dir == owner.dir && prev_ext == name && prev_heading != heading {
-                        fail refused("$prev_heading and $heading both update extension $name in ${owner.dir}. Give them the same tag or separate version sources")
+/// Checks that no release being written overlaps file-line spans or `(dir, extension)` pairs with
+/// ANY other release group in `all_groups` (including idle and unselected groups).
+fn check_cross_group_writes(all_groups: Vec<dev.release_groups.Group>, selected_indices: Vec<u64>, items: Vec<GroupPlan>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    if all_groups.len() <= 1 { return }
+    let active_indices: Vec<u64> = []
+    for k in 0..items.len() {
+        if items[k].plan.outcome is .Next { .. } { active_indices.push(selected_indices[k]) }
+    }
+    if active_indices.is_empty() { return }
+    for active_idx in active_indices {
+        let active = all_groups[active_idx].clone()
+        let active_heading = dev.release_groups.header(active)
+        let active_files = scoped_file_sources(active)
+        for other_idx in 0..all_groups.len() {
+            if other_idx == active_idx { continue }
+            let other = all_groups[other_idx].clone()
+            let other_heading = dev.release_groups.header(other)
+            let combined: Vec<dev.version_file.ScopedSources> = []
+            for s in active_files { combined.push(s.clone()) }
+            for s in scoped_file_sources(other) { combined.push(s.clone()) }
+            if !combined.is_empty() {
+                let _ = dev.version_file.check_scoped_versions(combined) catch {
+                    dev.version.Refused { message } => fail refused("$active_heading and $other_heading conflict on a version file: $message. Give them separate version files or the same tag")
+                }
+            }
+            for ao in active.versions {
+                let .Sources { items: asrcs } = ao.spec else { continue }
+                for asrc in asrcs {
+                    let .Extension { name: aext } = asrc else { continue }
+                    for oo in other.versions {
+                        let .Sources { items: osrcs } = oo.spec else { continue }
+                        for osrc in osrcs {
+                            let .Extension { name: oext } = osrc else { continue }
+                            if ao.dir == oo.dir && aext == oext {
+                                fail refused("$active_heading and $other_heading both use extension $aext in ${ao.dir}. Give them the same tag or separate version sources")
+                            }
+                        }
                     }
                 }
-                ext_owners.push((owner.dir.clone(), name.clone(), heading.clone()))
             }
         }
-    }
-    if !combined_files.is_empty() {
-        let _ = dev.version_file.check_scoped_versions(combined_files)?
     }
 }
 
@@ -308,11 +326,11 @@ pub fn plan_workspace(workspace: dev.projects.Workspace, selection: dev.release_
         let g = groups[idx].clone()
         items.push(GroupPlan { group: g.clone(), plan: plan_group(workspace, g, want, writes)? })
     }
-    if writes { check_cross_group_writes(items)? }
+    if writes { check_cross_group_writes(groups, selected, items)? }
     // A single-release repository keeps classic text/JSON output from any working directory unless
     // `--project` or `--root` explicitly asked for scoped output.
     let single_repo = groups.len() == 1 && groups[0].whole_repo && selection.projects.is_empty() && !selection.root
-    WorkspacePlan { single_repo, items }
+    WorkspacePlan { single_repo, all_groups: groups, selected_indices: selected, items }
 }
 
 /// Renders `wp` as human-readable text. Single-release repositories get the exact classic format.
