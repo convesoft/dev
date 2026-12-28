@@ -44,7 +44,7 @@ A variant's `run` replaces the task's command together with the task's `args`. T
 
 <a id="01MAT5N01P9QHK8QJ9HN9Y1KQS"></a>
 
-### Run the named variants in turn
+### Run each of the named variants
 
 | Type | Requirement |
 | --- | --- |
@@ -53,7 +53,7 @@ A variant's `run` replaces the task's command together with the task's `args`. T
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-`--variant release,wasm32` runs those variants one after the other. A failure does not stop the others. `dev` lists every result and exits with 1 if one failed. An unknown variant is an error that lists the known ones. Without `--variant`, the plain task runs.
+`--variant release,wasm32` runs those variants [side by side](task-order.mara.md#01MAT5N01PZQ1D5SDEXRZ1QV15) where their weight allows it. A failure does not stop the others. `dev` lists every result and exits with 1 if one failed. An unknown variant is an error that lists the known ones. Without `--variant`, the plain task runs.
 
 ---
 

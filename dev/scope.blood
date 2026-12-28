@@ -38,11 +38,29 @@ pub struct Limit { pub slice: str, pub property: str, pub file: str, pub value: 
 @derive(std.Eq, std.Show)
 pub struct Scope { pub parent: str, pub slice: str, pub description: str, pub limits: Vec<Limit> }
 
-/// What a call of `dev` already said. After `without`, it does not ask systemd again.
+/// What a call of `dev` already said. After `without`, it does not ask systemd again. With `place`,
+/// one of several steps runs there, and the process that started it tells the user.
 @derive(Copy)
-pub struct Told { priv without: bool, priv limits: bool }
+pub struct Told { priv without: bool, priv limits: bool, priv place: Option<dev.output.Place> }
 
-pub fn Told.nothing() -> Told { Told { without: false, limits: false } }
+pub fn Told.nothing() -> Told { Told { without: false, limits: false, place: .None } }
+
+/// The same for a step that runs at `place`.
+pub fn Told.at(told: Told, place: dev.output.Place) -> Told { Told { place: .Some(place), ..told } }
+
+/// Notes that commands run without a scope from now on. True if nobody said so yet.
+pub fn Told.give_up(mut told: Told) -> bool {
+    let first = !told.without
+    told.without = true
+    first
+}
+
+/// Notes that some limits are not set. True if nobody said so yet.
+pub fn Told.miss_limits(mut told: Told) -> bool {
+    let first = !told.limits
+    told.limits = true
+    first
+}
 
 /// The command cannot get a scope.
 struct Refused { why: str }
@@ -339,9 +357,9 @@ pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Sc
         try {
             let problems = apply(signals, command.cwd, scope, enter(signals, command.cwd, scope, waiting.pid)?)?
             waiting.release()
-            if !problems.is_empty() && !told.limits {
-                told.limits = true
-                std.sys.Stdio.eprintln("dev: some limits are not set: ${std.text.join(problems, "; ")}")
+            if !problems.is_empty() && told.miss_limits() {
+                let message = "some limits are not set: ${std.text.join(problems, "; ")}"
+                if told.place is .Some(place) { place.miss_limits(message) } else { std.sys.Stdio.eprintln("dev: $message") }
             }
             .Some(Begun { leader: waiting.pid, stopped_by: .None })
         } catch {
@@ -353,8 +371,10 @@ pub fn begin(signals: dev.process.Signals, command: dev.process.Start, scope: Sc
         }
     } catch {
         Refused { why } => {
-            told.without = true
-            std.sys.Stdio.eprintln("dev: $why. This runs outside a systemd scope, so the limits of the machine do not hold")
+            if told.give_up() {
+                let message = "$why. This runs outside a systemd scope, so the limits of the machine do not hold"
+                if told.place is .Some(place) { place.miss_scope(message) } else { std.sys.Stdio.eprintln("dev: $message") }
+            }
             .None
         }
         _ => ?,

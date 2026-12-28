@@ -1,0 +1,417 @@
+/// Keeps the output of steps that run side by side, and prints that of each one as a block.
+///
+/// - Each step writes into pipes. `dev` moves what is in them into files without a name, so no step waits
+///   and the memory does not fill. A file as the output would not do: a script that opens `/dev/stderr`
+///   for writing would empty it.
+/// - `dev` itself never writes for the user, because that can take as long as a reader wants, and the system
+///   cannot say so beforehand. `print_text` and `Lane.print` run in a process that writes one thing and
+///   ends. There is only one at a time, so nothing gets into a block.
+/// - The process that runs a step tells `dev` in the pipe `news` what happens.
+/// - What a step leaves running can still hold its pipes. Without a reader, it would end at its next
+///   message. So `dev` goes on reading, and at its end it leaves a process that does.
+namespace dev.output
+
+const F_GETPIPE_SZ: i32 = 1032
+const F_SETFL: i32 = 4
+const TIOCGDEV: u64 = 0x80045432
+const TIOCGPTN: u64 = 0x80045430
+/// More than any number of a device.
+const OFFERED: u64 = 0x1_0000_0000
+const EINTR: i32 = 4
+const EAGAIN: i32 = 11
+const SIGPIPE: i32 = 13
+const SIGXFSZ: i32 = 25
+const IGNORE: u64 = 1
+pub const PART: u64 = 65_536
+
+/// Opens the file `path`. The result is above the standard ones, because `fill` ran.
+fn open(path: str, flags: i32) -> i32 needs { dev.process.Libc } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        dev.process.Libc.open(std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }, flags | std.os.O_CLOEXEC, 0o600)?
+    }
+}
+
+/// Opens `/dev/null` in place of each standard stream that the caller closed. Otherwise a pipe could get
+/// its number.
+fn fill() needs { dev.process.Libc } fails { std.os.Errno } {
+    loop {
+        let fd = dev.process.Libc.open(c"/dev/null", std.os.O_RDWR, 0)?
+        if fd > dev.process.STDERR {
+            dev.process.close(fd)
+            return
+        }
+    }
+}
+
+/// Writes all of `bytes`, also if another program made the terminal answer at once.
+fn write(fd: i32, bytes: [u8]) needs { dev.process.Libc } fails { std.os.Errno } {
+    let from: u64 = 0
+    while from < bytes.len() {
+        let wrote: i64 = dev.process.Libc.write(fd, bytes[from..bytes.len()]) catch { std.os.Errno { code } => {
+            if code != EAGAIN && code != EINTR { fail std.os.Errno { code } }
+            if code == EAGAIN { let _ = wait([fd], std.os.POLLOUT, -1) }
+            0
+        } }
+        from += wrote.to_u64()
+    }
+}
+
+/// Waits until one of `fds` is ready for `events`, at most `ms` milliseconds unless that is negative, and
+/// returns for each whether it is. A negative one never is. The system refuses a longer list than the limit
+/// for open files, so it gets only the others.
+pub fn wait(fds: Vec<i32>, events: i16, ms: i32) -> Vec<bool> needs { dev.process.Libc } {
+    let asked: Vec<std.os.PollFd> = []
+    for fd in fds { if fd >= 0 { asked.push(std.os.PollFd { fd, events, revents: 0 }) } }
+    let _: i32 = dev.process.Libc.poll(mut asked.slice_mut(0, asked.len()), ms) ?? 0
+    let ready: Vec<bool> = []
+    let next: u64 = 0
+    for fd in fds {
+        ready.push(fd >= 0 && asked[next].revents != 0)
+        if fd >= 0 { next += 1 }
+    }
+    ready
+}
+
+/// What a message in `news` is about: the step, the whole call, so that the user reads it only once, or
+/// a signal, and whether it reached a command.
+const OF_STEP: u8 = 's'
+const NO_SCOPE: u8 = 'o'
+const NO_LIMITS: u8 = 'l'
+const SIGNAL: u8 = 'k'
+const REACHED: u8 = 'r'
+
+/// Where one of several steps runs: the process `call` started it, and `news` leads there.
+@derive(Copy)
+pub struct Place { pub call: i32, priv news: i32 }
+
+fn Place.send(p: Place, kind: u8, message: str) needs { dev.process.Libc } {
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    line.push_byte(kind)
+    line.push_str(message.replace("\n", " "))
+    line.push_byte('\n')
+    write(p.news, line.view_of()) ?? ()
+}
+
+/// Tells the user at once what happens to the step.
+pub fn Place.say(p: Place, message: str) needs { dev.process.Libc } { p.send(OF_STEP, message) }
+
+/// Tells the user, once for the whole call, that commands run without a scope.
+pub fn Place.miss_scope(p: Place, message: str) needs { dev.process.Libc } { p.send(NO_SCOPE, message) }
+
+/// The same for limits that are not set.
+pub fn Place.miss_limits(p: Place, message: str) needs { dev.process.Libc } { p.send(NO_LIMITS, message) }
+
+/// Notes that `signal` arrived until the step ended. Only the process that runs the step knows this for
+/// sure: `dev` can learn of the signal and of the end of the step at the same time.
+pub fn Place.note_signal(p: Place, signal: i32) needs { dev.process.Libc } { p.send(SIGNAL, "$signal") }
+
+/// Notes that a signal reached a command of the step.
+pub fn Place.note_reached(p: Place) needs { dev.process.Libc } { p.send(REACHED, "") }
+
+/// What the process of a step told.
+pub enum News { OfStep { text: str }, NoScope { text: str }, NoLimits { text: str } }
+
+/// What tells the terminal behind `fd` from others, or 0 if it is none. `/dev/tty` is another name for a
+/// terminal, and all programs that offer one hold the same `/dev/ptmx`, so a file does not tell.
+fn terminal_of(fd: i32) -> u64 needs { dev.process.Libc } {
+    let device = dev.process.Device { number: 0 }
+    // What goes to the side of such a program is input for the terminal, so it is a place of its own.
+    if (try dev.process.Libc.ioctl(fd, TIOCGPTN, mut device)) is .Ok(_) { return OFFERED + device.number.to_u64() }
+    let _: i32 = dev.process.Libc.ioctl(fd, TIOCGDEV, mut device) ?? 0
+    device.number.to_u64()
+}
+
+/// Whether both outputs of `dev` lead to the same place, such as a terminal.
+fn is_together() -> bool needs { std.sys.Fs, dev.process.Libc } {
+    let terminal = terminal_of(dev.process.STDOUT)
+    if terminal != 0 { return terminal == terminal_of(dev.process.STDERR) }
+    let .Ok(out) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/1"))) else { return false }
+    let .Ok(err) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/2"))) else { return false }
+    out.dev == err.dev && out.inode == err.inode
+}
+
+/// Prepares the outputs of `dev` for a call with several steps, before the first pipe. Returns whether both
+/// lead to the same place. They are one from then on.
+///
+/// The caller can have opened a file twice, as in `>log 2>log`. Each output then has a position of its own,
+/// so what goes to one would overwrite what went to the other.
+pub fn prepare() -> bool needs { std.sys.Fs, dev.process.Libc } fails { std.os.Errno } {
+    fill()?
+    let together = is_together()
+    if together { let _: i32 = dev.process.Libc.dup2(dev.process.STDERR, dev.process.STDOUT) ?? 0 }
+    together
+}
+
+const NO_PIPE: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
+
+/// A pipe that `dev` reads without waiting.
+fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
+    let ends = NO_PIPE
+    let _ = std.sys.ProcSys.pipe2(mut ends, std.os.O_CLOEXEC)?
+    let _: i32 = dev.process.Libc.fcntl(ends.read, F_SETFL, std.os.O_NONBLOCK) ?? 0
+    ends
+}
+
+/// The sides of the pipes that belong to the step. Without `err`, both outputs go to `out`.
+@derive(Copy)
+pub struct Ends { priv out: i32, priv err: i32, priv news: i32 }
+
+pub fn Ends.close(e: Ends) needs { dev.process.Libc } { for fd in [e.out, e.err, e.news] { dev.process.close(fd) } }
+
+/// The place of the step that the process `call` started.
+pub fn Ends.place(e: Ends, call: i32) -> Place { Place { call, news: e.news } }
+
+/// In the process that runs the step: gives it the pipes and an empty input.
+pub fn Ends.enter(e: Ends) needs { dev.process.Libc } fails { std.os.Errno } {
+    let _ = dev.process.Libc.dup2(open("/dev/null", std.os.O_RDONLY)?, 0)?
+    let _ = dev.process.Libc.dup2(e.out, dev.process.STDOUT)?
+    let _ = dev.process.Libc.dup2(if e.err < 0 { e.out } else { e.err }, dev.process.STDERR)?
+    for fd in [e.out, e.err] { dev.process.close(fd) }
+}
+
+/// One output of a step: `from` is its pipe until everyone closed it, and `file` holds `len` bytes.
+/// `lost` is the error after which nothing more was kept.
+@derive(Copy)
+struct Kept { from: i32, file: i32, len: u64, lost: i32 }
+
+const NOTHING: Kept = Kept { from: -1, file: -1, len: 0, lost: 0 }
+
+/// A new file that only this process can find. It is on a disk if possible, because it can get large.
+fn nameless() -> i32 needs { std.sys.Env, std.sys.Fs, dev.process.Libc } fails { std.os.Errno } {
+    let name = "dev-output-${dev.process.Libc.getpid()}-${std.perf.now_ns()}"
+    for dir in [std.sys.Env.var("TMPDIR") ?? "", "/var/tmp", "/tmp"] {
+        if !dir.starts_with("/") { continue }
+        let path = std.path.join(dir, name)
+        let file: i32 = open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL) ?? -1
+        if file < 0 { continue }
+        std.sys.Fs.remove(path) ?? ()
+        return file
+    }
+    dev.process.Libc.memfd_create(c"dev-output", dev.process.MFD_CLOEXEC)?
+}
+
+/// Adds `bytes` to the file.
+fn Kept.add(mut k: Kept, bytes: [u8]) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if k.lost != 0 { return }
+    // A file can get too large for the limit of the caller. That must not end `dev`, but it can end the
+    // commands, so they do not inherit this.
+    let before = std.sys.ProcSys.signal(SIGXFSZ, IGNORE)
+    try {
+        if k.file < 0 { k.file = nameless()? }
+        write(k.file, bytes)?
+        k.len += bytes.len()
+    } catch { std.os.Errno { code } => k.lost = code }
+    let _ = std.sys.ProcSys.signal(SIGXFSZ, before)
+}
+
+/// Reads at most `most` bytes that are in the pipe, and adds them to the file if they `count`. Returns how
+/// many there were.
+fn Kept.take(mut k: Kept, mut part: Vec<u8>, most: u64, count: bool) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if k.from < 0 { return 0 }
+    let got: i64 = dev.process.Libc.read(k.from, mut part.slice_mut(0, std.num.min(most, PART))) catch { std.os.Errno { code } => {
+        if code == EAGAIN || code == EINTR { return 0 }
+        0
+    } }
+    if got <= 0 {
+        dev.process.close(k.from)
+        k.from = -1
+        return 0
+    }
+    if count { k.add(part.view_of()[0..got.to_u64()]) }
+    got.to_u64()
+}
+
+/// Takes everything that is in the pipe now. What still runs can write on for ever.
+fn Kept.take_rest(mut k: Kept, mut part: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if k.from < 0 { return }
+    let left: u64 = (dev.process.Libc.fcntl(k.from, F_GETPIPE_SZ, 0) ?? 1_048_576).to_u64()
+    while left > 0 {
+        let count = k.take(mut part, left, true)
+        if count == 0 { return }
+        left -= count
+    }
+}
+
+/// Prints what is in the file to `to`. Returns the last byte.
+fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Libc } fails { std.os.Errno } {
+    let at: u64 = 0
+    let last: u8 = '\n'
+    while at < k.len {
+        let got: i64 = dev.process.Libc.pread(k.file, mut part.slice_mut(0, std.num.min(k.len - at, PART)), at.to_i64())?
+        // A write that failed can have left less than a whole part.
+        if got <= 0 { break }
+        let count = got.to_u64()
+        write(to, part.view_of()[0..count])?
+        last = part[count - 1]
+        at += count
+    }
+    last
+}
+
+/// What `dev` keeps of one step. With `together`, both outputs are in `out`.
+pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool }
+
+/// The lane of a step that did not start.
+pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false } }
+
+/// Opens the pipes of a step.
+pub fn Lane.new(together: bool) -> (Lane, Ends) needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
+    let lane = Lane { together, ..Lane.none() }
+    let ends = Ends { out: -1, err: -1, news: -1 }
+    errdefer {
+        lane.close()
+        ends.close()
+    }
+    let out = pipe()?
+    lane.out.from = out.read
+    ends.out = out.write
+    if !together {
+        let err = pipe()?
+        lane.err.from = err.read
+        ends.err = err.write
+    }
+    let news = pipe()?
+    lane.news = news.read
+    ends.news = news.write
+    (lane, ends)
+}
+
+/// The pipes to wait for, in the order of `read`. A negative one is closed.
+pub fn Lane.pipes(l: Lane) -> [i32; 3] { [l.out.from, l.err.from, l.news] }
+
+/// Closes the pipes of the step.
+pub fn Lane.close(mut l: Lane) needs { dev.process.Libc } {
+    for fd in l.pipes() { dev.process.close(fd) }
+    l.out.from = -1
+    l.err.from = -1
+    l.news = -1
+}
+
+/// Reads once from each pipe that is `ready`, and returns what the process of the step told.
+pub fn Lane.read(mut l: Lane, ready: [bool; 3], mut part: Vec<u8>) -> Vec<News> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if ready[0] { let _ = l.out.take(mut part, PART, !l.has_ended) }
+    if ready[1] { let _ = l.err.take(mut part, PART, !l.has_ended) }
+    if ready[2] { let _ = l.hear(mut part) }
+    l.understand()
+}
+
+/// Reads once from `news`. Returns whether there was something.
+fn Lane.hear(mut l: Lane, mut part: Vec<u8>) -> bool needs { dev.process.Libc } {
+    if l.news < 0 { return false }
+    let got: i64 = dev.process.Libc.read(l.news, mut part.slice_mut(0, PART)) catch { std.os.Errno { code } => if code == EAGAIN || code == EINTR { return false } else { 0 } }
+    if got <= 0 {
+        dev.process.close(l.news)
+        l.news = -1
+        return false
+    }
+    for i in 0..got.to_u64() { l.heard.push(part[i]) }
+    true
+}
+
+/// Takes the whole lines out of what was heard.
+fn Lane.understand(mut l: Lane) -> Vec<News> {
+    let found: Vec<News> = []
+    let from: u64 = 0
+    for i in 0..l.heard.len() {
+        if l.heard[i] != '\n' { continue }
+        let kind = l.heard[from]
+        let text = std.text.from_utf8_slice(l.heard.view_of()[std.num.min(from + 1, i)..i]) ?? ""
+        from = i + 1
+        if kind == SIGNAL { l.signal = (std.num.parse_i64(text) ?? 0).to_u8() }
+        l.reached = l.reached || kind == REACHED
+        if kind == OF_STEP { found.push(.OfStep { text }) } else if kind == NO_SCOPE { found.push(.NoScope { text }) } else if kind == NO_LIMITS { found.push(.NoLimits { text }) }
+    }
+    l.heard = l.heard.slice(from, l.heard.len())
+    found
+}
+
+/// Takes the rest after the end of the process that ran the step. Everything that the step wrote is in the
+/// pipes now. `dev` only drops what comes later.
+pub fn Lane.end(mut l: Lane, mut part: Vec<u8>) -> Vec<News> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    while l.hear(mut part) {}
+    dev.process.close(l.news)
+    l.news = -1
+    l.out.take_rest(mut part)
+    l.err.take_rest(mut part)
+    l.has_ended = true
+    l.understand()
+}
+
+/// Whether there is nothing to print.
+pub fn Lane.is_silent(l: Lane) -> bool { l.out.len == 0 && l.err.len == 0 && l.out.lost == 0 && l.err.lost == 0 }
+
+/// Gives the disk space back.
+pub fn Lane.forget(mut l: Lane) needs { dev.process.Libc } {
+    for file in [l.out.file, l.err.file] { dev.process.close(file) }
+    l.out.file = -1
+    l.err.file = -1
+}
+
+/// In a process of its own: makes an error of what would end it, so that it can tell.
+fn survive() needs { std.sys.ProcSys } { for sig in [SIGPIPE, SIGXFSZ] { let _ = std.sys.ProcSys.signal(sig, IGNORE) } }
+
+/// In a process of its own: prints lines of `dev`. If nobody can read them, nobody can be told either.
+pub fn print_text(text: std.bytes.Bytes) needs { std.sys.ProcSys, dev.process.Libc } {
+    survive()
+    write(dev.process.STDERR, text.view_of()) ?? ()
+}
+
+/// In a process of its own: prints the block of the step `name`. Returns false if the user does not get all
+/// of it.
+// @mara implements REQ-PARALLEL-STEPS
+pub fn Lane.print(l: Lane, name: str) -> bool needs { std.sys.ProcSys, dev.process.Libc } {
+    survive()
+    let part: Vec<u8> = Vec.filled(PART, 0u8)
+    // The two outputs can lead to different places. If one is lost, the user still gets the other.
+    let failed: i32 = 0
+    let last: u8 = '\n'
+    try {
+        // On the way to a file or another program, the output stays without a word of `dev`.
+        if (if l.together { l.out.len } else { l.err.len }) > 0 { write(dev.process.STDERR, std.bytes.of_str("dev: $name: output:\n"))? }
+        last = l.err.print(dev.process.STDERR, mut part)?
+    } catch { std.os.Errno { code } => failed = code }
+    try {
+        let end = l.out.print(dev.process.STDOUT, mut part)?
+        if l.together { last = end }
+    } catch { std.os.Errno { code } => failed = code }
+    if last != '\n' { write(dev.process.STDERR, std.bytes.of_str("\n")) catch { std.os.Errno { code } => failed = code } }
+    let problems: Vec<str> = []
+    if failed != 0 { problems.push("cannot print its output (error $failed)") }
+    for lost in [l.out.lost, l.err.lost] { if lost != 0 { problems.push("the end of its output is missing, because dev cannot keep it (error $lost)") } }
+    for problem in problems { write(dev.process.STDERR, std.bytes.of_str("dev: $name: $problem\n")) ?? () }
+    problems.is_empty()
+}
+
+/// Leaves a process that reads and drops what comes from `pipes` until everyone closed them. Returns false if
+/// the system has no process left.
+// @mara implements ADR-ONE-PRINTER
+pub fn read_on(signals: dev.process.Signals, pipes: Vec<i32>) -> bool needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    let child: i32 = dev.process.Libc.fork() ?? -1
+    if child != 0 { return child > 0 }
+    // Ctrl-C and the end of the terminal can spare those that write, so they must spare this one too.
+    let _ = dev.process.Libc.setsid()
+    dev.process.unwatch(signals)
+    // It must keep nothing open for which the caller of `dev` waits, nor a directory.
+    let open = pipes.clone()
+    let _: i32 = dev.process.Libc.chdir(c"/") ?? 0
+    for entry in std.sys.Fs.list("/proc/self/fd") ?? [] {
+        let fd: i32 = (std.num.parse_i64(entry.name) ?? -1).to_i32()
+        if !open.contains(fd) { dev.process.close(fd) }
+    }
+    let part: Vec<u8> = Vec.filled(PART, 0u8)
+    let left = open.len()
+    while left > 0 {
+        let ready = wait(open, std.os.POLLIN, -1)
+        for i in 0..open.len() {
+            if !ready[i] { continue }
+            let got: i64 = dev.process.Libc.read(open[i], mut part.slice_mut(0, PART)) catch { std.os.Errno { code } => if code == EAGAIN || code == EINTR { 1 } else { 0 } }
+            if got <= 0 {
+                dev.process.close(open[i])
+                open[i] = -1
+                left -= 1
+            }
+        }
+    }
+    dev.process.Libc.exit(0)
+    false
+}

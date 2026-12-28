@@ -11,6 +11,11 @@ pub struct SigInfo { signo: i32, errno: i32, code: i32, pad: i32, rest: [u64; 14
 @repr(C)
 pub struct TimeSpec { sec: i64, nsec: i64 }
 
+@derive(Copy)
+/// The number of a device.
+@repr(C)
+pub struct Device { pub number: u32 }
+
 /// The calls that `std.sys` does not offer.
 pub extern service Libc {
     fn sigtimedwait(@ptr set: [u64], mut info: SigInfo, timeout: TimeSpec) -> i32 fails { std.os.Errno } = "sigtimedwait";
@@ -35,14 +40,24 @@ pub extern service Libc {
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write";
     fn sysconf(name: i32) -> i64 = "sysconf";
     fn isatty(fd: i32) -> i32 = "isatty";
+    fn ioctl(fd: i32, request: u64, mut device: Device) -> i32 fails { std.os.Errno } = "ioctl";
+    /// `dev` has only one thread, so the child can go on like its parent.
+    fn fork() -> i32 fails { std.os.Errno } = "fork";
+    fn exit(status: i32) = "_exit";
+    fn setsid() -> i32 = "setsid";
+    /// The length of `fds` is an argument of its own in C, as for `read`.
+    fn poll(mut fds: [std.os.PollFd], ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn pread(fd: i32, mut into: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";
+    fn signalfd(fd: i32, @ptr set: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd";
 }
 
 const HUP: i32 = 1
 const INT: i32 = 2
 const QUIT: i32 = 3
-const KILL: i32 = 9
+pub const KILL: i32 = 9
 const TERM: i32 = 15
-const CHLD: i32 = 17
+pub const CHLD: i32 = 17
 const CONT: i32 = 18
 
 /// `si_code` of a signal that the kernel sent, such as Ctrl-C in a terminal.
@@ -53,20 +68,20 @@ const PR_SET_CHILD_SUBREAPER: i32 = 36
 
 pub const STDOUT: i32 = 1
 pub const STDERR: i32 = 2
-const MFD_CLOEXEC: u32 = 1
-const F_DUPFD_CLOEXEC: i32 = 1030
+pub const MFD_CLOEXEC: u32 = 1
+pub const F_DUPFD_CLOEXEC: i32 = 1030
 const SC_PAGESIZE: i32 = 30
 const SC_PHYS_PAGES: i32 = 85
 
 /// Time between SIGTERM and SIGKILL.
-const GRACE_NS: u64 = 10_000_000_000
+pub const GRACE_NS: u64 = 10_000_000_000
 /// What a nested `dev` gets on top of `GRACE_NS`: the same time for what its command left running,
 /// and a little more to end.
 const NESTED_NS: u64 = 11_000_000_000
 /// Time between two looks at processes that are stopping.
-const POLL_NS: u64 = 10_000_000
+pub const POLL_NS: u64 = 10_000_000
 /// A wait with no deadline. Every signal ends it early.
-const IDLE_NS: u64 = 3_600_000_000_000
+pub const IDLE_NS: u64 = 3_600_000_000_000
 
 /// What to start. `env` holds one `NAME=value` for each variable, and `cwd` is absolute or `.`. `path` is the
 /// PATH that `dev.toml` or the settings of the machine set, if any.
@@ -76,9 +91,11 @@ pub struct Start { pub argv: Vec<str>, pub env: Vec<std.bytes.Bytes>, pub path: 
 pub struct Signals { priv stops: u64, priv before: std.sys.SigSet }
 
 @derive(Copy)
-/// How a command ended, and the last signal that `dev` got while it ran. It `is_late` if it reached the
-/// limit of `run`.
-pub struct Outcome { pub exit: std.sys.Exit, pub stopped_by: Option<i32>, pub is_late: bool }
+/// How a command ended, and the signal that `dev` got until everything had stopped. One `reached` the
+/// command if that still ran then, and `missed` is the last one that came after its end. Before `dev` notices
+/// the end, nobody can say which it was, so a signal missed the command unless it ended it. It `is_late` if
+/// it reached the limit of `run`.
+pub struct Outcome { pub exit: std.sys.Exit, pub stopped_by: Option<i32>, pub reached: bool, pub missed: Option<i32>, pub is_late: bool }
 
 @derive(Copy)
 /// `/proc` cannot be read, so `dev` could not find what a command leaves running.
@@ -115,7 +132,7 @@ pub fn watch() -> Signals needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { No
     // `inherited` relies on this.
     let _ = std.sys.Fs.read("/proc/self/environ") catch { std.sys.IoError { .. } => fail NoProcfs {} }
     // Orphans of a command become children of `dev`, so `descendants` still finds them.
-    let _ = Libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    adopt_orphans()
     let stops: u64 = 0
     let all: [i32; 4] = [HUP, INT, QUIT, TERM]
     for sig in all { if !is_ignored(sig) { stops = stops | bit(sig) } }
@@ -158,7 +175,7 @@ pub fn Diverted.end(d: Diverted) -> Vec<u8> needs { std.sys.Fs, Libc } fails { s
 }
 
 @derive(Copy)
-struct Received { signal: i32, from_kernel: bool }
+pub struct Received { pub signal: i32, pub from_kernel: bool }
 
 /// The next signal of `set`, or `None` after `ns`.
 fn next_signal(set: u64, ns: u64) -> Option<Received> needs { Libc } {
@@ -171,10 +188,10 @@ fn next_signal(set: u64, ns: u64) -> Option<Received> needs { Libc } {
     .Some(Received { signal: got, from_kernel: info.code == SI_KERNEL })
 }
 
-/// The last signal of `set` that already arrived.
-fn pending(set: u64) -> Option<i32> needs { Libc } {
+/// The last signal of `set` that already arrived. One that the caller of `dev` blocks hides no other.
+fn pending(signals: Signals, set: u64) -> Option<i32> needs { Libc } {
     let last: Option<i32> = .None
-    while next_signal(set, 0) is .Some(got) { last = .Some(got.signal) }
+    while next_signal(set, 0) is .Some(got) { if last.is_none() || is_unblocked(signals, got.signal) { last = .Some(got.signal) } }
     last
 }
 
@@ -188,11 +205,30 @@ pub fn pause(signals: Signals, ns: u64) -> Option<i32> needs { Libc } {
     if next_signal(unblocked(signals), ns) is .Some(got) { .Some(got.signal) } else { .None }
 }
 
+/// The next signal for `dev`, also one that its caller blocks, or SIGCHLD after the end of a child.
+/// `None` after `ns`.
+pub fn next_event(signals: Signals, ns: u64) -> Option<Received> needs { Libc } { next_signal(signals.stops | bit(CHLD), ns) }
+
+/// A file that is ready for reading while `next_event` has something to return at once. Do not read it.
+pub fn events(signals: Signals) -> i32 needs { Libc } fails { std.os.Errno } {
+    let words: [u64; 16] = [0u64; 16]
+    words[0] = signals.stops | bit(CHLD)
+    Libc.signalfd(-1, words[0..16], std.os.O_CLOEXEC)?
+}
+
+/// Whether the caller of `dev` lets `signal` through.
+pub fn is_unblocked(signals: Signals, signal: i32) -> bool { (unblocked(signals) & bit(signal)) != 0 }
+
+pub fn is_interrupt(signal: i32) -> bool { signal == INT }
+
+/// A signal for `dev` that already arrived.
+pub fn arrived(signals: Signals) -> Option<Received> needs { Libc } { next_signal(signals.stops, 0) }
+
 /// Waits for `ns` and reads no signal.
 pub fn sleep(ns: u64) needs { Libc } { let _ = next_signal(0, ns) }
 
 /// How `dev` ends if `signal` arrives while no command runs: as if it had ended one.
-pub fn stopped_early(signal: i32) -> Outcome { Outcome { exit: .Signal { number: signal.to_u8() }, stopped_by: .Some(signal), is_late: false } }
+pub fn stopped_early(signal: i32) -> Outcome { Outcome { exit: .Signal { number: signal.to_u8() }, stopped_by: .Some(signal), reached: true, missed: .None, is_late: false } }
 
 @derive(Copy)
 struct Proc { pid: i32, parent: i32, group: i32, terminal: bool, started: i64, dead: bool, suspended: bool }
@@ -236,10 +272,13 @@ fn has(list: Vec<Proc>, p: Proc) -> bool {
 }
 
 /// Live descendants of `dev` in its process group, without `earlier` and what they started.
-fn descendants(earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } {
+fn descendants(earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } { below(Libc.getpid(), earlier) }
+
+/// The same for the process `top` in the group of `dev`.
+fn below(top: i32, earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } {
     let all = processes()
     let group = Libc.getpgrp()
-    let tree: Vec<i32> = [Libc.getpid()]
+    let tree: Vec<i32> = [top]
     let live: Vec<Proc> = []
     let next: u64 = 0
     while next < tree.len() {
@@ -254,7 +293,7 @@ fn descendants(earlier: Vec<Proc>) -> Vec<Proc> needs { std.sys.Fs, Libc } {
     live
 }
 
-fn send(pid: i32, sig: i32) needs { std.sys.ProcSys } {
+pub fn send(pid: i32, sig: i32) needs { std.sys.ProcSys } {
     // A process that already ended needs no signal.
     let _ = std.sys.ProcSys.kill(pid, sig)
 }
@@ -274,6 +313,42 @@ fn collect(leader: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
         reap(info.pid)
     }
     .None
+}
+
+@derive(Copy)
+pub struct Child { pub pid: i32, pub exit: std.sys.Exit }
+
+/// A child that ended, now reaped, or `None` if every child still runs.
+pub fn ended_child() -> Option<Child> needs { std.sys.ProcSys } {
+    let ended: Option<std.sys.WaitIdInfo> = std.sys.wait_no_reap(std.sys.P_ALL, 0, true) ?? .None
+    let .Some(info) = ended else { return .None }
+    reap(info.pid)
+    .Some(Child { pid: info.pid, exit: info.exit })
+}
+
+/// The parent of the process `pid`, or 0 if it is gone.
+pub fn parent_of(pid: i32) -> i32 needs { std.sys.Fs } { if read_proc(pid) is .Some(found) { found.parent } else { 0 } }
+
+/// Makes orphans below this process its children, so that it finds what a command leaves running.
+pub fn adopt_orphans() needs { Libc } { let _ = Libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }
+
+/// When `dev` kills a step that did not end, now that `signal` arrived. A step can itself run another
+/// `dev`, which gets `NESTED_NS`, and it gets the same on top. A signal that the caller of `dev` blocks
+/// sets no limit, because the step can go on waiting for a slot.
+pub fn patience(signals: Signals, deadline: Option<u64>, signal: i32) -> Option<u64> {
+    if signal == TERM && deadline.is_none() && is_unblocked(signals, TERM) { .Some(std.perf.now_ns() + GRACE_NS + 2 * NESTED_NS) } else { deadline }
+}
+
+/// How long the user can take to read the last output after SIGTERM ended every step.
+pub fn last_words() -> u64 { std.perf.now_ns() + GRACE_NS }
+
+/// Kills the child `pid`, which did not end in time, and what it left in the process group. As it adopts
+/// orphans, all of that is still below it.
+// @mara implements REQ-STOP-GROUP
+pub fn kill_tree(pid: i32) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+    let rest = below(pid, [])
+    send(pid, KILL)
+    for p in rest { send(p.pid, KILL) }
 }
 
 /// The errors after which `posix_spawnp` goes on to the next directory of the PATH, besides EACCES:
@@ -354,7 +429,7 @@ fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.Pr
             // `posix_spawnp` looks for the program on the PATH of `dev`, not on the one in `env`.
             if command.path is .Some(path) { let _ = Libc.setenv(c"PATH", std.ffi.CStr.from_str(path)?, 1) }
             // Look only now, because everything above takes time. Nothing may come in between.
-            let early = pending(unblocked(signals))
+            let early = pending(signals, unblocked(signals))
             let errno = if early.is_none() { Libc.spawn(mut child, program, 0, mut attrs, argv, env) } else { 0 }
             if command.path.is_some() { restore_path()? }
             if early is .Some(signal) { fail Stopped { signal } }
@@ -380,7 +455,7 @@ pub fn memory() -> u64 needs { Libc } { std.num.max(Libc.sysconf(SC_PHYS_PAGES),
 @derive(Copy)
 pub struct Waiting { pub pid: i32, priv read: i32, priv write: i32 }
 
-fn close(fd: i32) needs { Libc } { let _: i32 = Libc.close(fd) ?? 0 }
+pub fn close(fd: i32) needs { Libc } { let _: i32 = Libc.close(fd) ?? 0 }
 
 /// Starts a child that shall become `command`. It has the environment and the directory of the command.
 pub fn start_waiting(signals: Signals, command: Start) -> Waiting needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped, std.os.Errno } {
@@ -599,7 +674,7 @@ fn has_job_control(own: Proc) -> bool needs { std.sys.Fs } {
 /// Suspends `dev` when the command suspended only itself, so the shell sees a stopped job.
 ///
 /// If nobody would continue `dev`, it keeps waiting.
-fn follow_suspension(leader: i32) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+pub fn follow_suspension(leader: i32) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
     let info = std.sys.WaitSigInfo.zero()
     let _ = std.sys.ProcSys.waitid(std.sys.P_PID, leader.to_u32(), mut info, WSTOPPED | std.sys.WNOHANG) ?? 0
     if info.word4 != leader { return }
@@ -654,8 +729,12 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64
     let leader = begun.leader
     // The terminal can have sent these before the command existed, so they are always passed on.
     let early = begun.stopped_by
+    let reached = early.is_some()
+    let missed: Option<i32> = .None
     let deadline: Option<u64> = if early is .Some(signal) { grace(.None, signal) } else { .None }
     while next_signal(signals.stops, 0) is .Some(got) {
+        // Even here, the command can have ended already.
+        if collect(leader).is_none() { reached = true } else { missed = .Some(got.signal) }
         send(leader, got.signal)
         early = .Some(got.signal)
         deadline = grace(deadline, got.signal)
@@ -665,13 +744,18 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64
     loop (stopped_by: Option<i32> = early, deadline: Option<u64> = deadline) {
         if collect(leader) is .Some(exit) {
             // Ctrl-C can end the command before `dev` reads its own signal.
-            let late = pending(signals.stops)
+            let late = pending(signals, signals.stops)
             let last = if late.is_some() { late } else { stopped_by }
             reap(leader)
             if last.is_some() || stops_rest || is_late { stop_rest(earlier) }
+            if late is .Some(signal) { if exit == (.Signal { number: signal.to_u8() }) { reached = true } else { missed = late } }
             // This can take a while, and a signal during it counts too.
-            if last.is_none() { last = pending(signals.stops) }
-            break Outcome { exit, stopped_by: last, is_late }
+            // After an earlier one, it stays for the caller, which it can end.
+            if last.is_none() {
+                last = pending(signals, signals.stops)
+                missed = last
+            }
+            break Outcome { exit, stopped_by: last, reached, missed, is_late }
         }
         // While the 10 seconds run, `dev` must stay awake to end them.
         if deadline.is_none() { follow_suspension(leader) }
@@ -703,6 +787,7 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64
         let next = next_signal(signals.stops | bit(CHLD), wait)
         let .Some(got) = next else { continue(stopped_by, deadline) }
         if got.signal == CHLD { continue(stopped_by, deadline) }
+        if collect(leader).is_none() { reached = true } else { missed = .Some(got.signal) }
         // The terminal signals the whole group, so the command has this one already.
         if !got.from_kernel { send(leader, got.signal) }
         continue(.Some(got.signal), grace(deadline, got.signal))
@@ -712,7 +797,11 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64
 /// The exit status of `dev` for `outcome`.
 // @mara implements REQ-EXIT-STATUS
 pub fn status_of(outcome: Outcome) -> u8 {
-    match outcome.exit {
+    status_of_exit(outcome.exit)
+}
+
+pub fn status_of_exit(exit: std.sys.Exit) -> u8 {
+    match exit {
         .Code { code } => code,
         .Signal { number } => 128 + number,
         _ => 1
@@ -720,7 +809,10 @@ pub fn status_of(outcome: Outcome) -> u8 {
 }
 
 /// Whether Ctrl-C ended the command.
-pub fn is_interrupted(outcome: Outcome) -> bool { outcome.exit == (.Signal { number: INT.to_u8() }) && (outcome.stopped_by ?? 0) == INT }
+pub fn is_interrupted(outcome: Outcome) -> bool { ended_by_interrupt(outcome.exit, outcome.stopped_by) }
+
+/// The same for a process that ended with `exit`, after `dev` got the signal `stopped_by`.
+pub fn ended_by_interrupt(exit: std.sys.Exit, stopped_by: Option<i32>) -> bool { exit == (.Signal { number: INT.to_u8() }) && (stopped_by ?? 0) == INT }
 
 /// Ends `dev` with SIGINT, as Ctrl-C ended its command. A calling shell script continues after a
 /// plain status 130. Call it last.
