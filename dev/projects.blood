@@ -178,20 +178,27 @@ fn git_projects(top: str, excluded: Vec<str>) -> Vec<Project> needs { std.sys.En
     [Project { name: name.clone(), root: std.path.join(top, name) } for name in names]
 }
 
-/// The project containing `here` below `top`, choosing the deepest matching project when nested.
-fn current_in(top: str, here: str, projects: Vec<Project>) -> Option<Project> {
+/// The deepest project name in `all_projects` containing `here` below `top`, or `None` at root.
+pub fn current_name(top: str, here: str, all_projects: Vec<str>) -> Option<str> {
     if here == top { return .None }
     let prefix = if top == "/" { "/" } else { "$top/" }
     if !here.starts_with(prefix) { return .None }
     let rel = here[prefix.len()..here.len()].clone()
-    let best: Option<Project> = .None
-    for project in projects {
-        let fits = rel == project.name || rel.starts_with("${project.name}/")
+    let best: Option<str> = .None
+    for name in all_projects {
+        let fits = rel == name || rel.starts_with("$name/")
         if !fits { continue }
-        if best is .Some(earlier) && earlier.name.len() >= project.name.len() { continue }
-        best = .Some(project.clone())
+        if best is .Some(earlier) && earlier.len() >= name.len() { continue }
+        best = .Some(name.clone())
     }
     best
+}
+
+/// The project containing `here` below `top`, choosing the deepest matching project when nested.
+fn current_in(top: str, here: str, projects: Vec<Project>) -> Option<Project> {
+    let names = [p.name.clone() for p in projects]
+    let .Some(name) = current_name(top, here, names) else { return .None }
+    find_discovered(projects, name)
 }
 
 /// Discovers the repository root and its projects from `start`.

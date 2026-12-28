@@ -167,18 +167,14 @@ fn resolved(dir: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
 }
 
-/// Whether `dir` is `root` or inside `root/`.
-fn is_within(dir: str, root: str) -> bool {
-    dir == root || dir.starts_with(if root == "/" { "/" } else { "$root/" })
-}
-
 /// The calls of `dev` that run `direct`. Uses the validated workspace `ws` so every recommended
 /// call actually plans, and adds `--project` or `--root` when running from `caller_dir` would
 /// otherwise select other projects.
 fn calls_for(ws: dev.projects.Workspace, project: Option<str>, config: dev.config.Config, direct: dev.shell.Direct, caller_dir: str) -> Best needs { std.sys.Fs } {
     let best = Best {}
+    let caller_project = dev.projects.current_name(ws.root, caller_dir, ws.all_projects)
     let flag_project: Option<str> = if project is .Some(name) {
-        if is_within(caller_dir, config.root) { .None } else { .Some(name.clone()) }
+        if caller_project == .Some(name.clone()) { .None } else { .Some(name.clone()) }
     } else {
         .None
     }

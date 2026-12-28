@@ -453,3 +453,16 @@ run = "echo web-prod"
 ''')
         self.assertIn("dev deploy --project api --variant staging build42", self.refused("deploy", "--variant", "staging", "build42"))
         self.assertIn("dev ship --project api --project web prod", self.refused("ship", "--project", "api", "--project", "web", "prod,"))
+
+        # 9. Nested project hook recommends parent `--project web`; `--` args keep `--`; malformed variant picks common variant.
+        self.write("web/dev.toml", 'format = 1\n[guard]\nrefuse = ["echo web"]\n[task]\nbuild = "echo web"\n')
+        self.write("web/app/dev.toml", 'format = 1\n[task]\nbuild = "echo app"\n')
+        hook_nested = self.call("hook", "codex", cwd="web/app", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": f"env -C {shlex.quote(os.path.join(self.root, 'web'))} echo web"}}))
+        self.assertEqual(hook_nested.returncode, 0, hook_nested.stderr)
+        self.assertIn("`dev build --project web`", hook_nested.stdout)
+
+        self.write("dev.toml", 'format = 1\n[task.deploy.variant.prod]\nrun = "echo root-deploy"\n[task.ship.variant.dev]\nrun = "echo r-dev"\n[task.ship.variant.prod]\nrun = "echo r-prod"\n')
+        self.write("api/dev.toml", 'format = 1\n')
+        self.write("web/dev.toml", 'format = 1\n[task]\ndeploy = "echo web-deploy"\n[task.ship.variant.prod]\nrun = "echo w-prod"\n')
+        self.assertIn("dev deploy --project web -- prod", self.refused("deploy", "--", "prod"))
+        self.assertIn("dev ship --project web --root prod", self.refused("ship", "--root", "--project", "web", "prod,"))
