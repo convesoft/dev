@@ -723,3 +723,25 @@ os.execv({str(real_fake_gh)!r}, [{str(real_fake_gh)!r}, *sys.argv[1:]])
         self.assertIsNone(self.public_release(base4, "b-v1.0.0"))
         self.assertEqual(self.remote_tag(bare4, "b-v1.0.0"), "")
         self.assertEqual(log4.read_text().splitlines(), ["a:1.0.0"])
+
+        # Resume for the final remaining release `b`, and send SIGTERM during its `show` too:
+        # must STILL exit 128 + SIGTERM even though `b` is the final release and `gh` trapped SIGTERM.
+        ready_marker.unlink()
+        proc_last = subprocess.Popen(
+            [self.dev, "release", "publish"],
+            cwd=root4,
+            env=env4,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 10.0
+        while not ready_marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready_marker.exists(), "fake gh never reached show on final release")
+        proc_last.terminate()
+        out_last, err_last = proc_last.communicate(timeout=10)
+        self.assertEqual(proc_last.returncode, 128 + signal.SIGTERM, out_last + err_last)
+        self.assertIn("released b-v1.0.0:", out_last)
+        self.assertIn("stopped by signal after releasing b-v1.0.0", err_last)
+        self.assertIsNotNone(self.public_release(base4, "b-v1.0.0"))

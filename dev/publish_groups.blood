@@ -218,13 +218,14 @@ priv fn run_group(
     } else {
         .None
     }
-    if has_more && pending_sig is .Some((sig, interrupted)) {
+    if pending_sig is .Some((sig, interrupted)) {
         std.sys.Stdio.write_out("released ${work.tag}: ${completed.url}\n") catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln("dev: cannot write the output: $kind\ndev: ${work.tag} was already released: ${completed.url}")
             }
         }
-        write_resume("dev: stopped by signal after releasing ${work.tag}; remaining releases did not start", true)
+        let suffix = if has_more { "; remaining releases did not start" } else { "" }
+        write_resume("dev: stopped by signal after releasing ${work.tag}$suffix", true)
         if interrupted { dev.process.interrupt(signals) }
         return .ReleasedCancelled { status: 128 + sig.to_u8() }
     }
