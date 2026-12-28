@@ -100,16 +100,16 @@ pub fn read_cargo_token() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         },
     }
     let .Some(home) = cargo_home else { return .None }
-    // Cargo checks extensionless `credentials` before `credentials.toml`.
-    for name in ["credentials", "credentials.toml"] {
-        let path = std.path.join(home, name)
-        if !(std.sys.Fs.exists(path) ?? false) { continue }
-        let text = read_regular_file(path) catch { Failure { .. } => continue }
-        let parsed = toml.parse(text) catch { toml.Error { .. } => continue }
-        if toml_field(parsed, "registry") is .Some(reg) {
-            if toml_field(reg, "token") is .Some(.Str { v }) {
-                return validate_token(v)
-            }
+    // Cargo selects extensionless `credentials` exclusively when present, falling back to `credentials.toml`
+    // only when `credentials` does not exist.
+    let cred_path = std.path.join(home, "credentials")
+    let path = if (std.sys.Fs.exists(cred_path) ?? false) { cred_path } else { std.path.join(home, "credentials.toml") }
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let text = read_regular_file(path) catch { Failure { .. } => return .None }
+    let parsed = toml.parse(text) catch { toml.Error { .. } => return .None }
+    if toml_field(parsed, "registry") is .Some(reg) {
+        if toml_field(reg, "token") is .Some(.Str { v }) {
+            return validate_token(v)
         }
     }
     .None
@@ -323,9 +323,35 @@ fn list_trusted_configs(crate_name: str, token: str, secrets: Vec<str>, retry_40
     .Ok { value: all }
 }
 
+/// Reconciles server state via bounded `GET` retries after an ambiguous `POST` failure (5xx, 408, or
+/// transport error) so a committed write is never duplicated even under read-after-write lag.
+fn reconcile_trusted_config(crate_name: str, publisher: Publisher, token: str, secrets: Vec<str>, reason: str) -> ApiOutcome<TrustedConfig> needs { Machine } fails { Failure, Stopped } {
+    let pause = SECOND
+    while pause <= 4 * SECOND {
+        Machine.pause(pause)?
+        pause *= 2
+        match list_trusted_configs(crate_name, token, secrets, false)? {
+            .Ok { value: existing } => {
+                for cfg in existing {
+                    if config_matches(cfg, publisher) { return .Ok { value: cfg.clone() } }
+                }
+                if !existing.is_empty() {
+                    return .Conflict { existing }
+                }
+            }
+            .Unauthorized { detail } => return .Unauthorized { detail },
+            .RateLimited { detail } => return .RateLimited { detail },
+            .Conflict { existing } => return .Conflict { existing },
+            .NotFound { .. } => (),
+        }
+    }
+    fail failure("crates.io returned an uncertain response ($reason) while connecting Trusted Publishing for $crate_name, and the publisher did not appear on reconciliation. Check https://crates.io/crates/$crate_name/settings or run `dev cargo init` again.")
+}
+
 /// Creates a GitHub Trusted Publishing config on crates.io for `crate_name`.
-/// On a transient network/5xx/429 failure, reconciles via `GET` before retrying `POST` so duplicates
-/// are never created and newly-visible conflicting publishers or auth refusals are respected immediately.
+/// Retries `POST` only when the server definitively rejected creation (404 on a freshly created crate or 429).
+/// On an ambiguous response (5xx, 408, or transport error), reconciles via bounded `GET` without issuing a
+/// second `POST`, so duplicates can never be created.
 // @mara implements REQ-CARGO-INIT
 // @mara implements REQ-CARGO-TOKEN
 fn create_trusted_config(crate_name: str, publisher: Publisher, token: str, secrets: Vec<str>, retry_404: bool) -> ApiOutcome<TrustedConfig> needs { Machine } fails { Failure, Stopped } {
@@ -369,38 +395,29 @@ fn create_trusted_config(crate_name: str, publisher: Publisher, token: str, secr
                     }
                     return .NotFound { detail: crates_io_error_detail(raw_body, secrets) }
                 }
-                if status == 429 && pause > 4 * SECOND {
+                if status == 429 {
+                    if pause <= 4 * SECOND {
+                        Machine.pause(pause)?
+                        pause *= 2
+                        continue
+                    }
                     return .RateLimited { detail: crates_io_error_detail(raw_body, secrets) }
                 }
-                let transient = status == 408 || status == 429 || (status >= 500 && status < 600)
-                if !transient || pause > 4 * SECOND {
-                    let detail = crates_io_error_detail(raw_body, secrets)
-                    let why = if detail.is_empty() { "HTTP $status" } else { "HTTP $status: $detail" }
-                    fail failure("crates.io refused Trusted Publishing for $crate_name ($why).")
+                let detail = crates_io_error_detail(raw_body, secrets)
+                let why = if detail.is_empty() { "HTTP $status" } else { "HTTP $status: $detail" }
+                if status == 408 || (status >= 500 && status < 600) {
+                    return reconcile_trusted_config(crate_name, publisher, token, secrets, why)?
                 }
+                fail failure("crates.io refused Trusted Publishing for $crate_name ($why).")
             }
             .Err(problem) => {
-                if !problem.can_pass || pause > 4 * SECOND {
-                    fail failure("Cannot connect Trusted Publishing for $crate_name${redact_secrets(problem.why, secrets)}")
+                let why = redact_secrets(problem.why, secrets)
+                if problem.can_pass {
+                    let clean = if why.starts_with(": ") { why[2..why.len()].clone() } else { why.clone() }
+                    return reconcile_trusted_config(crate_name, publisher, token, secrets, clean)?
                 }
+                fail failure("Cannot connect Trusted Publishing for $crate_name$why")
             }
-        }
-        // Before retrying POST after a transient failure, reconcile current server state via GET.
-        Machine.pause(pause)?
-        pause *= 2
-        match list_trusted_configs(crate_name, token, secrets, false)? {
-            .Ok { value: existing } => {
-                for cfg in existing {
-                    if config_matches(cfg, publisher) { return .Ok { value: cfg.clone() } }
-                }
-                if !existing.is_empty() {
-                    return .Conflict { existing }
-                }
-            }
-            .Unauthorized { detail } => return .Unauthorized { detail },
-            .RateLimited { detail } => return .RateLimited { detail },
-            .NotFound { .. } => (),
-            .Conflict { existing } => return .Conflict { existing },
         }
     }
 }
@@ -478,14 +495,20 @@ fn check_placeholder_license(c: Crate) needs { std.sys.Fs } fails { Failure } {
 /// Whether `stderr` from `cargo publish` indicates a crates.io rate limit (HTTP 429).
 pub fn is_rate_limited(stderr: str) -> bool {
     let lower = std.text.ascii_lower_str(stderr)
-    lower.contains("429") || lower.contains("too many requests") || lower.contains("too many new crates") || lower.contains("rate limit")
+    lower.contains("status 429") ||
+    lower.contains("http 429") ||
+    lower.contains("429 too many") ||
+    lower.contains("too many requests") ||
+    lower.contains("too many new crates") ||
+    lower.contains("rate limit") ||
+    lower.contains("rate-limit")
 }
 
-/// Whether `stderr` from `cargo publish` indicates placeholder version `0.0.0` was already uploaded
+/// Whether `stderr` from `cargo publish` indicates placeholder version `0.0.0` already exists on crates.io
 /// (for example during sparse-index CDN propagation delay on a quick rerun).
 pub fn is_placeholder_already_uploaded(stderr: str) -> bool {
     let lower = std.text.ascii_lower_str(stderr)
-    lower.contains("0.0.0") && lower.contains("already uploaded")
+    lower.contains("0.0.0") && (lower.contains("already uploaded") || lower.contains("already exists"))
 }
 
 /// Builds the minimal `0.0.0` placeholder `Cargo.toml` for `c`.
@@ -507,7 +530,7 @@ fn private_folder() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, dev.p
 }
 
 /// Result of publishing one placeholder crate.
-enum CreateResult { Created, RateLimited { detail: str } }
+enum CreateResult { Created, RateLimited { detail: str }, Failed { message: str } }
 
 /// Publishes a minimal `0.0.0` placeholder crate from `staging_root` using Cargo's own login.
 // @mara implements REQ-CARGO-INIT
@@ -546,20 +569,27 @@ fn create_placeholder(staging_root: str, c: Crate, publisher: Publisher, secrets
         return .RateLimited { detail }
     }
     let why = if detail.is_empty() { "status ${answer.status}" } else { detail }
-    fail failure("cargo publish could not create placeholder for ${c.name}: $why\nLog in with a crates.io token that has the publish-new and trusted-publishing scopes, or set CARGO_REGISTRY_TOKEN.")
+    .Failed { message: "cargo publish could not create placeholder for ${c.name}: $why\nLog in with a crates.io token that has the publish-new and trusted-publishing scopes, or set CARGO_REGISTRY_TOKEN." }
 }
 
 fn show_plan(publisher: Publisher, targets: Vec<Target>) needs { std.sys.Stdio } fails { Failure } {
     print("May publish    ${publisher.workflow} in ${publisher.owner}/${publisher.name} on GitHub")?
     print("Environment    ${publisher.environment ?? "any, because dev.toml names none"}")?
     print("crates.io compares these names exactly.\n")?
+    let zero_crates: Vec<str> = []
     for target in targets {
         print("${if target.is_missing { "create   " } else { "exists   " }}${target.crate_info.name}")?
+        if target.is_missing && (try version_key(target.crate_info.version)) == .Ok("0.0.0") {
+            zero_crates.push(target.crate_info.name.clone())
+        }
     }
     let missing_count: u64 = 0
     for target in targets { if target.is_missing { missing_count += 1 } }
     print("")?
     if missing_count > 0 { print("A new crate starts with a minimal 0.0.0 placeholder, which the first release replaces.")? }
+    if !zero_crates.is_empty() {
+        print("Warning: ${std.text.join(zero_crates, ", ")} currently use version 0.0.0, which collides with the placeholder. Raise the version before the first release (for example with `dev cargo version 0.1.0`).")?
+    }
     if missing_count < targets.len() { print("If a crate already has another Trusted Publisher, nothing changes there.")? }
 }
 
@@ -618,10 +648,14 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
     let secrets = known_secrets(token_opt)
 
     // Phase 1: publish 0.0.0 placeholders for missing crates in a private temporary directory.
+    // Already-existing crates stay in `ready` so Phase 2 still connects them or prints manual setup even
+    // if a missing crate cannot be created (for example when not logged in to Cargo).
     let ready: Vec<str> = []
+    for t in targets { if !t.is_missing { ready.push(t.crate_info.name.clone()) } }
     let newly_created: Set<str> = Set.new()
     let rate_limited: Vec<str> = []
     let rate_limit_detail = ""
+    let create_error: Option<str> = .None
     let has_missing = false
     for t in targets { if t.is_missing { has_missing = true } }
     if has_missing {
@@ -629,14 +663,12 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
         defer std.r#test.TempDir.close_quiet(move tmp)
         let staging = tmp.path().clone()
         for t in targets {
-            if !t.is_missing {
-                ready.push(t.crate_info.name.clone())
-                continue
-            }
+            if !t.is_missing { continue }
             if !rate_limited.is_empty() {
                 rate_limited.push(t.crate_info.name.clone())
                 continue
             }
+            if create_error.is_some() { continue }
             Machine.check_stopped()?
             match create_placeholder(staging, t.crate_info, publisher, secrets)? {
                 .Created => {
@@ -647,10 +679,11 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
                     rate_limited.push(t.crate_info.name.clone())
                     rate_limit_detail = detail
                 }
+                .Failed { message } => {
+                    create_error = .Some(message)
+                }
             }
         }
-    } else {
-        for t in targets { ready.push(t.crate_info.name.clone()) }
     }
 
     // Phase 2: connect GitHub Trusted Publishing for all ready crates.
@@ -742,6 +775,10 @@ pub fn init(cwd: str, settings: Settings, dry_run: bool) needs { std.sys.Env, st
     if connected > 0 {
         print("\nDone: ${publisher.workflow} in ${publisher.owner}/${publisher.name} may publish ${if connected == 1 { "1 crate" } else { "$connected crates" }}.")?
         print("Revoke your temporary crates.io API token (publish-new, trusted-publishing) at https://crates.io/settings/tokens.")?
+    }
+    if create_error is .Some(msg) {
+        if !conflicts.is_empty() { print("\n${std.text.join(conflicts, "\n")}")? }
+        fail failure(msg)
     }
     if !conflicts.is_empty() {
         fail failure(std.text.join(conflicts, "\n"))

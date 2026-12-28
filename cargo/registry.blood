@@ -179,7 +179,10 @@ pub fn read_index_answer(crate_name: str, answer: Answer) -> IndexLookup fails {
     if status == 404 || status == 410 {
         return .Missing
     }
-    let can_pass = status == 408 || status == 429 || (status >= 500 && status < 600)
+    if status == 429 {
+        fail NoAnswer { why: ": crates.io rate-limited the request (HTTP 429). Wait for the cooldown and run the command again.", can_pass: true }
+    }
+    let can_pass = status == 408 || (status >= 500 && status < 600)
     fail NoAnswer { why: ": it answered with HTTP $status.", can_pass }
 }
 

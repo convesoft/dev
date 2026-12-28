@@ -53,6 +53,10 @@ if len(sys.argv) > 1 and sys.argv[1] == "publish":
     if rate_limit_on and name == rate_limit_on:
         print("error: the remote server responded with an error (status 429 Too Many Requests): You have published too many new crates in a short period of time.", file=sys.stderr)
         sys.exit(101)
+    fail_on = os.environ.get("FAIL_PUBLISH_CRATE", "")
+    if fail_on and name == fail_on:
+        print("error: no token found, please run `cargo login`", file=sys.stderr)
+        sys.exit(101)
     # Register the newly created 0.0.0 crate in the local test registry via a test-only state file.
     created_file = pathlib.Path({created_file!r})
     items = json.loads(created_file.read_text()) if created_file.exists() else []
@@ -387,3 +391,66 @@ license = "MIT OR Apache-2.0"
         self.assertEqual(st_429, 1)
         self.assertIn("Wait for the cooldown", out_429)
         self.assertIn("dev cargo init", out_429)
+
+        # 5. Extensionless `credentials` without a crates.io token does NOT fall back to `credentials.toml`.
+        self.registry.trusted.clear()
+        write(self.cargo_home / "credentials", '[registries.private]\ntoken = "priv_token"\n')
+        write(self.cargo_home / "credentials.toml", f'[registry]\ntoken = "{SECRET_TOKEN}"\n')
+        st_cred, out_cred = self.run_pty(cwd=repo, keys=b"y\n")
+        self.assertEqual(st_cred, 1)
+        self.assertIn("https://crates.io/crates/init-a/settings", out_cred)
+        self.assertEqual(self.registry.trusted.get("init-a", []), [])
+        (self.cargo_home / "credentials").unlink()
+        (self.cargo_home / "credentials.toml").unlink()
+
+        # 6. Committed POST returning 503 with stale empty reconciliation GET never sends a second POST.
+        self.registry.trusted.clear()
+        post_count = 0
+        orig_get = self.registry.handle_get
+        orig_post2 = self.registry.handle_post
+        def stale_get(req):
+            if req.path.startswith("/api/v1/trusted_publishing/github_configs"):
+                return self.registry.send_json(req, 200, {"github_configs": [], "meta": {"total": 0, "next_page": None}})
+            return orig_get(req)
+        def commit_then_503(req):
+            nonlocal post_count
+            post_count += 1
+            self.registry.add_trusted("init-a", "me", "tool", "release.yml", "release")
+            return self.registry.send(req, 503, b"Service Unavailable")
+        self.registry.handle_get = stale_get
+        self.registry.handle_post = commit_then_503
+        try:
+            st_amb, out_amb = self.run_pty(cwd=repo, keys=b"y\n", extra_env={"CARGO_REGISTRY_TOKEN": SECRET_TOKEN})
+            self.assertEqual(st_amb, 1)
+            self.assertEqual(post_count, 1, "ambiguous POST must never be retried after stale reconciliation")
+            self.assertEqual(len(self.registry.trusted["init-a"]), 1)
+            self.assertIn("uncertain response", out_amb)
+        finally:
+            self.registry.handle_get = orig_get
+            self.registry.handle_post = orig_post2
+
+        # 7. Mixed workspace (existing + missing) with no login still prints manual settings for the existing crate.
+        mixed = self.make_repo("repo-mixed")
+        self.registry.add_version("init-a", "0.1.0")
+        self.registry.crates.pop("in/it/init-b", None)
+        self.registry.crate_names.discard("init-b")
+        st_mix, out_mix = self.run_pty(cwd=mixed, keys=b"y\n", extra_env={"FAIL_PUBLISH_CRATE": "init-b"})
+        self.assertEqual(st_mix, 1)
+        self.assertIn("https://crates.io/crates/init-a/settings", out_mix)
+        self.assertIn("Repository owner:  me", out_mix)
+        self.assertIn("could not create placeholder for init-b", out_mix)
+
+        # 8. Persistent sparse-index HTTP 429 gives cooldown and rerun guidance.
+        self.registry.set_raw("init-a", 429, b"Too Many Requests")
+        r_idx = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=mixed, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r_idx.returncode, 0)
+        self.assertIn("HTTP 429", r_idx.stderr)
+        self.assertIn("Wait for the cooldown", r_idx.stderr)
+        self.registry.raw_override.pop("in/it/init-a", None)
+
+        # 9. Missing crate versioned 0.0.0 warns about placeholder collision.
+        zero = self.make_repo("repo-zero")
+        write(zero / "Cargo.toml", (zero / "Cargo.toml").read_text().replace('version = "0.1.0"', 'version = "0.0.0"'))
+        r_zero = subprocess.run([os.environ["DEV_CARGO"], "init", "--dry-run"], cwd=zero, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r_zero.returncode, 0, r_zero.stderr)
+        self.assertIn("collides with the placeholder", r_zero.stdout)
