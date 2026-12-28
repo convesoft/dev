@@ -187,38 +187,8 @@ pub fn main() -> u8 {
                     dev.release.apply_workspace(ws.root, wp)?
                     0
                 },
-                .ReleasePublish { args, dry_run } => {
-                    let ws = workspace()?
-                    let groups = dev.release_groups.resolve(ws)?
-                    let has_extra_project_release = for p in ws.projects {
-                        if p.config.release is .Some(pr) {
-                            if pr.tag.is_some() || pr.version.is_some() || !pr.assets.is_empty() || pr.latest || pr.publish is .Commands { .. } {
-                                break true
-                            }
-                        }
-                    } else { false }
-                    if has_extra_project_release || groups.len() > 1 || !groups[0].whole_repo {
-                        fail dev.version.Refused { message: "publishing multiple or project-tagged releases is being wired in Phase 2" }
-                    }
-                    let config = dev.release.root_config(ws)?
-                    match dev.publish.check(ws, args, dry_run)? {
-                        .Never => {
-                            std.sys.Stdio.eprintln("dev: ${dev.release.NEVER}")
-                            0
-                        }
-                        .Finished { tag, url, lacks } => {
-                            std.sys.Stdio.eprintln("dev: the release $tag is finished already: $url")
-                            if !lacks.is_empty() { std.sys.Stdio.eprintln("dev: it has no file for ${dev.call.to_shell(lacks)}, which dev.toml declares now") }
-                            0
-                        }
-                        .Unfinished { work } => {
-                            let section = dev.release.section(config)?
-                            // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
-                            // @mara implements REQ-RELEASE-PUBLISH-TASKS
-                            if dry_run { return dev.publish.dry_run(config.root, work)? }
-                            show("released ${work.tag}: ${dev.publish.run(config, section, work)?}")
-                        }
-                    }
+                .ReleasePublish { args, dry_run, projects, root } => {
+                    dev.publish.publish_workspace(workspace()?, dev.release_groups.Selection { projects, root }, args, dry_run)?
                 },
                 .Hook { agent } => {
                     dev.hook.answer(agent)

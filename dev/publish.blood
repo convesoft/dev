@@ -101,12 +101,13 @@ fn has_task(config: dev.config.Config, name: str) -> bool {
     false
 }
 
-/// Builds the pre-tag and post-tag `PublishPlan` for one release `group` in `workspace`.
+/// Builds the pre-tag and post-tag `PublishPlan` for one release `group` in `workspace`, pruning
+/// any `need` pointing to `foreign` (another release's publish task).
 // @mara implements REQ-RELEASE-PUBLISH-TASKS
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 // @mara implements REQ-RELEASE-ARGUMENTS
-pub fn plan_publish_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, version: semver.Version, args: Vec<str>) -> PublishPlan fails { dev.version.Refused } {
+pub fn plan_publish_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, foreign: Vec<dev.plan.TargetTask>, version: semver.Version, args: Vec<str>) -> PublishPlan fails { dev.version.Refused } {
     if !group.publish_commands.is_empty() {
         if group.publish_commands.len() > 1 && !args.is_empty() {
             fail refused("arguments after -- need one publish command, and ${dev.release_groups.header(group)} has ${group.publish_commands.len()}")
@@ -125,11 +126,15 @@ pub fn plan_publish_group(workspace: dev.projects.Workspace, group: dev.release_
         return PublishPlan { pre_tag: [], post_tag, post_targets, is_tasks: false }
     }
     if group.publish_tasks.is_empty() {
+        if group.expected_publish_task is .Some(named) {
+            let scope = if group.whole_repo { "at the root or in any project" } else { "in ${dev.release_groups.header(group)}" }
+            fail refused("no task named $named found for [release].publish $scope")
+        }
         if !args.is_empty() { fail refused("[release] has no publish, so there is no command that takes the arguments after --") }
         return PublishPlan { pre_tag: [], post_tag: [], post_targets: [], is_tasks: false }
     }
     let targets = [dev.plan.TargetTask { project: pt.project.clone(), task: pt.task.clone() } for pt in group.publish_tasks]
-    let (all_steps, target_indices) = dev.plan.plan_targets(workspace, targets, .Some(version.clone()), args) catch {
+    let (all_steps, target_indices) = dev.plan.plan_targets_skipping(workspace, targets, foreign, .Some(version.clone()), args) catch {
         dev.plan.Refused { message } => fail refused(message)
     }
     let is_publish_step: Vec<bool> = []
@@ -726,7 +731,7 @@ fn run_phase(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, is_tasks: 
     if working.is_empty() { return }
     if working.len() == 1 {
         let step = working[0].clone()
-        let label = if is_tasks { dev.config.step_label(step.project, step.task, step.variant) } else { "publish" }
+        let label = if is_tasks { dev.config.step_label(step.project, step.task, step.variant) } else { dev.config.step_label(step.project, "publish", .None) }
         let ended = dev.execute.run_loud(signals, step)
         if ended.stopped_by is .Some(signal) {
             if ended.status == 0 { ended.status = 128 + signal.to_u8() }

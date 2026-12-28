@@ -488,7 +488,7 @@ Arguments after `--` go to the `publish` command or single publish task, such as
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-OWN-VERSION |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -559,7 +559,7 @@ Every task of the release gets the version in the variable `DEV_VERSION`, and `{
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-RELEASE-DEFAULTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
@@ -716,7 +716,7 @@ A project already declares its tasks, so what it publishes is one of them, and `
 | Type | Decision |
 | --- | --- |
 | ID | ADR-RELEASE-TAG-GROUPS |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
 | Justifies | [REQ-RELEASE-DEFAULTS](#01MAWJKG3VYCV577RVT53ZTMPZ) |
 
@@ -733,7 +733,7 @@ No repository needs separate versions yet. The operator chose to build them with
 | Type | Decision |
 | --- | --- |
 | ID | ADR-RELEASE-STOP-ON-UNSELECTED |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
 
 When a caller selects one release with `--project`, `--root`, or from a project folder, `dev release publish` never publishes another release that was not selected. If the selected release depends on the `publish` task of an unselected release whose GitHub release is not finished yet, `dev` stops before any change and names that release. Rejected: publishing the unselected release too, because tagging and publishing a project that the caller did not select can ship an unintended version.
@@ -747,7 +747,7 @@ When a caller selects one release with `--project`, `--root`, or from a project 
 | Type | Decision |
 | --- | --- |
 | ID | ADR-RELEASE-FOLDER-ONLY |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
 
 A commit counts for a release whenever it changes a file owned by one of its projects, or by the root if the release includes the root, including shared lockfiles such as `Cargo.lock` written during another release's `apply`. Rejected: ignoring known lockfile names, because `dev` keeps knowledge of languages and package managers out of the program. Rejected: skipping commits tagged by another release, because a commit can change both releases and skipping it would drop breaking changes or release notes. Because `apply` requires a selection when there are several releases and `publish` never bumps versions, a shared lockfile change cannot publish the root by accident.
@@ -761,7 +761,7 @@ A commit counts for a release whenever it changes a file owned by one of its pro
 | Type | Decision |
 | --- | --- |
 | ID | ADR-RELEASE-SKIP-STALE |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
 
 In a repository with several releases, an unfinished release whose remote tag already names an earlier commit blocks only itself and releases that depend on it. `dev release publish` on a later commit still publishes independent releases, prints the commit and project selector needed to finish the blocked release on its own commit, and exits nonzero so CI flags the unfinished release. Rejected: aborting the whole command before checking other releases, which would halt every unrelated release in the monorepo until the broken one is fixed. Rejected: suggesting bare `dev release publish` on the earlier commit, which could publish an older manifest version of another release from that commit.

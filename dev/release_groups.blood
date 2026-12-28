@@ -393,12 +393,10 @@ fn collect_release_deps(workspace: dev.projects.Workspace, groups: Vec<Group>, o
     let .Some(settings) = dev.config.settings_of(found, start.variant) else { return }
     for need in settings.needs ?? [] {
         let target_proj = dev.config.target_project(start.project, need.target)
-        if need.variant.is_none() {
-            if publish_owner(groups, target_proj, need.task) is .Some(other_idx) && other_idx != own_idx {
-                if !deps.contains(other_idx) { deps.push(other_idx) }
-                // Do not traverse past another release's publish task; its own edges handle transitivity.
-                continue
-            }
+        if publish_owner(groups, target_proj, need.task) is .Some(other_idx) && other_idx != own_idx {
+            if !deps.contains(other_idx) { deps.push(other_idx) }
+            // Do not traverse past another release's publish task; its own edges handle transitivity.
+            continue
         }
         collect_release_deps(workspace, groups, own_idx, TaskNode { project: target_proj, task: need.task.clone(), variant: need.variant.clone() }, mut visited, mut deps)
     }
@@ -475,8 +473,23 @@ fn find_cycle(groups: Vec<Group>, deps: Vec<Vec<u64>>, done: Vec<bool>) -> Vec<s
     [header(groups[start])]
 }
 
+/// Named publish tasks belonging to release groups OTHER than `own_idx`, which must be pruned when
+/// planning `groups[own_idx]` so a dependent release never re-runs another release's publish task.
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn foreign_publish_tasks(groups: Vec<Group>, own_idx: u64) -> Vec<dev.plan.TargetTask> {
+    let out: Vec<dev.plan.TargetTask> = []
+    for i in 0..groups.len() {
+        if i == own_idx { continue }
+        for pt in groups[i].publish_tasks {
+            let tt = dev.plan.TargetTask { project: pt.project.clone(), task: pt.task.clone() }
+            if !out.contains(tt) { out.push(tt) }
+        }
+    }
+    out
+}
+
 /// All transitive dependency group indices of `target` in `deps` (excluding `target` itself).
-priv fn transitive_deps(deps: Vec<Vec<u64>>, target: u64) -> Vec<u64> {
+pub fn transitive_deps(deps: Vec<Vec<u64>>, target: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let queue: Vec<u64> = [d for d in deps[target]]
     let idx: u64 = 0

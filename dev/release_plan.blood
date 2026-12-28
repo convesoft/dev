@@ -166,12 +166,24 @@ fn file_updates_for_group(group: dev.release_groups.Group, current: semver.Versi
     updates
 }
 
+/// Computes scoped release notes for `group` at `version` from `known`, filtering commits by the
+/// nearest-folder rule when `!group.whole_repo`.
+// @mara implements REQ-RELEASE-NOTES
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn notes_for_group(root: str, group: dev.release_groups.Group, all_projects: Vec<str>, known: dev.history.History, version: semver.Version) -> str needs { std.sys.Env, std.sys.Process } fails { dev.version.Refused, dev.history.Unknown } {
+    let scope = dev.release_groups.commit_scope(group, all_projects)
+    let since = start_of(group.tag, known, version)?
+    let note_commits = dev.history.commits_in(root, known.head, since, scope)?
+    dev.notes.write(version.to_str(), dev.history.date(root, known.head)?, note_commits)
+}
+
 /// Plans one release `group` in `workspace`.
 // @mara implements REQ-RELEASE-PLAN
 // @mara implements REQ-RELEASE-OWN-VERSION
 // @mara implements REQ-RELEASE-DEFAULTS
 // @mara implements ADR-RELEASE-FOLDER-ONLY
-pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, foreign: Vec<dev.plan.TargetTask>, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let current = current_for_group(workspace.root, group)?
     if dev.version.is_never(current) {
         if !(want is .Next) {
@@ -234,7 +246,7 @@ pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.G
     let latest = group.can_be_latest && dev.publish.is_latest(version, known.there)
     let excluded: Vec<str> = if workspace.root_config is .Some(rc) { rc.exclude.clone() } else { [] }
     dev.publish.check_sparse(workspace.root, excluded)?
-    let pub_plan = dev.publish.plan_publish_group(workspace, group, version, [])?
+    let pub_plan = dev.publish.plan_publish_group(workspace, group, foreign, version, [])?
     let publish = dev.publish.steps(workspace.root, dev.publish.Work {
         version: version.clone(),
         tag: tag.clone(),
@@ -332,7 +344,8 @@ pub fn plan_workspace(workspace: dev.projects.Workspace, selection: dev.release_
     let items: Vec<GroupPlan> = []
     for idx in selected {
         let g = groups[idx].clone()
-        items.push(GroupPlan { group: g.clone(), plan: plan_group(workspace, g, want, writes)? })
+        let foreign = dev.release_groups.foreign_publish_tasks(groups, idx)
+        items.push(GroupPlan { group: g.clone(), plan: plan_group(workspace, g, foreign, want, writes)? })
     }
     if writes { check_cross_group_writes(items)? }
     // A single-release repository keeps classic text/JSON output from any working directory unless

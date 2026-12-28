@@ -515,9 +515,9 @@ version = { file = "FILE_VER", line = "{version}" }
         self.assertNotIn("releases", inside)
         self.assertEqual(inside["next"], "1.0.1")
 
-        # 2. Invalid publish selector is rejected rather than ignored.
+        # 2. Unknown publish project selector is rejected rather than ignored.
         bad_pub = self.refused("publish", "--project", "missing")
-        self.assertIn("does not accept --project", bad_pub)
+        self.assertIn("there is no project named missing", bad_pub)
 
         # 3. log.showRoot=false and diff.ignoreSubmodules=all do not drop commits in multi-release repos.
         write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\n')
@@ -529,10 +529,10 @@ version = { file = "FILE_VER", line = "{version}" }
         self.assertIn("add p", multi["p-v{version}"]["notes"])
         self.assertEqual(multi["p-v{version}"]["next"], "0.1.0")
 
-        # 4. Phase-1 publish guard refuses both project-tagged releases AND project [release] sharing root's tag.
-        self.assertIn("Phase 2", self.refused("publish", cwd=os.path.join(self.root, "p")))
+        # 4. Publish without a remote refuses cleanly for project-tagged releases, and shared releases catch version disagreement.
+        self.assertIn("no remote", self.refused("publish", cwd=os.path.join(self.root, "p")))
         write_file("p/dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
-        self.assertIn("Phase 2", self.refused("publish"))
+        self.assertIn("disagree", self.refused("publish"))
 
         # 5. publish = { task = ... } plans its named task after tag and before github_release.
         write_file(

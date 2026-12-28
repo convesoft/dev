@@ -123,6 +123,14 @@ fn is_kept(name: str) -> bool {
 /// The name of the file at `path`.
 fn name_of(path: str) -> str { std.path.file_name(path) ?? "" }
 
+/// One owner's declared `assets` entries rooted at `dir`. `prefix` is empty for the root and
+/// `"<project>/"` for a project, used only when displaying missing entries.
+pub struct ScopedAssets {
+    pub dir: str,
+    pub prefix: str,
+    pub entries: Vec<str>,
+}
+
 /// Those of the `declared` files and patterns for which no name in `stored` fits.
 // @mara implements REQ-RELEASE-RESUME
 pub fn lacking(declared: Vec<str>, stored: Vec<str>) -> Vec<str> {
@@ -132,6 +140,20 @@ pub fn lacking(declared: Vec<str>, stored: Vec<str>) -> Vec<str> {
         let has = stored.contains(name)
         for known in stored { has = has || fits(name, known) }
         if !has { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// Like `lacking`, across multiple asset owners in one release group.
+// @mara implements REQ-RELEASE-RESUME
+// @mara implements REQ-RELEASE-DEFAULTS
+pub fn lacking_scoped(owners: Vec<ScopedAssets>, stored: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for owner in owners {
+        for entry in lacking(owner.entries, stored) {
+            let display = if entry.starts_with("/") || owner.prefix.is_empty() { entry.clone() } else { "${owner.prefix}$entry" }
+            out.push(display)
+        }
     }
     out
 }
@@ -150,45 +172,47 @@ fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.s
     fail why
 }
 
-/// Scans `declared` below `root`. With `allow_missing`, entries without files yet are recorded in
-/// the second list and given placeholder `NAME` entries for preview, while files that exist are
-/// still validated without colliding with placeholders or counting placeholders toward `MOST`.
-fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
+/// Scans `owners` across all declaring directories of one release group, checking duplicate asset
+/// basenames and GitHub limits across the whole group together.
+fn scan_scoped(owners: Vec<ScopedAssets>, allow_missing: bool) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
     let real: Vec<File> = []
     let preview: Vec<File> = []
     let absent: Vec<str> = []
     try {
-        for entry in declared {
-            let any = false
-            let paths = expand(root, entry)?
-            if paths.is_empty() { paths.push(if entry.starts_with("/") { entry.clone() } else { std.path.join(root, entry) }) }
-            for path in paths {
-                let .Some(stat) = stat_of(path)? else { continue }
-                // A pattern can fit a directory next to the files.
-                if stat.kind != .File { continue }
-                any = true
-                let name = name_of(path)
-                let shown = dev.call.to_shell([path.clone()])
-                if stat.len == 0 { fail refused("the file $shown in assets is empty, which GitHub does not accept") }
-                if stat.len >= LIMIT { fail refused("the file $shown in assets has 2 GiB or more, which GitHub does not accept") }
-                if !is_kept(name) { fail refused("GitHub would change the name of the file $shown in assets. A name can have the letters a-z and A-Z, digits, - and _, and single dots between them") }
-                std.sys.Fs.close(move std.sys.Fs.open(path, .Read)?)?
-                let known = false
-                for file in real {
-                    if file.path == path { known = true } else if file.name == name { fail refused("two files in assets have the same name: ${dev.call.to_shell([file.path.clone()])} and $shown") }
+        for owner in owners {
+            for entry in owner.entries {
+                let any = false
+                let paths = expand(owner.dir, entry)?
+                if paths.is_empty() { paths.push(if entry.starts_with("/") { entry.clone() } else { std.path.join(owner.dir, entry) }) }
+                for path in paths {
+                    let .Some(stat) = stat_of(path)? else { continue }
+                    // A pattern can fit a directory next to the files.
+                    if stat.kind != .File { continue }
+                    any = true
+                    let name = name_of(path)
+                    let shown = dev.call.to_shell([path.clone()])
+                    if stat.len == 0 { fail refused("the file $shown in assets is empty, which GitHub does not accept") }
+                    if stat.len >= LIMIT { fail refused("the file $shown in assets has 2 GiB or more, which GitHub does not accept") }
+                    if !is_kept(name) { fail refused("GitHub would change the name of the file $shown in assets. A name can have the letters a-z and A-Z, digits, - and _, and single dots between them") }
+                    std.sys.Fs.close(move std.sys.Fs.open(path, .Read)?)?
+                    let known = false
+                    for file in real {
+                        if file.path == path { known = true } else if file.name == name { fail refused("two files in assets have the same name: ${dev.call.to_shell([file.path.clone()])} and $shown") }
+                    }
+                    if !known {
+                        let found = File { path: path.clone(), name }
+                        real.push(found.clone())
+                        preview.push(found)
+                    }
                 }
-                if !known {
-                    let found = File { path: path.clone(), name }
-                    real.push(found.clone())
-                    preview.push(found)
-                }
-            }
-            if !any {
-                if allow_missing {
-                    absent.push(entry.clone())
-                    preview.push(File { path: entry.clone(), name: "NAME", is_placeholder: true })
-                } else {
-                    fail refused("there is no file for ${dev.call.to_shell([entry.clone()])} in assets of [release]. Build the files before you publish")
+                if !any {
+                    let display = if entry.starts_with("/") || owner.prefix.is_empty() { entry.clone() } else { "${owner.prefix}$entry" }
+                    if allow_missing {
+                        absent.push(display.clone())
+                        preview.push(File { path: display, name: "NAME", is_placeholder: true })
+                    } else {
+                        fail refused("there is no file for ${dev.call.to_shell([display])} in assets of [release]. Build the files before you publish")
+                    }
                 }
             }
         }
@@ -204,7 +228,7 @@ fn scan(root: str, declared: Vec<str>, allow_missing: bool) -> (Vec<File>, Vec<s
 /// a file.
 // @mara implements REQ-RELEASE-ASSETS
 pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
-    let (files, _) = scan(root, declared, false)?
+    let (files, _) = scan_scoped([ScopedAssets { dir: root.clone(), prefix: "", entries: declared.clone() }], false)?
     files
 }
 
@@ -213,5 +237,21 @@ pub fn find(root: str, declared: Vec<str>) -> Vec<File> needs { std.sys.Fs } fai
 // @mara implements REQ-RELEASE-ASSETS
 // @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
 pub fn find_available(root: str, declared: Vec<str>) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
-    scan(root, declared, true)?
+    scan_scoped([ScopedAssets { dir: root.clone(), prefix: "", entries: declared.clone() }], true)?
+}
+
+/// Like `find`, across every `ScopedAssets` owner of a release group.
+// @mara implements REQ-RELEASE-ASSETS
+// @mara implements REQ-RELEASE-DEFAULTS
+pub fn find_scoped(owners: Vec<ScopedAssets>) -> Vec<File> needs { std.sys.Fs } fails { dev.version.Refused } {
+    let (files, _) = scan_scoped(owners, false)?
+    files
+}
+
+/// Like `find_available`, across every `ScopedAssets` owner of a release group.
+// @mara implements REQ-RELEASE-ASSETS
+// @mara implements REQ-RELEASE-PUBLISH-DRY-RUN
+// @mara implements REQ-RELEASE-DEFAULTS
+pub fn find_available_scoped(owners: Vec<ScopedAssets>) -> (Vec<File>, Vec<str>) needs { std.sys.Fs } fails { dev.version.Refused } {
+    scan_scoped(owners, true)?
 }
