@@ -104,18 +104,42 @@ pub fn is_variant_only(task: dev.config.Task) -> bool {
 /// The shortest call of `variant` of `task` that a person can copy.
 // @mara implements REQ-VARIANT-WORD
 pub fn shortest(task: dev.config.Task, variant: Option<str>) -> str {
-    if variant is .Some(name) {
-        if is_variant_only(task) && !name.starts_with("-") { return dev.call.to_shell(["dev", task.name.clone(), name.clone()]) }
+    shortest_for(.None, false, task, variant)
+}
+
+/// The shortest call of `variant` of `task` for `project` (`None` = root, using `--root` when
+/// `use_root` is true).
+pub fn shortest_for(project: Option<str>, use_root: bool, task: dev.config.Task, variant: Option<str>) -> str {
+    let words: Vec<str> = ["dev", task.name.clone()]
+    if project is .Some(name) {
+        words.push("--project")
+        words.push(name.clone())
+    } else if use_root {
+        words.push("--root")
     }
-    call_of(.None, task.name, variant)
+    if variant is .Some(name) {
+        if is_variant_only(task) && !name.starts_with("-") {
+            words.push(name.clone())
+        } else {
+            words.push("--variant")
+            words.push(name.clone())
+        }
+    }
+    dev.call.to_shell(words)
 }
 
 /// A call of `task` that a person can copy.
 pub fn call_of(project: Option<str>, task: str, variant: Option<str>) -> str {
+    call_of_target(project, false, task, variant)
+}
+
+fn call_of_target(project: Option<str>, use_root: bool, task: str, variant: Option<str>) -> str {
     let words: Vec<str> = ["dev", task.clone()]
     if project is .Some(name) {
         words.push("--project")
         words.push(name.clone())
+    } else if use_root {
+        words.push("--root")
     }
     if variant is .Some(name) {
         words.push("--variant")
@@ -158,13 +182,15 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
         commands = place(run, all, display)?
     } else if needs.is_empty() {
         // @mara implements REQ-VARIANT-ONLY
-        fail Refused { message: "$display runs only as a variant. ${variant_list(task)}. For example: ${shortest(task, .Some(task.variants[0].name.clone()))}" }
+        let use_root = project.is_none() && !workspace.all_projects.is_empty()
+        fail Refused { message: "$display runs only as a variant. ${variant_list(task)}. For example: ${shortest_for(project, use_root, task, .Some(task.variants[0].name.clone()))}" }
     } else if !args.is_empty() {
         // @mara implements REQ-GROUP-ARGUMENTS
         let names: Vec<str> = []
         for need in needs {
             let need_proj = dev.config.target_project(project, need.target)
-            names.push(call_of(need_proj, need.task, need.variant))
+            let need_root = (need.target is .Root) || (need_proj.is_none() && !workspace.all_projects.is_empty())
+            names.push(call_of_target(need_proj, need_root, need.task, need.variant))
         }
         fail Refused { message: "$display is a group and takes no arguments. Call one of its tasks: ${std.text.join(names, ", ")}" }
     }
@@ -285,9 +311,11 @@ pub fn plan(workspace: dev.projects.Workspace, call: dev.call.Call) -> Vec<Step>
     let all_variant_only = !targets.is_empty()
     for target in targets { all_variant_only = all_variant_only && is_variant_only(target.task) }
     if variants.is_empty() && call.bare && all_variant_only {
-        dev.call.add_variants(mut variants, args[0], call.task) catch { dev.call.Usage { message: _ } =>
-            fail Refused { message: "a variant of ${call.task} needs a name. ${variant_list(targets[0].task)}. For example: ${shortest(targets[0].task, .Some(targets[0].task.variants[0].name.clone()))}" }
-        }
+        dev.call.add_variants(mut variants, args[0], call.task) catch { dev.call.Usage { message: _ } => {
+            let ex_proj: Option<str> = if targets.len() == 1 { targets[0].project.clone() } else { .None }
+            let ex_root = targets.len() == 1 && ex_proj.is_none() && !workspace.all_projects.is_empty()
+            fail Refused { message: "a variant of ${call.task} needs a name. ${variant_list(targets[0].task)}. For example: ${shortest_for(ex_proj, ex_root, targets[0].task, .Some(targets[0].task.variants[0].name.clone()))}" }
+        } }
         args = args.slice(1, args.len())
     }
     // @mara implements REQ-PROJECT-ARGUMENTS

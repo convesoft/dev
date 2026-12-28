@@ -167,8 +167,9 @@ fn resolved(dir: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => dir.clone() }
 }
 
-/// The calls of `dev` that run `direct`.
-fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
+/// The calls of `dev` that run `direct`. `use_root` adds `--root` when recommending a task of the
+/// repository root in a monorepo with projects.
+fn calls_for(config: dev.config.Config, use_root: bool, direct: dev.shell.Direct) -> Best needs { std.sys.Fs } {
     let best = Best {}
     for task in config.tasks {
         let choices: Vec<Option<str>> = [.None]
@@ -177,7 +178,7 @@ fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs 
             let .Some(settings) = dev.config.settings_of(task, choice) else { continue }
             let accepts = dev.plan.accepts_args(settings)
             let dir = resolved(std.path.join(config.root, settings.cwd ?? "."))
-            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest(task, choice))
+            best.offer(fit(dev.plan.commands_of(settings.run ?? [], settings.args), dir, accepts, direct), dev.plan.shortest_for(.None, use_root, task, choice))
         }
     }
     if config.setup is .Some(setup) { best.offer(fit(setup.run, config.root, false, direct), "dev setup") }
@@ -185,8 +186,8 @@ fn calls_for(config: dev.config.Config, direct: dev.shell.Direct) -> Best needs 
 }
 
 /// What the agent reads instead of the output of its command.
-fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) -> str needs { std.sys.Fs } {
-    let best = calls_for(config, direct)
+fn reason(config: dev.config.Config, use_root: bool, entry: Vec<str>, direct: dev.shell.Direct) -> str needs { std.sys.Fs } {
+    let best = calls_for(config, use_root, direct)
     let calls = best.calls
     let listed = dev.call.to_shell(entry)
     let start = "This repository runs `$listed` through dev."
@@ -199,27 +200,43 @@ fn reason(config: dev.config.Config, entry: Vec<str>, direct: dev.shell.Direct) 
     "$start Run $shown instead.$pass If no task fits (see `dev list`), $queued"
 }
 
+/// Loads and validates the active configuration for `dir` (including cross-project `needs`),
+/// returning `(config, use_root)` or `None` if no valid configuration applies.
+fn load_for_hook(dir: str) -> Option<(dev.config.Config, bool)> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    let discovered: Option<Option<dev.projects.Found>> = try dev.projects.discover(dir)
+    let .Some(.Some(found)) = discovered else { return .None }
+    if found.current is .Some(cur) {
+        let .Ok(ws) = (try dev.projects.load_reachable(found, [cur.name.clone()])) else { return .None }
+        for loaded in ws.projects {
+            if loaded.name == cur.name { return .Some((loaded.config.clone(), false)) }
+        }
+        return .None
+    }
+    let .Ok(ws) = (try dev.projects.load_reachable(found, [])) else { return .None }
+    let .Some(root_cfg) = ws.root_config else { return .None }
+    .Some((root_cfg, !ws.all_projects.is_empty()))
+}
+
 /// Why `event` is refused. `None` lets it run.
 // @mara implements REQ-GUARD-REFUSE
-fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+fn refusal(event: Event) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
     // Most lines stay in one directory.
-    let known: Map<str, Option<dev.config.Config>> = Map.new()
+    let known: Map<str, Option<(dev.config.Config, bool)>> = Map.new()
     for found in dev.shell.commands(event.line, event.dir, std.sys.Env.var("HOME")) {
         if !known.contains(found.dir) {
-            let result = try dev.config.load(found.dir)
-            known.insert(found.dir.clone(), result.ok())
+            known.insert(found.dir.clone(), load_for_hook(found.dir))
         }
-        let .Some(.Some(config)) = known.lookup(found.dir) else { continue }
+        let .Some(.Some((config, use_root))) = known.lookup(found.dir) else { continue }
         for entry in config.refused {
             if !is_listed(found.words, entry.words) { continue }
-            return .Some(reason(config, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }))
+            return .Some(reason(config, use_root, entry.words, dev.shell.Direct { dir: resolved(found.dir), words: found.words.clone() }))
         }
     }
     .None
 }
 
 /// The refusal of the event on standard input, as the agent reads it. `None` lets the command run.
-fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let doc = std.json.Doc.parse_bytes(std.sys.Stdio.read_all_bytes(LIMIT)?)?
     let .Some(event) = read(agent, doc.root()) else { return .None }
     let .Some(why) = refusal(event) else { return .None }
@@ -229,7 +246,7 @@ fn respond(agent: Agent) -> Option<str> needs { std.sys.Env, std.sys.FsSys, std.
 
 /// Answers the agent `name`. Whatever fails, it prints nothing, and then the command runs.
 // @mara implements REQ-GUARD-OPEN
-pub fn answer(name: str) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+pub fn answer(name: str) needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } {
     let .Some(agent) = agent_of(name) else { return }
     let result: Option<Option<str>> = try respond(agent)
     if result is .Some(.Some(text)) { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return } }

@@ -383,3 +383,33 @@ needs = [{ root = true, task = "build" }]
         # 4. Scoped extension call refuses invalid cross-project needs before starting extension.
         self.write("web/dev.toml", 'format = 1\n[task.x]\nneeds = [{ project = "gone", task = "build" }]\n')
         self.assertIn("no project named gone", self.refused("npm", "--help", cwd="web"))
+
+        # 5. Hook at root recommends --root in a monorepo, and stays silent on invalid cross-project needs.
+        self.write("dev.toml", 'format = 1\n[guard]\nrefuse = ["echo root"]\n[task]\nbuild = "echo root"\n')
+        self.write("web/dev.toml", 'format = 1\n[task]\nbuild = "echo web"\n')
+        hook_root = self.call("hook", "codex", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo root"}}))
+        self.assertEqual(hook_root.returncode, 0, hook_root.stderr)
+        self.assertIn("`dev build --root`", hook_root.stdout)
+
+        self.write("dev.toml", '''format = 1
+[guard]
+refuse = ["cargo build"]
+[task.build]
+run = "cargo build"
+needs = [{ project = "gone", task = "compile" }]
+''')
+        hook_invalid = self.call("hook", "codex", input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "cargo build"}}))
+        self.assertEqual((hook_invalid.returncode, hook_invalid.stdout), (0, ""))
+
+        # 6. Variant-only and group error hints keep --project and --root targets.
+        self.write("dev.toml", 'format = 1\n[task]\ngenerate = "echo root"\n[task.deploy.variant.prod]\nrun = "echo root"\n')
+        self.write("web/dev.toml", '''format = 1
+[task]
+generate = "echo web"
+[task.deploy.variant.prod]
+run = "echo web"
+[task.checks]
+needs = [{ root = true, task = "generate" }]
+''')
+        self.assertIn("dev deploy --project web prod", self.refused("deploy", "--project", "web"))
+        self.assertIn("dev generate --root", self.refused("checks", "xyz", cwd="web"))
