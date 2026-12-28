@@ -1,7 +1,7 @@
 /// Reads the text of `dev.toml` into a `Config` and checks every rule that needs only the file.
 namespace dev.config
 
-const SETTINGS: str = "run, args, env, cwd, needs, weight"
+const SETTINGS: str = "run, extension, args, env, cwd, needs, weight"
 
 /// What makes a file invalid, where it is, and what to change. Ready to print.
 @derive(std.Eq, std.Show)
@@ -126,14 +126,30 @@ fn weight_of(at: str, value: toml.Value) -> Weight fails { Invalid } {
 }
 
 fn no_settings() -> Settings {
-    Settings { run: .None, args: [], env: [], cwd: .None, needs: .None, weight: .None }
+    Settings { run: .None, extension: .None, args: [], env: [], cwd: .None, needs: .None, weight: .None }
 }
 
 /// Sets `key` if a task and a variant share it, and says whether they do.
-fn Settings.set(mut s: Settings, at: str, key: str, value: toml.Value) -> bool fails { Invalid } {
+// @mara implements REQ-EXTENSION-TASK
+// @mara implements ADR-EXTENSION-TASK
+fn Settings.set(mut s: Settings, task_name: str, at: str, key: str, value: toml.Value) -> bool fails { Invalid } {
     let here = "$at.$key"
     match key {
-        "run" => s.run = .Some(commands_of(here, value)?),
+        "run" => {
+            if s.extension.is_some() {
+                fail invalid(at, "cannot have both run and extension. Use either run or extension.")
+            }
+            s.run = .Some(commands_of(here, value)?)
+        }
+        "extension" => {
+            if s.run.is_some() {
+                fail invalid(at, "cannot have both run and extension. Use either run or extension.")
+            }
+            let ext = text_of(here, value)?
+            check_extension_name(here, ext)?
+            s.extension = .Some(ext.clone())
+            s.run = .Some([Command { words: ["dev-$ext", task_name.clone()] }])
+        }
         "args" => s.args = texts_of(here, value)?,
         "env" => s.env = variables_of(here, value)?,
         "cwd" => {
@@ -205,7 +221,7 @@ fn variants_of(task: str, at: str, value: toml.Value) -> Vec<Variant> fails { In
                 let replacement = free_variant(taken, "${entry.key}-affected")
                 fail invalid(here, "has the key \"affected\", which dev no longer accepts. Write a variant of its own instead, such as [task.${toml_key(task)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", task.clone(), "--variant", replacement])}.")
             }
-            if !settings.set(here, field.key, field.value)? { fail unknown_key(here, field.key, SETTINGS) }
+            if !settings.set(task, here, field.key, field.value)? { fail unknown_key(here, field.key, SETTINGS) }
         }
         variants.push(Variant { name: entry.key.clone(), settings })
     }
@@ -244,7 +260,7 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
         } else if entry.key == "affected" {
             let replacement = free_variant(taken, "affected")
             fail invalid(at, "has the key \"affected\", which dev no longer accepts. Write a variant instead: [task.${toml_key(name)}.variant.${toml_key(replacement)}] with run = ..., and call ${dev.call.to_shell(["dev", name.clone(), "--variant", replacement])}.")
-        } else if !settings.set(at, entry.key, entry.value)? {
+        } else if !settings.set(name, at, entry.key, entry.value)? {
             fail unknown_key(at, entry.key, "$SETTINGS, variant")
         }
     }

@@ -93,22 +93,62 @@ pub fn main() -> u8 {
                     let ws = workspace()?
                     // @mara implements REQ-DOCTOR
                     // @mara implements REQ-PROJECT-SETTINGS
+                    // @mara implements REQ-EXTENSION-TASK
                     let machine = try dev.machine.load()
                     let added: Vec<dev.config.Variable> = if machine is .Ok(.Some(settings)) { settings.env.clone() } else { [] }
-                    let has_programs = false
+                    let has_doctor_programs = false
+                    let has_ext_programs = false
                     let failed = machine.is_err()
                     for (project_name, cfg) in dev.projects.configs(ws, false) {
-                        has_programs = has_programs || !cfg.programs.is_empty()
+                        has_doctor_programs = has_doctor_programs || !cfg.programs.is_empty()
                         let prefix = if project_name is .Some(name) { "$name: " } else { "" }
+                        let reported: Vec<str> = []
                         for program in dev.execute.missing(cfg.programs, cfg.env, added, cfg.root) {
                             failed = true
-                            std.sys.Stdio.eprintln("dev: ${prefix}cannot find the program $program")
+                            if !reported.contains(program) {
+                                reported.push(program.clone())
+                                std.sys.Stdio.eprintln("dev: ${prefix}cannot find the program $program")
+                            }
+                        }
+                        let no_env: Vec<dev.config.Variable> = []
+                        for task in cfg.tasks {
+                            let choices: Vec<dev.config.Settings> = [task.settings.clone()]
+                            for variant in task.variants { choices.push(dev.config.combine(task.settings, variant.settings)) }
+                            for settings in choices {
+                                let .Some(ext) = settings.extension else { continue }
+                                has_ext_programs = true
+                                let program = "dev-$ext"
+                                let weight = settings.weight ?? .Shared
+                                let missed = if weight is .Light | .LongRunning {
+                                    if settings.cwd is .Some(dir) { dev.execute.missing([program], settings.env, no_env, std.path.join(cfg.root, dir)) } else { dev.execute.missing([program], settings.env, no_env, cfg.root) }
+                                } else {
+                                    if settings.cwd is .Some(dir) { dev.execute.missing([program], settings.env, added, std.path.join(cfg.root, dir)) } else { dev.execute.missing([program], settings.env, added, cfg.root) }
+                                }
+                                for miss in missed {
+                                    failed = true
+                                    if !reported.contains(miss) {
+                                        reported.push(miss.clone())
+                                        std.sys.Stdio.eprintln("dev: ${prefix}cannot find the program $miss")
+                                    }
+                                }
+                            }
                         }
                     }
                     if machine is .Err(broken) { std.sys.Stdio.eprintln("dev: ${broken.message}") }
                     let shown: Vec<str> = []
                     let valid = if ws.projects.is_empty() { "dev.toml is valid" } else { "every dev.toml is valid" }
-                    if !failed { shown.push(if !has_programs { valid } else { "$valid, and every program in [doctor] is there" }) }
+                    if !failed {
+                        let status_line = if has_doctor_programs && has_ext_programs {
+                            "$valid, and every program in [doctor] and every extension is there"
+                        } else if has_doctor_programs {
+                            "$valid, and every program in [doctor] is there"
+                        } else if has_ext_programs {
+                            "$valid, and every extension program is there"
+                        } else {
+                            valid
+                        }
+                        shown.push(status_line)
+                    }
                     if machine is .Ok(settings) {
                         let advice = dev.limits.advise(settings)
                         for warning in advice.warnings { std.sys.Stdio.eprintln("dev: $warning") }

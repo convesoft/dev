@@ -23,10 +23,12 @@ pub enum Target { Own, Root, Project { name: str } }
 pub struct Need { pub target: Target, pub task: str, pub variant: Option<str> }
 
 /// The keys that a task and a variant share. `None` means that the file does not set the key, which
-/// matters when a variant replaces the values of its task.
+/// matters when a variant replaces the values of its task. When `extension` is `Some(name)`, `run`
+/// holds the synthesized command `dev-NAME <task>`.
 @derive(std.Eq, std.Show)
 pub struct Settings {
     pub run: Option<Vec<Command>>,
+    pub extension: Option<str> = .None,
     pub args: Vec<str>,
     pub env: Vec<Variable>,
     pub cwd: Option<str>,
@@ -79,6 +81,7 @@ pub fn combine(task: Settings, variant: Settings) -> Settings {
     if variant.run.is_some() {
         // The args of the task belong to the command that is replaced.
         out.run = variant.run.clone()
+        out.extension = variant.extension.clone()
         out.args = []
     }
     for arg in variant.args { out.args.push(arg.clone()) }

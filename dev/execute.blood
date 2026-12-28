@@ -338,12 +338,42 @@ pub fn output_of(step: dev.plan.Step) -> Vec<u8> needs { std.sys.Env, std.sys.Fs
     output(signals, step)?
 }
 
+/// Checks that the program `dev-NAME` for every extension step in `steps` exists before any step
+/// starts. Returns `Some(127)` after reporting every missing extension program, or `None` if all exist.
+// @mara implements REQ-EXTENSION-TASK
+pub fn check_extensions(steps: Vec<dev.plan.Step>) -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } {
+    let has_ext = for step in steps { if step.extension.is_some() { break true } } else { false }
+    if !has_ext { return .None }
+    let held = dev.queue.holder().is_some()
+    let machine_env: Vec<dev.config.Variable> = if held {
+        []
+    } else if (try dev.machine.load()) is .Ok(.Some(settings)) {
+        settings.env.clone()
+    } else {
+        []
+    }
+    let missing_any = false
+    let no_env: Vec<dev.config.Variable> = []
+    for step in steps {
+        let .Some(ext) = step.extension else { continue }
+        let program = "dev-$ext"
+        let path = search_path(if step.weight is .Light | .LongRunning { path_of(step.env, no_env) } else { path_of(step.env, machine_env) })
+        if locate(program, step.cwd, path).is_none() {
+            missing_any = true
+            let label = dev.config.step_label(step.project, step.task, step.variant)
+            std.sys.Stdio.eprintln("dev: $label: cannot find the program $program")
+        }
+    }
+    if missing_any { .Some(127) } else { .None }
+}
+
 /// Runs `steps` and returns the exit status of `dev`. A single step runs as if the caller had started its
 /// commands directly.
 pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs } {
     // A group runs nothing itself.
     let working = steps.filter { step => !step.commands.is_empty() }
     if working.is_empty() { return 0 }
+    if check_extensions(working) is .Some(status) { return status }
     let signals = dev.process.watch()?
     if working.len() > 1 { return dev.parallel.run(signals, steps) }
     let told = dev.scope.Told.nothing()

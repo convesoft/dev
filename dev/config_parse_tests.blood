@@ -398,6 +398,40 @@ test "exclude is parsed at root and refused in projects, and root env is inherit
     assert err_release.contains("release belongs only in the dev.toml at the root")
 }
 
+// @mara verifies REQ-EXTENSION-TASK
+// @mara verifies ADR-EXTENSION-TASK
+test "a task or variant can declare extension in place of run" {
+    let cfg = read("""
+        [task.pack]
+        extension = "npm"
+        args = ["--extra"]
+        weight = "light"
+
+        [task.pack.variant.custom]
+        run = "echo custom"
+
+        [task.build]
+        run = "echo build"
+
+        [task.build.variant.ext]
+        extension = "cargo"
+    """)?
+    assert cfg.tasks[0].settings.extension == .Some("npm")
+    assert cfg.tasks[0].settings.run == .Some([command(["dev-npm", "pack"])])
+    let custom = settings_of(cfg.tasks[0], .Some("custom"))
+    assert custom is .Some(cs) && cs.extension.is_none() && cs.run == .Some([command(["echo", "custom"])]) && cs.args.is_empty()
+    let ext_var = settings_of(cfg.tasks[1], .Some("ext"))
+    assert ext_var is .Some(es) && es.extension == .Some("cargo") && es.run == .Some([command(["dev-cargo", "build"])])
+
+    refuses("[task.pack]\nrun = \"a\"\nextension = \"npm\"", "task.pack", "cannot have both run and extension")
+    refuses("[task.pack]\nextension = \"npm\"\nrun = \"a\"", "task.pack", "cannot have both run and extension")
+    refuses("[task.pack.variant.v]\nrun = \"a\"\nextension = \"npm\"", "task.pack.variant.v", "cannot have both run and extension")
+    refuses("[task.pack]\nextension = 1", "task.pack.extension", "must be a string")
+    refuses("[task.pack]\nextension = \"release\"", "task.pack.extension", "cannot be the name of an extension")
+    refuses("[task.pack]\nextension = \"a/b\"", "task.pack.extension", "cannot be the name of an extension")
+    refuses("[task.pack]\nextension = \"-bad\"", "task.pack.extension", "has a extension named")
+}
+
 // @mara verifies REQ-PROJECT-NEEDS
 test "cross-project and root needs parse cleanly and refuse invalid forms" {
     let config = read("""

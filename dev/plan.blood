@@ -12,6 +12,7 @@ pub struct Step {
     pub project: Option<str>,
     pub task: str,
     pub variant: Option<str>,
+    pub extension: Option<str> = .None,
     pub commands: Vec<dev.config.Command>,
     pub env: Vec<dev.config.Variable>,
     pub root: str,
@@ -195,7 +196,7 @@ fn add(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Option<
         after.push(add(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope)?)
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
-    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), commands, env: settings.env.clone(), root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
+    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), commands, env: settings.env.clone(), root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
     steps.len() - 1
 }
 
