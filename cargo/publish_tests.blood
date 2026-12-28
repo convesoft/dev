@@ -1,0 +1,60 @@
+namespace cargo
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "publish_call targets crates-io with explicit package@version specs and optional dry-run" {
+    let crates: Vec<Crate> = [
+        Crate { name: "demo-a", version: "0.2.0", manifest_path: "/ws/a/Cargo.toml", dir: "/ws/a", publish_to_crates_io: true },
+        Crate { name: "demo-b", version: "0.2.0", manifest_path: "/ws/b/Cargo.toml", dir: "/ws/b", publish_to_crates_io: true },
+    ]
+    assert publish_call("/ws/Cargo.toml", crates, false) == [
+        "cargo", "publish", "--manifest-path", "/ws/Cargo.toml", "--registry", "crates-io",
+        "-p", "demo-a@0.2.0", "-p", "demo-b@0.2.0",
+    ]
+    assert publish_call("/ws/Cargo.toml", crates, true) == [
+        "cargo", "publish", "--manifest-path", "/ws/Cargo.toml", "--registry", "crates-io",
+        "-p", "demo-a@0.2.0", "-p", "demo-b@0.2.0", "--dry-run",
+    ]
+}
+
+// @mara verifies REQ-CARGO-PUBLISH
+test "validate_publishable filters publish=false and refuses mismatches and duplicate normalized names" {
+    let base_ws = Workspace {
+        root: "/ws",
+        cwd_manifest: "/ws/Cargo.toml",
+        is_workspace: true,
+        crates: [
+            Crate { name: "demo-a", version: "0.2.0", manifest_path: "/ws/a/Cargo.toml", dir: "/ws/a", publish_to_crates_io: true },
+            Crate { name: "private-c", version: "0.2.0", manifest_path: "/ws/c/Cargo.toml", dir: "/ws/c", publish_to_crates_io: false },
+        ],
+        all_members: [],
+    }
+    let kept = validate_publishable(base_ws, .Some("0.2.0"))?
+    assert kept.len() == 1
+    assert kept[0].name == "demo-a"
+
+    // Version mismatch is rejected before any registry call.
+    assert (try validate_publishable(base_ws, .Some("0.3.0"))).is_err()
+
+    // Workspace with no publishable crates fails.
+    let none_ws = Workspace {
+        root: "/ws",
+        cwd_manifest: "/ws/Cargo.toml",
+        is_workspace: true,
+        crates: [Crate { name: "priv", version: "0.1.0", manifest_path: "/ws/p/Cargo.toml", dir: "/ws/p", publish_to_crates_io: false }],
+        all_members: [],
+    }
+    assert (try validate_publishable(none_ws, .None)).is_err()
+
+    // Duplicate normalized crate names (foo-bar vs foo_bar) fail.
+    let dup_ws = Workspace {
+        root: "/ws",
+        cwd_manifest: "/ws/Cargo.toml",
+        is_workspace: true,
+        crates: [
+            Crate { name: "foo-bar", version: "0.1.0", manifest_path: "/ws/a/Cargo.toml", dir: "/ws/a", publish_to_crates_io: true },
+            Crate { name: "foo_bar", version: "0.1.0", manifest_path: "/ws/b/Cargo.toml", dir: "/ws/b", publish_to_crates_io: true },
+        ],
+        all_members: [],
+    }
+    assert (try validate_publishable(dup_ws, .None)).is_err()
+}

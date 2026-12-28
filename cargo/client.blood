@@ -1,6 +1,8 @@
 /// Runs programs that `dev-cargo` needs, and collects signals so nothing keeps running after one.
 namespace cargo
 
+pub const SECOND: u64 = 1_000_000_000
+
 /// What stops the program. `message` says why, ready to print after the name of the program.
 @derive(std.Eq, std.Show)
 pub struct Failure { pub message: str }
@@ -16,8 +18,13 @@ pub struct Answer { pub status: u8, pub out: Vec<u8>, pub err: str }
 
 /// Starts the programs that this one needs, and waits. A signal ends each of these calls.
 pub service Machine {
-    /// Runs `words` and captures stdout and stderr.
+    /// Runs `words` without Cargo registry tokens and captures stdout and stderr.
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped };
+    /// Runs `words` with the caller's streams and returns the exit status.
+    /// Cargo registry tokens are stripped unless `allow_token` is true.
+    fn show(words: Vec<str>, allow_token: bool) -> u8 fails { Failure, Stopped };
+    /// Waits `ns` nanoseconds, ending early with `Stopped` if a signal arrives.
+    fn pause(ns: u64) fails { Stopped };
     /// Fails with `Stopped` if a termination signal is pending.
     fn check_stopped() fails { Stopped };
 }
@@ -26,12 +33,26 @@ fn print(line: str) needs { std.sys.Stdio } fails { Failure } {
     std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { kind, .. } => fail failure("Cannot write the output: $kind.") }
 }
 
+/// Whether an inherited environment entry `NAME=value` stays when starting a child process.
+/// Cargo registry tokens are kept only for commands that legitimately authenticate with crates.io
+/// (such as a real `cargo publish`), never for `curl` index queries, `cargo metadata`, or `--dry-run`.
+// @mara implements REQ-CARGO-PUBLISH
+priv fn stays(entry: std.bytes.Bytes, allow_token: bool) -> bool {
+    if allow_token { return true }
+    let end: u64 = 0
+    while end < entry.len() && entry.byte(end) != '=' { end += 1 }
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(entry.view_range(0, end))).replace("-", "_")
+    if name == "cargo_registry_token" { return false }
+    if name.starts_with("cargo_registries_") && name.ends_with("_token") { return false }
+    true
+}
+
 /// The end of this program after `signal`, as if the signal had ended it.
 fn stopped(signal: i32) -> Stopped { Stopped { ended: dev.execute.ended_by(dev.process.stopped_early(signal), false) } }
 
 /// Runs `words` in the caller's directory and returns its exit status.
-fn run_words(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
-    let env = dev.process.inherited()
+fn run_words(signals: dev.process.Signals, words: Vec<str>, allow_token: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
+    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, allow_token)]
     let told = dev.scope.Told.nothing()
     let outcome = dev.process.run(signals, dev.process.Start { argv: words.clone(), env, path: .None, cwd: "." }, false, .None, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => fail failure(if errno == std.os.ENOENT { "Cannot run ${words[0]}: it is not on the PATH, or the interpreter in its first line does not exist." } else { "Cannot run ${words[0]} (error $errno)." })
@@ -42,7 +63,7 @@ fn run_words(signals: dev.process.Signals, words: Vec<str>) -> u8 needs { std.sy
 
 enum Ran { Done { status: u8 }, Failed { message: str }, Stopped { ended: dev.execute.Ended } }
 
-/// Runs `words` and captures stdout and stderr in files in memory.
+/// Runs `words` without Cargo registry tokens and captures stdout and stderr in files in memory.
 fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
     try {
         let out = dev.process.divert(dev.process.STDOUT)?
@@ -52,7 +73,7 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
                 fail std.os.Errno { code }
             }
         }
-        let ran = try { Ran.Done { status: run_words(signals, words)? } } catch {
+        let ran = try { Ran.Done { status: run_words(signals, words, false)? } } catch {
             Failure { message } => Ran.Failed { message },
             Stopped { ended } => Ran.Stopped { ended },
         }
@@ -74,6 +95,10 @@ fn run_quiet(signals: dev.process.Signals, words: Vec<str>) -> Answer needs { st
 /// The machine itself. `signals` come from `dev.process.watch`.
 pub layer Machine.Live(signals: dev.process.Signals): Machine needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     fn ask(words: Vec<str>) -> Answer fails { Failure, Stopped } { run_quiet(signals, words)? }
+    fn show(words: Vec<str>, allow_token: bool) -> u8 fails { Failure, Stopped } { run_words(signals, words, allow_token)? }
+    fn pause(ns: u64) fails { Stopped } {
+        if dev.process.pause(signals, ns) is .Some(signal) { fail stopped(signal) }
+    }
     fn check_stopped() fails { Stopped } {
         if dev.process.pause(signals, 0) is .Some(signal) { fail stopped(signal) }
     }

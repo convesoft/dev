@@ -1,0 +1,73 @@
+/// Publishes Cargo crates to crates.io in a repeatable way.
+namespace cargo
+
+/// Builds the `cargo publish` command for `crates`, targeting `crates-io` explicitly.
+/// Cargo orders the selected packages by their dependency graph and verifies each before uploading.
+// @mara implements REQ-CARGO-PUBLISH
+pub fn publish_call(manifest_path: str, crates: Vec<Crate>, dry_run: bool) -> Vec<str> {
+    let words: Vec<str> = ["cargo", "publish", "--manifest-path", manifest_path.clone(), "--registry", "crates-io"]
+    for c in crates {
+        words.push("-p")
+        words.push("${c.name}@${c.version}")
+    }
+    if dry_run { words.push("--dry-run") }
+    words
+}
+
+/// Validates every publishable crate before querying crates.io or uploading anything.
+fn validate_publishable(ws: Workspace, expected_version: Option<str>) -> Vec<Crate> fails { Failure } {
+    let publishable = [c.clone() for c in ws.crates if c.publish_to_crates_io]
+    if publishable.is_empty() {
+        fail failure("No publishable crates in ${ws.cwd_manifest} (all crates have publish = false or target another registry).")
+    }
+    let seen_norm: Map<str, str> = Map.new()
+    for c in publishable {
+        if !is_valid_crate_name(c.name) {
+            fail failure("Crate \"${c.name}\" in ${c.manifest_path} is not a valid crates.io crate name.")
+        }
+        let norm = normalized_crate_name(c.name)
+        if seen_norm.lookup(norm) is .Some(other) {
+            fail failure("Crates \"$other\" and \"${c.name}\" have the same normalized name on crates.io.")
+        }
+        seen_norm.insert(norm, c.name.clone())
+        if !is_valid_version(c.version) {
+            fail failure("Crate ${c.name} has an invalid version: ${c.version}")
+        }
+        if expected_version is .Some(want) && c.version != want {
+            fail failure("Crate ${c.name} has version ${c.version}, but expected $want.")
+        }
+    }
+    publishable
+}
+
+/// Publishes the publishable crates of the package or workspace in `cwd` to crates.io.
+/// Crates already present on crates.io in their current version are skipped; the rest are passed
+/// together to `cargo publish`, which orders them by their dependencies.
+// @mara implements REQ-CARGO-PUBLISH
+// @mara implements ADR-CARGO-EXTENSION
+pub fn publish(cwd: str, expected_version: Option<str>, dry_run: bool) needs { std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    let ws = discover(cwd)?
+    Machine.check_stopped()?
+    let publishable = validate_publishable(ws, expected_version)?
+    let remaining: Vec<Crate> = []
+    for c in publishable {
+        match lookup_crate(c.name)? {
+            .Missing => remaining.push(c.clone()),
+            .Found { versions } => match versions.lookup(c.version) {
+                .Some(true) => print("crates.io already has ${c.name} ${c.version} (yanked)")?,
+                .Some(false) => print("crates.io already has ${c.name} ${c.version}")?,
+                .None => remaining.push(c.clone()),
+            },
+        }
+    }
+    Machine.check_stopped()?
+    if remaining.is_empty() { return }
+    let labels = ["${c.name} ${c.version}" for c in remaining]
+    let verb = if dry_run { "would publish" } else { "publishing" }
+    print("$verb ${std.text.join(labels, ", ")}")?
+    let call = publish_call(ws.cwd_manifest, remaining, dry_run)
+    let status = Machine.show(call, !dry_run)?
+    if status != 0 {
+        fail failure("cargo publish failed with status $status.")
+    }
+}

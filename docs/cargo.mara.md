@@ -13,16 +13,18 @@ Three npm packages share the version of `dev`:
 ```sh
 dev cargo version                     # prints the version of the package or workspace here
 dev cargo version 0.5.0               # writes it to Cargo.toml, workspace deps and Cargo.lock
+dev cargo publish --dry-run           # checks what would go up to crates.io
+dev cargo publish                     # publishes the crates that crates.io does not have yet
 ```
 
-This version of `dev-cargo` implements `version` and `[extension.cargo]` settings. `publish` and `init` are planned next and their requirements below are drafts:
+This version of `dev-cargo` implements `version`, `publish` and `[extension.cargo]` settings. `init` is planned next and its requirements below are drafts:
 
 ```sh
-dev cargo publish --dry-run           # planned: checks what would go up to crates.io
-dev cargo publish                     # planned: publishes the crates that crates.io does not have yet
 dev cargo init --dry-run              # planned: shows the crates to create and the workflow to connect
 dev cargo init                        # planned: creates missing crates and connects Trusted Publishing
 ```
+
+Known limits of `version`: dependencies replaced by `[patch]` when `Cargo.lock` resolved a newer registry version, `[patch.<git-url>]` or index-URL keys, and bumping a local crate to the exact version of a same-named registry crate already in `Cargo.lock` are tracked as follow-up issues (`dev-h51jk8`, `dev-q74vex`, `dev-50gqbb`).
 
 A repository declares the workflow that publishes to crates.io in `dev.toml`:
 
@@ -91,7 +93,7 @@ To create missing crates and connect Trusted Publishing for the first time, crat
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-CARGO-PUBLISH |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
@@ -171,7 +173,7 @@ The npm package `@convesoft/dev-cargo` installs the static Blood program `dev-ca
 | Type | Decision |
 | --- | --- |
 | ID | ADR-CARGO-SPARSE-INDEX |
-| Status | Draft |
+| Status | Accepted |
 | Justifies | [REQ-CARGO-PUBLISH](#01MAWT83S4ZKVQVZZ5TGFE0T3M) |
 | Justifies | [REQ-CARGO-INIT](#01MAWT83YSVP0C4RY180G0JKKS) |
 
