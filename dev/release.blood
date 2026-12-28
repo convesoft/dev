@@ -11,6 +11,7 @@ pub struct Release {
     pub current: semver.Version,
     pub version: semver.Version,
     pub tag: str,
+    pub latest: bool = false,
     pub since: Option<str>,
     pub notes: str,
     pub apply: Vec<dev.plan.Step>,
@@ -60,11 +61,22 @@ fn version_in(source: str, output: Vec<u8>) -> semver.Version fails { dev.versio
     version
 }
 
+fn release_tag(declared: dev.config.Release) -> dev.version.Pattern fails { dev.version.Refused } {
+    let .Some(pattern) = declared.tag else { fail refused("dev.toml declares no tag in [release]. Add tag = \"v{version}\"") }
+    pattern.clone()
+}
+
+fn release_version(declared: dev.config.Release) -> dev.config.VersionSpec fails { dev.version.Refused } {
+    let .Some(spec) = declared.version else { fail refused("dev.toml declares no version or read_version in [release]") }
+    spec.clone()
+}
+
 /// The steps that write `version` into the manifest and read it again. There are none without
 /// `set_version` or an extension version source.
 // @mara implements REQ-RELEASE-VERSION
 fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version: semver.Version) -> Vec<dev.plan.Step> {
-    match declared.version {
+    let .Some(spec) = declared.version else { return [] }
+    match spec {
         .Commands { read, set } => {
             if set.is_empty() { return [] }
             let check = dev.plan.own(config.root, "read_version", read, config.env)
@@ -93,7 +105,7 @@ fn apply_steps(config: dev.config.Config, declared: dev.config.Release, version:
 
 /// The files that `dev release apply` updates directly for `declared`.
 fn file_updates_of(declared: dev.config.Release, current: semver.Version, next: semver.Version) -> Vec<FileUpdate> {
-    let .Sources { items } = declared.version else { return [] }
+    let .Some(.Sources { items }) = declared.version else { return [] }
     let updates: Vec<FileUpdate> = []
     let seen: Set<str> = Set.new()
     for item in items {
@@ -116,7 +128,7 @@ fn source_label(source: dev.config.VersionSource) -> str {
 /// Reads the version from all sources in `declared` using `signals`, checking that they agree.
 // @mara implements REQ-RELEASE-VERSION
 fn read_current(signals: dev.process.Signals, config: dev.config.Config, declared: dev.config.Release) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
-    match declared.version {
+    match release_version(declared)? {
         .Commands { read, .. } => version_in("read_version", dev.execute.output(signals, dev.plan.own(config.root, "read_version", read, config.env))?)?,
         .Sources { items } => {
             // Validate all file-line rules up front (including non-overlapping spans on the same file).
@@ -176,27 +188,29 @@ pub fn notes(root: str, pattern: dev.version.Pattern, known: dev.history.History
 // @mara enforces ADR-RELEASE-FACTS
 pub fn plan(config: dev.config.Config, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let declared = section(config)?
+    let pattern = release_tag(declared)?
+    let spec = release_version(declared)?
     let current = current(config, declared)?
     if dev.version.is_never(current) {
         if !(want is .Next) { fail refused("the version in the manifest is 0.0.0, so this repository is not released. Write its first version into the manifest instead") }
         return Plan { current, outcome: .Never }
     }
-    let can_write = match declared.version {
+    let can_write = match spec {
         .Commands { set, .. } => !set.is_empty(),
         .Sources { .. } => true,
     }
     if writes && !can_write { fail refused("dev.toml has no set_version in [release], so there is no command that writes the version") }
-    let known = dev.history.read(config.root, declared.tag, .None)?
-    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(declared.tag, version)?) } else { .None }
+    let known = dev.history.read(config.root, pattern, .None)?
+    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(version) { .Some(tag_of(pattern, version)?) } else { .None }
     let commits = dev.history.commits(config.root, known.head, last)?
     if commits.is_empty() { if last is .Some(tag) { return Plan { current, outcome: .Nothing { last: tag.clone() } } } }
-    let facts = dev.version.Facts { manifest: current.clone(), pattern: declared.tag.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
+    let facts = dev.version.Facts { manifest: current.clone(), pattern: pattern.clone(), names: known.names.clone(), tags: known.tags.clone(), contained: known.contained.clone(), strongest: dev.notes.strongest(commits) }
     let version = dev.version.next(facts, want)?
-    let since = start_of(declared.tag, known, version)?
-    let notes = notes(config.root, declared.tag, known, version)?
-    let tag = tag_of(declared.tag, version)?
+    let since = start_of(pattern, known, version)?
+    let notes = notes(config.root, pattern, known, version)?
+    let tag = tag_of(pattern, version)?
     // Validate file-line replacements in memory so `plan` and `apply --dry-run` reject deterministically invalid updates.
-    if declared.version is .Sources { items } {
+    if spec is .Sources { items } {
         let _ = dev.version_file.prepare_file_versions(config.root, items, version)?
     }
     let apply = apply_steps(config, declared, version)
@@ -343,7 +357,7 @@ fn finish_cancelled(signals: dev.process.Signals, status: u8, interrupted: bool,
 // @mara implements REQ-RELEASE-APPLY
 // @mara implements REQ-RELEASE-VERSION
 pub fn apply(config: dev.config.Config, declared: dev.config.Release, release: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
-    match declared.version {
+    match release_version(declared)? {
         .Commands { .. } => {
             let found = version_in("read_version", dev.execute.output_after(release.apply[0], release.apply[1])?)?
             if found == release.version { return }

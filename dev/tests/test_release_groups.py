@@ -1,0 +1,243 @@
+"""Checks multi-release grouping, folder-based commit filtering, and `dev release plan`."""
+import json
+import os
+import pathlib
+
+from support import DevTest, commit, git
+
+
+def write_file(rel, text):
+    path = pathlib.Path(rel)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class ReleaseGroupsPlan(DevTest):
+    def setUp(self):
+        self.base = os.path.realpath(self.dir.name)
+        self.root = os.path.join(self.base, "repo")
+        os.makedirs(self.root)
+        os.chdir(self.root)
+        git("init", "-q")
+
+    def plan_json(self, *words, cwd=None):
+        ran = self.call("release", "plan", "--json", *words, cwd=cwd)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout + ran.stderr)
+        return json.loads(ran.stdout)
+
+    def refused(self, *words, status=2, cwd=None):
+        ran = self.call("release", *words, cwd=cwd)
+        self.assertEqual((ran.returncode, ran.stdout), (status, ""), ran.stderr)
+        return ran.stderr
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    # @mara verifies ADR-RELEASE-TAG-GROUPS
+    # @mara verifies ADR-RELEASE-FOLDER-ONLY
+    def test_multi_release_plan_filters_commits_by_nearest_folder(self):
+        write_file(
+            "dev.toml",
+            """format = 1
+
+[release]
+tag = "v{version}"
+version = { file = "VERSION", line = "{version}" }
+assets = ["dist/root.bin"]
+""",
+        )
+        write_file("VERSION", "1.0.0\n")
+        write_file("crates/engine/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\nassets = ["out/engine.bin"]\n')
+        write_file("crates/engine/VERSION", "2.0.0\n")
+        write_file("crates/engine-macros/dev.toml", 'format = 1\n[release]\ntag = "engine-v{version}"\n')
+        write_file("crates/engine-macros/VERSION", "2.0.0\n")
+        # Nested project without a tag belongs to the root release, not crates/engine.
+        write_file("crates/engine/sub/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        write_file("packages/web/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        git("tag", "engine-v2.0.0")
+
+        # Enable diff.relative=true to verify dev ignores it when computing folder ownership.
+        git("config", "diff.relative", "true")
+
+        # 1. Commit touching only crates/engine bumps only engine.
+        write_file("crates/engine/lib.rs", "pub fn a() {}\n")
+        eng_hash = commit("feat: engine api")[:7]
+
+        # 2. Commit touching nested crates/engine/sub counts only for root, not engine.
+        write_file("crates/engine/sub/lib.rs", "pub fn sub() {}\n")
+        sub_hash = commit("fix: nested sub")[:7]
+
+        data = self.plan_json()
+        self.assertIn("releases", data)
+        by_pattern = {r["pattern"]: r for r in data["releases"]}
+        self.assertEqual(list(by_pattern.keys()), ["v{version}", "engine-v{version}"])
+
+        root_rel = by_pattern["v{version}"]
+        self.assertEqual(root_rel["root"], True)
+        self.assertEqual(root_rel["projects"], ["crates/engine/sub", "packages/web"])
+        self.assertEqual(root_rel["next"], "1.0.1")
+        self.assertEqual(root_rel["latest"], True)
+        self.assertIn(f"- nested sub ({sub_hash})", root_rel["notes"])
+        self.assertNotIn("engine api", root_rel["notes"])
+
+        eng_rel = by_pattern["engine-v{version}"]
+        self.assertEqual(eng_rel["root"], False)
+        self.assertEqual(eng_rel["projects"], ["crates/engine", "crates/engine-macros"])
+        self.assertEqual(eng_rel["next"], "2.1.0")
+        self.assertEqual(eng_rel["latest"], False)
+        self.assertIn(f"- engine api ({eng_hash})", eng_rel["notes"])
+        self.assertNotIn("nested sub", eng_rel["notes"])
+        self.assertEqual(
+            eng_rel["write_files"],
+            [
+                {"file": "crates/engine/VERSION", "from": "2.0.0", "to": "2.1.0"},
+                {"file": "crates/engine-macros/VERSION", "from": "2.0.0", "to": "2.1.0"},
+            ],
+        )
+        # Engine GitHub release must have make_latest=false.
+        gh_words = eng_rel["publish"][-1]["run"][-1]
+        self.assertIn("make_latest=false", gh_words)
+        self.assertIn("crates/engine/out/engine.bin", eng_rel["publish"][-1]["run"][1])
+
+        # 3. Shared lockfile commit touching Cargo.lock + crates/engine counts for both (ADR-RELEASE-FOLDER-ONLY).
+        write_file("Cargo.lock", "v = 2\n")
+        write_file("crates/engine/VERSION", "2.0.0\n")
+        write_file("crates/engine/lock.txt", "1\n")
+        lock_hash = commit("chore: update lockfile")[:7]
+
+        # 4. File moved from packages/web to crates/engine counts for both releases.
+        write_file("packages/web/moved.txt", "hello\n")
+        commit("chore: add moved")
+        git("mv", "packages/web/moved.txt", "crates/engine/moved.txt")
+        move_hash = commit("feat!: move across releases")[:7]
+
+        after = {r["pattern"]: r for r in self.plan_json()["releases"]}
+        self.assertEqual(after["v{version}"]["next"], "2.0.0")
+        self.assertEqual(after["engine-v{version}"]["next"], "3.0.0")
+        for pat in ("v{version}", "engine-v{version}"):
+            self.assertIn(f"({lock_hash})", after[pat]["notes"])
+            self.assertIn(f"({move_hash})", after[pat]["notes"])
+
+        # Text output names every release and every project sharing it.
+        text = self.call("release", "plan")
+        self.assertEqual((text.returncode, text.stderr), (0, ""))
+        self.assertIn("release v{version} (root, crates/engine/sub, packages/web)\n", text.stdout)
+        self.assertIn("release engine-v{version} (crates/engine, crates/engine-macros)\n", text.stdout)
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    def test_selection_by_project_root_and_folder_and_override_guards(self):
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("a/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\n')
+        write_file("a/VERSION", "0.2.0\n")
+        write_file("b/dev.toml", 'format = 1\n[release]\ntag = "ab-v{version}"\n')
+        write_file("b/VERSION", "0.2.0\n")
+        commit("chore: init")
+        git("tag", "v1.0.0")
+        git("tag", "ab-v0.2.0")
+        write_file("root.txt", "1\n")
+        commit("fix: root")
+        write_file("a/f.txt", "1\n")
+        commit("feat: a")
+
+        # --version and --pre are refused when several releases are selected.
+        self.assertIn("need one release", self.refused("plan", "--pre", "rc"))
+        self.assertIn("need one release", self.refused("plan", "--version", "9.0.0"))
+
+        # Selecting a and b selects their one shared release, so --pre succeeds and names both.
+        both = self.plan_json("--project", "a", "--project", "b", "--pre", "rc")
+        self.assertEqual(len(both["releases"]), 1)
+        self.assertEqual(both["releases"][0]["projects"], ["a", "b"])
+        self.assertEqual(both["releases"][0]["next"], "0.2.1-rc.1")
+
+        # Inside b/, plan works on ab-v{version} and names both a and b.
+        in_b = self.plan_json("--version", "0.3.0", cwd=os.path.join(self.root, "b"))
+        self.assertEqual(len(in_b["releases"]), 1)
+        self.assertEqual(in_b["releases"][0]["projects"], ["a", "b"])
+        self.assertEqual(in_b["releases"][0]["next"], "0.3.0")
+
+        # --root selects only the root release.
+        only_root = self.plan_json("--root")
+        self.assertEqual([r["pattern"] for r in only_root["releases"]], ["v{version}"])
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    def test_root_without_tag_defaults_and_latest_flag(self):
+        write_file("dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\nlatest = true\n')
+        write_file("a/VERSION", "1.0.0\n")
+        write_file("b/dev.toml", 'format = 1\n[release]\ntag = "b-v{version}"\n')
+        write_file("b/VERSION", "1.0.0\n")
+        write_file("tools/dev.toml", 'format = 1\n[task]\nt = "true"\n')
+        commit("chore: init")
+        git("tag", "a-v1.0.0")
+        git("tag", "b-v1.0.0")
+
+        # Commits touching only root or unreleased project tools/ trigger neither a nor b.
+        write_file("README.md", "docs\n")
+        write_file("tools/x.txt", "1\n")
+        commit("feat: docs and tools")
+        idle = {r["pattern"]: r for r in self.plan_json()["releases"]}
+        self.assertIsNone(idle["a-v{version}"]["next"])
+        self.assertIsNone(idle["b-v{version}"]["next"])
+
+        # Now change both a and b: only a has latest=true.
+        write_file("a/x.txt", "1\n")
+        write_file("b/x.txt", "1\n")
+        commit("fix: both")
+        planned = {r["pattern"]: r for r in self.plan_json()["releases"]}
+        self.assertEqual((planned["a-v{version}"]["next"], planned["a-v{version}"]["latest"]), ("1.0.1", True))
+        self.assertEqual((planned["b-v{version}"]["next"], planned["b-v{version}"]["latest"]), ("1.0.1", False))
+        self.assertIn("make_latest=true", planned["a-v{version}"]["publish"][-1]["run"][-1])
+        self.assertIn("make_latest=false", planned["b-v{version}"]["publish"][-1]["run"][-1])
+
+        # --root and unreleased project tools/ are refused cleanly.
+        self.assertIn("root has no tag", self.refused("plan", "--root"))
+        self.assertIn("belongs to no release", self.refused("plan", "--project", "tools"))
+        self.assertIn("belongs to no release", self.refused("plan", cwd=os.path.join(self.root, "tools")))
+
+        # Removing latest = true leaves neither release as latest.
+        write_file("a/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\n')
+        none_latest = {r["pattern"]: r for r in self.plan_json()["releases"]}
+        self.assertEqual(none_latest["a-v{version}"]["latest"], False)
+        self.assertEqual(none_latest["b-v{version}"]["latest"], False)
+
+    # @mara verifies REQ-RELEASE-OWN-VERSION
+    # @mara verifies REQ-RELEASE-DEFAULTS
+    def test_ambiguous_tags_disagreeing_versions_and_bad_latest_are_refused(self):
+        # Overlapping tags: a-v{version} and a-v{version}-x.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "a-v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("VERSION", "1.0.0\n")
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "a-v{version}-x"\n')
+        write_file("p/VERSION", "1.0.0\n")
+        commit("chore: init")
+        err = self.refused("plan")
+        self.assertIn("overlap", err)
+        self.assertIn("a-v1.0.0-x", err)
+
+        # Git ref-hierarchy clash: a/{version} and a/{version}/x.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "a/{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "a/{version}/x"\n')
+        self.assertIn("clash in Git", self.refused("plan"))
+
+        # Two projects sharing a tag with disagreeing versions.
+        write_file("dev.toml", 'format = 1\n[release]\ntag = "v{version}"\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\n')
+        write_file("q/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\n')
+        write_file("p/VERSION", "1.0.0\n")
+        write_file("q/VERSION", "1.0.1\n")
+        disagree = self.refused("plan")
+        self.assertIn("disagree", disagree)
+        self.assertIn("1.0.0", disagree)
+        self.assertIn("1.0.1", disagree)
+
+        # latest = true when root has a tag is refused.
+        write_file("q/VERSION", "1.0.0\n")
+        write_file("p/dev.toml", 'format = 1\n[release]\ntag = "p-v{version}"\nlatest = true\n')
+        self.assertIn("not allowed when the root has a tag", self.refused("plan"))
+
+        # Two projects both setting latest = true when root has no tag is refused.
+        write_file("dev.toml", 'format = 1\n[release]\nversion = { file = "VERSION", line = "{version}" }\n')
+        write_file("q/dev.toml", 'format = 1\n[release]\ntag = "q-v{version}"\nlatest = true\n')
+        self.assertIn("only one project can set latest = true", self.refused("plan"))

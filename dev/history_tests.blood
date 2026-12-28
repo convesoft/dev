@@ -20,3 +20,38 @@ test "the versions of the remote come from its tags that fit" {
     let found = read_versions(std.bytes.of_str("1\trefs/tags/v1.0.0\n2\trefs/tags/x\n3\trefs/tags/v0.2.0\n"), dev.version.Pattern { before: "v", after: "" })?
     assert [version.to_str() for version in found] == ["1.0.0", "0.2.0"]
 }
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+// @mara verifies ADR-RELEASE-FOLDER-ONLY
+test "each file belongs to the project with the nearest folder above it" {
+    let all: Vec<str> = ["a", "a/b", "a/b/c", "crates/engine"]
+    assert owner_of("Cargo.lock", all) == .None
+    assert owner_of("a-extra/file.rs", all) == .None
+    assert owner_of("a/file.rs", all) == .Some("a")
+    assert owner_of("a/b/file.rs", all) == .Some("a/b")
+    assert owner_of("a/b/c/deep/file.rs", all) == .Some("a/b/c")
+    assert owner_of("crates/engine/src/lib.rs", all) == .Some("crates/engine")
+    assert owner_of("crates/engine", all) == .Some("crates/engine")
+}
+
+// @mara verifies REQ-RELEASE-OWN-VERSION
+// @mara verifies ADR-RELEASE-FOLDER-ONLY
+test "raw commit log filters commits by file ownership including nested projects and empty commits" {
+    let raw = std.bytes.Bytes.new()
+    // Commit 1: touches root Cargo.lock and crates/engine/Cargo.toml (counts for both root and engine)
+    raw.push_str("1111111\0Alice\0a@e\0chore: bump engine\n\0\n:100644 100644 a b M\0Cargo.lock\0:100644 100644 a b M\0crates/engine/Cargo.toml\0\0")
+    // Commit 2: empty commit (counts for neither when filtered)
+    raw.push_str("2222222\0Bob\0b@e\0chore: empty\n\0\0")
+    // Commit 3: touches nested project crates/engine/sub/x.rs (belongs to sub, not engine!)
+    raw.push_str("3333333\0Cara\0c@e\0feat: nested\n\0\n:000000 100644 0 a A\0crates/engine/sub/x.rs\0\0")
+    // Commit 4: touches file literally named ":100644" inside crates/engine
+    raw.push_str("4444444\0Dan\0d@e\0fix: weird name\n\0\n:000000 100644 0 a A\0crates/engine/:100644\0")
+    let bytes = std.bytes.Bytes.into_vec(move raw)
+    let all: Vec<str> = ["crates/engine", "crates/engine/sub"]
+    let root_scope = Scope { all_projects: all.clone(), has_root: true, projects: ["crates/engine/sub"] }
+    let engine_scope = Scope { all_projects: all.clone(), has_root: false, projects: ["crates/engine"] }
+    let root_hashes = [c.hash.clone() for c in parse_commits_raw(bytes, root_scope)]
+    let engine_hashes = [c.hash.clone() for c in parse_commits_raw(bytes, engine_scope)]
+    assert root_hashes == ["1111111", "3333333"]
+    assert engine_hashes == ["1111111", "4444444"]
+}

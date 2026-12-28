@@ -314,9 +314,9 @@ test "affected is refused with the variant to write instead" {
 test "the release section needs a tag and read_version" {
     let least = "[release]\ntag = \"v{version}\"\nread_version = \"a\"\n"
     let tag = dev.version.Pattern { before: "v", after: "" }
-    assert read(least)?.release == .Some(Release { tag, version: .Commands { read: [command(["a"])], set: [] }, publish: [], assets: [] })
+    assert read(least)?.release == .Some(Release { tag: .Some(tag), version: .Some(.Commands { read: [command(["a"])], set: [] }), publish: .None, assets: [], latest: false })
     let full = read("${least}set_version = [\"b {version}\", \"c\"]\npublish = \"d 'e f'\"\nassets = [\"g/*\"]")?
-    assert full.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, version: .Commands { read: [command(["a"])], set: [command(["b", "{version}"]), command(["c"])] }, publish: [command(["d", "e f"])], assets: ["g/*"] })
+    assert full.release == .Some(Release { tag: .Some(dev.version.Pattern { before: "v", after: "" }), version: .Some(.Commands { read: [command(["a"])], set: [command(["b", "{version}"]), command(["c"])] }), publish: .Commands { commands: [command(["d", "e f"])] }, assets: ["g/*"], latest: false })
     refuses("release = 1", "release", "must be a table")
     refuses("[release]\nread_version = \"a\"", "release", "has no tag")
     refuses("[release]\ntag = \"v{version}\"", "release", "has no version or read_version")
@@ -326,7 +326,14 @@ test "the release section needs a tag and read_version" {
     refuses("${least}assets = \"b\"", "release.assets", "must be a list")
     refuses("${least}assets = [\"\"]", "release.assets", "empty entry")
     refuses("${least}files = []", "release", "\"files\"")
-    refuses("$least[release.group.a]\nprojects = []", "release", "has the unknown key \"group\". This version of dev releases a repository as a whole")
+    refuses("$least[release.group.a]\nprojects = []", "release", "has the unknown key \"group\"")
+    refuses("${least}latest = true", "release.latest", "belongs only in a project")
+    // Root [release] without tag can declare defaults for projects.
+    let defaults = read("[release]\nversion = { extension = \"cargo\" }\npublish = { task = \"publish\" }\n")?
+    assert defaults.release == .Some(Release { tag: .None, version: .Some(.Sources { items: [.Extension { name: "cargo" }] }), publish: .Task { name: "publish" }, assets: [], latest: false })
+    refuses("[release]", "release", "has no tag")
+    refuses("[release]\nassets = [\"a\"]", "release", "has no tag")
+    refuses("[release]\npublish = \"echo hi\"", "release", "has no tag")
 }
 
 // @mara verifies REQ-RELEASE-SECTION
@@ -334,7 +341,7 @@ test "the release section needs a tag and read_version" {
 test "the release section accepts version sources" {
     let least = "[release]\ntag = \"v{version}\"\nread_version = \"a\"\n"
     let ext = read("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\n")?
-    assert ext.release == .Some(Release { tag: dev.version.Pattern { before: "v", after: "" }, version: .Sources { items: [.Extension { name: "cargo" }] }, publish: [], assets: [] })
+    assert ext.release == .Some(Release { tag: .Some(dev.version.Pattern { before: "v", after: "" }), version: .Some(.Sources { items: [.Extension { name: "cargo" }] }), publish: .None, assets: [], latest: false })
     let list = read("""
         [release]
         tag = "v{version}"
@@ -345,14 +352,15 @@ test "the release section accepts version sources" {
         ]
     """)?
     assert list.release == .Some(Release {
-        tag: dev.version.Pattern { before: "v", after: "" },
-        version: .Sources { items: [
+        tag: .Some(dev.version.Pattern { before: "v", after: "" }),
+        version: .Some(.Sources { items: [
             .FileLine { file: "src/package.blood", before: "version: \"", after: "\"" },
             .FileLine { file: "src/command.blood", before: "VERSION: str = \"", after: "\"" },
             .Extension { name: "npm" },
-        ] },
-        publish: [],
+        ] }),
+        publish: .None,
         assets: [],
+        latest: false,
     })
     refuses("${least}version = { extension = \"cargo\" }", "release.version", "cannot be combined with read_version or set_version")
     refuses("[release]\ntag = \"v{version}\"\nversion = { extension = \"cargo\" }\nset_version = \"b {version}\"", "release.version", "cannot be combined with read_version or set_version")
@@ -391,11 +399,13 @@ test "exclude is parsed at root and refused in projects, and root env is inherit
         .Err(e) => e.message.clone(),
     }
     assert err_exclude.contains("exclude belongs only in the dev.toml at the root")
-    let err_release = match try parse_in("/repo/server", "format = 1\n[release]\ntag = \"v{version}\"\nread_version = \"a\"", .Project { inherited: [] }) {
+    let proj_release = parse_in("/repo/server", "format = 1\n[release]\ntag = \"server-v{version}\"\nlatest = true\n", .Project { inherited: [] })?
+    assert proj_release.release == .Some(Release { tag: .Some(dev.version.Pattern { before: "server-v", after: "" }), version: .None, publish: .None, assets: [], latest: true })
+    let err_latest_false = match try parse_in("/repo/server", "format = 1\n[release]\ntag = \"server-v{version}\"\nlatest = false\n", .Project { inherited: [] }) {
         .Ok(_) => "accepted",
         .Err(e) => e.message.clone(),
     }
-    assert err_release.contains("release belongs only in the dev.toml at the root")
+    assert err_latest_false.contains("must be true")
 }
 
 // @mara verifies REQ-EXTENSION-TASK

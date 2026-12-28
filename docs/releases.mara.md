@@ -490,11 +490,13 @@ Arguments after `--` go to the `publish` command, such as an npm dist-tag. They 
 
 All projects with the same `tag` are one release, and a project without a `tag` belongs to the release of the root. `dev.toml` needs no names for releases and no lists of folders.
 
-- A commit counts for a release if it changed a file of one of its projects. A file belongs to the project with the nearest folder above it, and otherwise to the root.
+- Distinct `tag` patterns must never match the same tag, such as `a-v{version}` and `a-v{version}-x`, or clash in Git's reference hierarchy, such as `a/{version}` and `a/{version}/x`. `dev` refuses patterns that cannot be told apart and names a tag that fits both.
+- A commit counts for a release if it changed a file of one of its projects. A file belongs to the project with the nearest folder above it, and otherwise to the root. `dev` does not skip shared lockfiles or commits tagged by another release. In a repository with one release that covers the whole repository, every commit counts as before.
 - `--project` and `--root` select the releases of these projects. `dev` then names every project that shares a selected release. In the folder of a project, each command works on the release of that project.
 - At the root, `dev release plan` shows every release. If there are several, `dev release apply` starts nothing without a selection and lists them. `--version` and `--pre` need exactly one release.
-- At the root, `dev release publish` publishes every version that has no finished release, one release after another. If a task `publish` needs one of another release, that release comes first. If a release fails, those that need it are skipped, and the others go on.
-- On GitHub, only the release of the root can become the latest one. If the root has no `tag`, one project sets `latest = true`.
+- At the root, `dev release publish` publishes every version that has no finished release, one release after another. If a task `publish` or one of its `needs` depends on the `publish` task of another release, that release comes first. A cycle of dependencies between releases is an error. If a selected release depends on an unselected release that is not finished yet, `dev release publish` stops before any change and names that unfinished release. If that other release is finished already, the selected release goes on without running its task again.
+- If a release fails, or its tag on the remote already names an earlier commit, `dev release publish` skips the releases that need it, publishes the others, and exits with a failure status. For a tag on an earlier commit, the message names that commit and the selector for that release so continuing there publishes only that release.
+- On GitHub, only the release of the root can become the latest one. If the root has no `tag`, at most one project can set `latest = true`. Without one, no release becomes the latest one. Setting `latest` at the root, when the root has a `tag`, or in more than one project is an error.
 
 `dev` never raises the version of a project because another one changed. The caller decides that.
 
@@ -559,11 +561,11 @@ Every task of the release gets the version in the variable `DEV_VERSION`, and `{
 
 A project takes these keys of `[release]` from the root unless it sets them itself:
 
-- `tag`. If neither has one, it is an error.
+- `tag`. If neither a project with `[release]` nor the root has one, it is an error. A root `[release]` without `tag` can hold only defaults that projects inherit (`version` and `publish = { task = "NAME" }`), and at least one project must set `tag`.
 - `publish`, but only in the form `{ task = "NAME" }`. A command in `publish` of the root runs once, at the root.
-- `version`, if the project sets a `tag`. It then works in the folder of the project. A project that sets neither has no version to read or write.
+- `version`, if the project sets a `tag`. It then works in the folder of the project. A project that sets neither has no version to read or write. Every release must have at least one `version` or `read_version` among its members.
 
-`assets` counts only in the file that declares it. If several projects of one release have a `version`, all of them must be the same. `dev release apply` writes each of them.
+`assets` counts only in the file that declares it, relative to that file's directory. If several projects of one release have a `version`, all of them must be the same. `dev release apply` writes each of them.
 
 ## Decisions
 
@@ -717,3 +719,45 @@ A project already declares its tasks, so what it publishes is one of them, and `
 A tag names one version, so projects with the same tag have the same version. A wrong tag makes a release of its own, and `dev release plan` shows it before anything happens. Rejected: tables such as `[release.engine]` with a list of folders, because projects already have a folder and a name. Rejected: a shared version only for projects below one folder, because the tag already says it.
 
 No repository needs separate versions yet. The operator chose to build them with version 0.5 all the same, because projects make them small.
+
+---
+
+<a id="01MAX97WKZHMYTNXZNC7Q2TQJ1"></a>
+
+### Stop when a selected release needs an unfinished one
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-RELEASE-STOP-ON-UNSELECTED |
+| Status | Draft |
+| Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
+
+When a caller selects one release with `--project`, `--root`, or from a project folder, `dev release publish` never publishes another release that was not selected. If the selected release depends on the `publish` task of an unselected release whose GitHub release is not finished yet, `dev` stops before any change and names that release. Rejected: publishing the unselected release too, because tagging and publishing a project that the caller did not select can ship an unintended version.
+
+---
+
+<a id="01MAX983ES19GXE6CVHQDE04QB"></a>
+
+### Count commits only by the folder of each changed file
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-RELEASE-FOLDER-ONLY |
+| Status | Draft |
+| Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
+
+A commit counts for a release whenever it changes a file owned by one of its projects, or by the root if the release includes the root, including shared lockfiles such as `Cargo.lock` written during another release's `apply`. Rejected: ignoring known lockfile names, because `dev` keeps knowledge of languages and package managers out of the program. Rejected: skipping commits tagged by another release, because a commit can change both releases and skipping it would drop breaking changes or release notes. Because `apply` requires a selection when there are several releases and `publish` never bumps versions, a shared lockfile change cannot publish the root by accident.
+
+---
+
+<a id="01MAX989D9P6SEVXAKAFVN6QYE"></a>
+
+### Publish independent releases even when another belongs to an earlier commit
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-RELEASE-SKIP-STALE |
+| Status | Draft |
+| Justifies | [REQ-RELEASE-OWN-VERSION](#01MAT5N01PXRBAM2H98NJJTCP9) |
+
+In a repository with several releases, an unfinished release whose remote tag already names an earlier commit blocks only itself and releases that depend on it. `dev release publish` on a later commit still publishes independent releases, prints the commit and project selector needed to finish the blocked release on its own commit, and exits nonzero so CI flags the unfinished release. Rejected: aborting the whole command before checking other releases, which would halt every unrelated release in the monorepo until the broken one is fixed. Rejected: suggesting bare `dev release publish` on the earlier commit, which could publish an older manifest version of another release from that commit.

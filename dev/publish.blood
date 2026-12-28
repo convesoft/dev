@@ -85,13 +85,20 @@ fn github_step(root: str, work: Work) -> dev.plan.Step {
 /// The step that runs `publish`, or `None` if `[release]` has no such command.
 // @mara implements REQ-RELEASE-ARGUMENTS
 fn publish_step(config: dev.config.Config, declared: dev.config.Release, version: semver.Version, args: Vec<str>) -> Option<dev.plan.Step> fails { dev.version.Refused } {
-    if declared.publish.is_empty() {
-        if args.is_empty() { return .None }
-        fail refused("[release] has no publish, so there is no command that takes the arguments after --")
+    match declared.publish {
+        .None => {
+            if args.is_empty() { return .None }
+            fail refused("[release] has no publish, so there is no command that takes the arguments after --")
+        }
+        .Commands { commands } => {
+            // The arguments come last, so a {version} in them stays.
+            let placed = dev.plan.place(dev.release.with_version(commands, version), args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
+            .Some(dev.plan.own(config.root, "publish", placed, config.env))
+        }
+        .Task { .. } => {
+            fail refused("publish = { task = ... } requires dev-j866ph 1c")
+        }
     }
-    // The arguments come last, so a {version} in them stays.
-    let commands = dev.plan.place(dev.release.with_version(declared.publish, version), args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
-    .Some(dev.plan.own(config.root, "publish", commands, config.env))
 }
 
 /// The steps that finish `work`, in the order of ADR-TAG-FIRST. In the commands for GitHub, `ID` and
@@ -107,6 +114,44 @@ pub fn steps(config: dev.config.Config, declared: dev.config.Release, work: Work
     if publish_step(config, declared, work.version, work.args)? is .Some(step) { all.push(step) }
     all.push(github_step(config.root, work))
     for i in 1..all.len() { all[i].after = [i - 1] }
+    all
+}
+
+/// The steps that finish `work` for a resolved release `group` in `repo_root`.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn steps_for_group(repo_root: str, group: dev.release_groups.Group, work: Work) -> Vec<dev.plan.Step> fails { dev.version.Refused } {
+    let all: Vec<dev.plan.Step> = []
+    let tag = tag_step(repo_root, work)
+    let tag_idx: Option<u64> = .None
+    if !tag.commands.is_empty() {
+        tag_idx = .Some(all.len())
+        all.push(tag)
+    }
+    let publish_indices: Vec<u64> = []
+    let multi_cmd = group.publish_commands.len() > 1
+    if !work.args.is_empty() && (group.publish_commands.len() + group.publish_tasks.len()) > 1 {
+        fail refused("arguments after -- need one publish command, and ${dev.release_groups.header(group)} has several")
+    }
+    if !work.args.is_empty() && group.publish_commands.is_empty() && group.publish_tasks.is_empty() {
+        fail refused("[release] has no publish, so there is no command that takes the arguments after --")
+    }
+    for pc in group.publish_commands {
+        let placed = dev.plan.place(dev.release.with_version(pc.commands, work.version), work.args, "publish") catch { dev.plan.Refused { message } => fail refused(message) }
+        let step = dev.plan.own(pc.dir, "publish", placed, pc.env)
+        step.root = repo_root.clone()
+        if !group.whole_repo || multi_cmd { step.project = pc.project.clone() }
+        if tag_idx is .Some(ti) { step.after = [ti] }
+        publish_indices.push(all.len())
+        all.push(step)
+    }
+    let gh = github_step(repo_root, work)
+    if !publish_indices.is_empty() {
+        gh.after = publish_indices
+    } else if tag_idx is .Some(ti) {
+        gh.after = [ti]
+    }
+    all.push(gh)
     all
 }
 
@@ -273,6 +318,7 @@ fn check_notes(notes: str) fails { dev.version.Refused } {
 // @mara enforces ADR-RELEASE-FACTS
 pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.changes.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
     let declared = dev.release.section(config)?
+    let pattern = dev.release.release_tag(declared)?
     // `run` stops if the current commit is another one by then, so the version must not come from an earlier one.
     let head = try dev.history.head(config.root)
     if head.is_ok() { check_real(config.root)? }
@@ -281,7 +327,7 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     if version.has_build() { fail refused("the version $version in the manifest has build metadata, which a release cannot have") }
     if dev.version.is_never(dev.version.core(version)) { fail refused("the version $version in the manifest is a prerelease of 0.0.0, which is never released") }
     let _ = publish_step(config, declared, version, args)?
-    let tag = dev.release.tag_of(declared.tag, version)?
+    let tag = dev.release.tag_of(pattern, version)?
     let remote = (dev.changes.known_remote(config.root) catch {
         dev.checkout.Refused { message } => fail refused("cannot find the remote: $message"),
         std.Malformed { .. } => fail refused("a remote has a name that is not valid UTF-8"),
@@ -319,10 +365,10 @@ pub fn check(config: dev.config.Config, args: Vec<str>) -> Found needs { std.sys
     let .Some(now) = seen else { return .Never }
     let (tagged, here) = check_tag(target, now, tag, version, commit)?
     if dev.changes.has_changes(config.root, .None)? { fail refused("the checkout has uncommitted changes. Untracked files count too, unless Git ignores them. See: git status") }
-    let known = dev.history.read(config.root, declared.tag, .Some(tag.clone()))?
+    let known = dev.history.read(config.root, pattern, .Some(tag.clone()))?
     dev.version.check_beside(known.names, tag, version)?
     check_merged(target, now, commit)?
-    let notes = dev.release.notes(config.root, declared.tag, known, version)?
+    let notes = dev.release.notes(config.root, pattern, known, version)?
     check_notes(notes)?
     let files = dev.assets.find(config.root, declared.assets)?
     let latest = is_latest(version, known.there)
@@ -413,7 +459,8 @@ fn go_on(signals: dev.process.Signals, config: dev.config.Config, declared: dev.
     }
     // Another run can have finished meanwhile.
     if finished(signals, target, mut work, declared)? is .Some(url) { return url }
-    let halt = match try complete(signals, target, declared.tag, work) {
+    let pattern = dev.release.release_tag(declared)?
+    let halt = match try complete(signals, target, pattern, work) {
         .Ok(url) => return url.clone(),
         .Err(halt) => halt,
     }

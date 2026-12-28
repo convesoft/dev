@@ -1,0 +1,348 @@
+/// Plans releases across a workspace with one or more release groups.
+namespace dev.release
+
+/// One release group paired with its computed `Plan`.
+pub struct GroupPlan {
+    pub group: dev.release_groups.Group,
+    pub plan: Plan,
+}
+
+/// The computed release plan for a workspace. `single_repo` is true when the repository has one
+/// release covering the entire repository and no multi-member sharing notice is needed, preserving
+/// byte-for-byte single-release output.
+pub struct WorkspacePlan {
+    pub single_repo: bool,
+    pub items: Vec<GroupPlan>,
+}
+
+/// Human-readable label for a version source inside `owner`.
+fn owner_source_label(owner: dev.release_groups.VersionOwner, label: str, qualified: bool) -> str {
+    if !qualified { return label.clone() }
+    if owner.project is .Some(p) { "$p: $label" } else { "root: $label" }
+}
+
+/// Reads the current version across all `VersionOwner`s of `group`, checking that every source in
+/// every member agrees.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements REQ-RELEASE-VERSION
+pub fn current_for_group(repo_root: str, group: dev.release_groups.Group) -> semver.Version needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped, dev.process.NoProcfs } {
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    let qualified = group.versions.len() > 1 || !group.whole_repo
+    let first: Option<(str, semver.Version)> = .None
+    for owner in group.versions {
+        match owner.spec {
+            .Commands { read, .. } => {
+                let step = dev.plan.own(owner.dir, "read_version", read, owner.env)
+                step.root = repo_root.clone()
+                let label = owner_source_label(owner, "read_version", qualified)
+                let version = version_in(label, dev.execute.output(signals, step)?)?
+                if first is .Some((fl, fv)) {
+                    if version != fv {
+                        fail refused("versions in ${dev.release_groups.header(group)} disagree: $fl has $fv, $label has $version")
+                    }
+                } else {
+                    first = .Some((label, version))
+                }
+            }
+            .Sources { items } => {
+                let file_versions = dev.version_file.check_file_versions(owner.dir, items)?
+                let file_idx: u64 = 0
+                for item in items {
+                    let base_label = source_label(item)
+                    let label = owner_source_label(owner, base_label, qualified)
+                    let version = match item {
+                        .Extension { name } => {
+                            let step = dev.plan.own(owner.dir, "read_version", [dev.config.Command { words: ["dev-$name", "version"] }], owner.env)
+                            step.root = repo_root.clone()
+                            version_in(owner_source_label(owner, "dev-$name version", qualified), dev.execute.output(signals, step)?)?
+                        }
+                        .FileLine { .. } => {
+                            let (_, v) = file_versions[file_idx].clone()
+                            file_idx += 1
+                            v
+                        }
+                    }
+                    if first is .Some((fl, fv)) {
+                        if version != fv {
+                            let prefix = if group.versions.len() > 1 { "versions in ${dev.release_groups.header(group)} disagree" } else { "versions in [release].version disagree" }
+                            fail refused("$prefix: $fl has $fv, $label has $version")
+                        }
+                    } else {
+                        first = .Some((label, version))
+                    }
+                }
+            }
+        }
+    }
+    let .Some((_, chosen)) = first else { fail refused("${dev.release_groups.header(group)} has no version source") }
+    chosen
+}
+
+/// Apply steps for all `VersionOwner`s in `group`.
+fn apply_steps_for_group(repo_root: str, group: dev.release_groups.Group, version: semver.Version) -> Vec<dev.plan.Step> {
+    let steps: Vec<dev.plan.Step> = []
+    let tag_project = !group.whole_repo || group.versions.len() > 1
+    for owner in group.versions {
+        let base_idx = steps.len()
+        match owner.spec {
+            .Commands { read, set } => {
+                if set.is_empty() { continue }
+                let set_step = dev.plan.own(owner.dir, "set_version", with_version(set, version), owner.env)
+                set_step.root = repo_root.clone()
+                if tag_project { set_step.project = owner.project.clone() }
+                let check_step = dev.plan.own(owner.dir, "read_version", read, owner.env)
+                check_step.root = repo_root.clone()
+                if tag_project { check_step.project = owner.project.clone() }
+                check_step.after = [base_idx]
+                steps.push(set_step)
+                steps.push(check_step)
+            }
+            .Sources { items } => {
+                let writes: Vec<dev.config.Command> = []
+                let reads: Vec<dev.plan.Step> = []
+                for item in items {
+                    let .Extension { name } = item else { continue }
+                    writes.push(dev.config.Command { words: ["dev-$name", "version", version.to_str()] })
+                    let r = dev.plan.own(owner.dir, "read_version", [dev.config.Command { words: ["dev-$name", "version"] }], owner.env)
+                    r.root = repo_root.clone()
+                    if tag_project { r.project = owner.project.clone() }
+                    reads.push(r)
+                }
+                if writes.is_empty() { continue }
+                let w = dev.plan.own(owner.dir, "set_version", writes, owner.env)
+                w.root = repo_root.clone()
+                if tag_project { w.project = owner.project.clone() }
+                steps.push(w)
+                for r in reads {
+                    let step = r.clone()
+                    step.after = [base_idx]
+                    steps.push(step)
+                }
+            }
+        }
+    }
+    steps
+}
+
+/// Direct file updates across all `VersionOwner`s in `group`.
+fn file_updates_for_group(group: dev.release_groups.Group, current: semver.Version, next: semver.Version) -> Vec<FileUpdate> {
+    let updates: Vec<FileUpdate> = []
+    let seen: Set<str> = Set.new()
+    for owner in group.versions {
+        let .Sources { items } = owner.spec else { continue }
+        for item in items {
+            let .FileLine { file, .. } = item else { continue }
+            let display = if owner.project is .Some(p) { std.path.join(p, file) } else { file.clone() }
+            if seen.contains(display) { continue }
+            let _ = seen.insert(display.clone())
+            updates.push(FileUpdate { file: display, from: current.to_str(), to: next.to_str() })
+        }
+    }
+    updates
+}
+
+/// Plans one release `group` in `workspace`.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn plan_group(workspace: dev.projects.Workspace, group: dev.release_groups.Group, want: dev.version.Want, writes: bool) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let current = current_for_group(workspace.root, group)?
+    if dev.version.is_never(current) {
+        if !(want is .Next) {
+            let subject = if group.whole_repo { "this repository" } else { dev.release_groups.header(group) }
+            fail refused("the version in the manifest is 0.0.0, so $subject is not released. Write its first version into the manifest instead")
+        }
+        return Plan { current, outcome: .Never }
+    }
+    if writes {
+        for owner in group.versions {
+            let can_write = match owner.spec {
+                .Commands { set, .. } => !set.is_empty(),
+                .Sources { .. } => true,
+            }
+            if !can_write {
+                let where = if owner.project is .Some(p) { "project $p" } else { "dev.toml" }
+                fail refused("$where has no set_version in [release], so there is no command that writes the version")
+            }
+        }
+    }
+    let known = dev.history.read(workspace.root, group.tag, .None)?
+    let last: Option<str> = if dev.version.last_release(known.contained) is .Some(v) { .Some(tag_of(group.tag, v)?) } else { .None }
+    let scope = dev.release_groups.commit_scope(group, workspace.all_projects)
+    let commits = dev.history.commits_in(workspace.root, known.head, last, scope)?
+    if commits.is_empty() {
+        if last is .Some(tag) { return Plan { current, outcome: .Nothing { last: tag.clone() } } }
+    }
+    let facts = dev.version.Facts {
+        manifest: current.clone(),
+        pattern: group.tag.clone(),
+        names: known.names.clone(),
+        tags: known.tags.clone(),
+        contained: known.contained.clone(),
+        strongest: dev.notes.strongest(commits),
+    }
+    let version = dev.version.next(facts, want)?
+    let since = start_of(group.tag, known, version)?
+    let note_commits = dev.history.commits_in(workspace.root, known.head, since, scope)?
+    let notes_text = dev.notes.write(version.to_str(), dev.history.date(workspace.root, known.head)?, note_commits)
+    let tag = tag_of(group.tag, version)?
+    // Validate file-line replacements in memory for every version owner before finishing the plan.
+    for owner in group.versions {
+        if owner.spec is .Sources { items } {
+            let _ = dev.version_file.prepare_file_versions(owner.dir, items, version)?
+        }
+    }
+    let apply = apply_steps_for_group(workspace.root, group, version)
+    let file_updates = file_updates_for_group(group, current, version)
+    let remote = known.remote ?? "origin"
+    let repo = dev.publish.repository(workspace.root, remote) ?? dev.github.Repo { host: "github.com", owner: "OWNER", name: "REPO" }
+    let files: Vec<dev.assets.File> = []
+    for owner in group.assets {
+        for entry in owner.entries {
+            let display = if entry.starts_with("/") {
+                entry.clone()
+            } else if owner.project is .Some(p) {
+                std.path.join(p, entry)
+            } else {
+                entry.clone()
+            }
+            files.push(dev.assets.File { path: display, name: "NAME" })
+        }
+    }
+    let latest = group.can_be_latest && dev.publish.is_latest(version, known.there)
+    let publish = dev.publish.steps_for_group(workspace.root, group, dev.publish.Work {
+        version: version.clone(),
+        tag: tag.clone(),
+        commit: "HEAD",
+        remote: remote.clone(),
+        repo,
+        notes: notes_text.clone(),
+        latest,
+        files,
+        args: [],
+        tagged: false,
+        here: .None,
+        public: .None,
+    })?
+    Plan {
+        current: current.clone(),
+        outcome: .Next {
+            release: Release {
+                current,
+                version,
+                tag,
+                latest,
+                since,
+                notes: notes_text,
+                apply,
+                file_updates,
+                publish,
+            },
+        },
+    }
+}
+
+/// Plans all selected releases in `workspace`.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn plan_workspace(workspace: dev.projects.Workspace, selection: dev.release_groups.Selection, want: dev.version.Want, writes: bool) -> WorkspacePlan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.version.Refused, dev.history.Unknown, dev.execute.Stopped, dev.process.NoProcfs } {
+    let groups = dev.release_groups.resolve(workspace)?
+    let _ = dev.release_groups.order_for_publish(workspace, groups)?
+    let selected = dev.release_groups.select(workspace, groups, selection)?
+    if !(want is .Next) && selected.len() > 1 {
+        let names = [dev.release_groups.header(groups[i]) for i in selected]
+        fail refused("--version and --pre need one release, and this call selects ${selected.len()}: ${std.text.join(names, "; ")}. Choose one with --root or --project NAME")
+    }
+    let items: Vec<GroupPlan> = []
+    for idx in selected {
+        let g = groups[idx].clone()
+        items.push(GroupPlan { group: g.clone(), plan: plan_group(workspace, g, want, writes)? })
+    }
+    let single_repo = groups.len() == 1 && groups[0].whole_repo && selection.projects.is_empty() && !selection.root && workspace.current.is_none()
+    WorkspacePlan { single_repo, items }
+}
+
+/// Renders `wp` as human-readable text. Single-release repositories get the exact classic format.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn workspace_text(wp: WorkspacePlan) -> str {
+    if wp.single_repo && wp.items.len() == 1 { return text(wp.items[0].plan) }
+    let blocks: Vec<str> = []
+    for item in wp.items {
+        let heading = dev.release_groups.header(item.group)
+        let body = match item.plan.outcome {
+            .Never => "this release is not released, because the version in its manifest is 0.0.0",
+            .Nothing { last } => "current version: ${item.plan.current}\nnothing to release, because there is no commit since $last",
+            .Next { .. } => text(item.plan),
+        }
+        blocks.push("$heading\n$body")
+    }
+    std.text.join(blocks, "\n\n")
+}
+
+/// One release entry in multi-release JSON output.
+@derive(std.Json)
+struct ShownRelease {
+    pattern: str,
+    root: bool,
+    projects: Vec<str>,
+    latest: bool,
+    current: str,
+    next: Option<str>,
+    tag: Option<str>,
+    prerelease: bool,
+    since: Option<str>,
+    notes: str,
+    apply: Vec<dev.preview.Step>,
+    @std.Json(omit_empty)
+    write_files: Vec<FileUpdate>,
+    publish: Vec<dev.preview.Step>,
+}
+
+@derive(std.Json)
+struct ShownReleases { releases: Vec<ShownRelease> }
+
+/// Renders `wp` as JSON. Single-release repositories keep the exact classic object shape.
+// @mara implements REQ-RELEASE-PLAN
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn workspace_json(wp: WorkspacePlan) -> str {
+    if wp.single_repo && wp.items.len() == 1 { return json(wp.items[0].plan) }
+    let list: Vec<ShownRelease> = []
+    for item in wp.items {
+        let row = ShownRelease {
+            pattern: item.group.tag.to_str(),
+            root: item.group.has_root,
+            projects: item.group.projects.clone(),
+            latest: false,
+            current: item.plan.current.to_str(),
+            next: .None,
+            tag: .None,
+            prerelease: false,
+            since: .None,
+            notes: "",
+            apply: [],
+            write_files: [],
+            publish: [],
+        }
+        match item.plan.outcome {
+            .Never => {}
+            .Nothing { last } => row.since = .Some(last.clone()),
+            .Next { release } => {
+                row.latest = release.latest
+                row.next = .Some(release.version.to_str())
+                row.tag = .Some(release.tag.clone())
+                row.prerelease = release.version.is_prerelease()
+                row.since = release.since.clone()
+                row.notes = release.notes.clone()
+                row.apply = [dev.preview.describe(step) for step in release.apply]
+                row.write_files = release.file_updates.clone()
+                row.publish = [dev.preview.describe(step) for step in release.publish]
+            }
+        }
+        list.push(row)
+    }
+    std.json.encode(ShownReleases { releases: list })
+}

@@ -1,0 +1,479 @@
+/// Groups repository projects into releases by `tag`, inherits root release defaults, validates
+/// cross-release invariants, resolves `--project`/`--root` selection, and orders releases by
+/// cross-release publish-task dependencies.
+namespace dev.release_groups
+
+/// One member's version source(s) belonging to a release group.
+/// `project` is `None` for the repository root and `Some(name)` for a project.
+@derive(std.Eq, std.Show)
+pub struct VersionOwner {
+    pub project: Option<str>,
+    pub dir: str,
+    pub env: Vec<dev.config.Variable>,
+    pub spec: dev.config.VersionSpec,
+}
+
+/// One member's command-form `publish` declaration in a release group.
+@derive(std.Eq, std.Show)
+pub struct PublishCommand {
+    pub project: Option<str>,
+    pub dir: str,
+    pub env: Vec<dev.config.Variable>,
+    pub commands: Vec<dev.config.Command>,
+}
+
+/// One member's named publish task in a release group (`publish = { task = "NAME" }`).
+@derive(std.Eq, std.Show)
+pub struct PublishTask {
+    pub project: Option<str>,
+    pub task: str,
+}
+
+/// One member's declared `assets` entries, resolved relative to `dir`.
+@derive(std.Eq, std.Show)
+pub struct AssetOwner {
+    pub project: Option<str>,
+    pub dir: str,
+    pub entries: Vec<str>,
+}
+
+/// One release group: the root (optional) and/or projects that share `tag`.
+///
+/// `whole_repo` is true only when this is the sole release in the workspace and covers the root
+/// plus every discovered project, preserving unfiltered commit history and single-release output.
+@derive(std.Eq, std.Show)
+pub struct Group {
+    pub tag: dev.version.Pattern,
+    pub has_root: bool,
+    pub projects: Vec<str>,
+    pub versions: Vec<VersionOwner>,
+    pub publish_commands: Vec<PublishCommand>,
+    pub publish_tasks: Vec<PublishTask>,
+    pub expected_publish_task: Option<str>,
+    pub assets: Vec<AssetOwner>,
+    pub can_be_latest: bool,
+    pub whole_repo: bool,
+}
+
+/// Dependency ordering across all release groups. `order` holds group indices in topological order
+/// (dependencies before dependents), and `deps[i]` holds the direct dependency group indices of
+/// group `i`.
+@derive(std.Eq, std.Show)
+pub struct Order {
+    pub order: Vec<u64>,
+    pub deps: Vec<Vec<u64>>,
+}
+
+fn refused(message: str) -> dev.version.Refused { dev.version.Refused { message: message.clone() } }
+
+fn has_task(config: dev.config.Config, name: str) -> bool {
+    for task in config.tasks { if task.name == name { return true } }
+    false
+}
+
+fn find_task(config: dev.config.Config, name: str) -> Option<dev.config.Task> {
+    for task in config.tasks { if task.name == name { return .Some(task.clone()) } }
+    .None
+}
+
+fn config_of(workspace: dev.projects.Workspace, project: Option<str>) -> Option<dev.config.Config> {
+    if project is .Some(name) {
+        for loaded in workspace.projects { if loaded.name == name { return .Some(loaded.config.clone()) } }
+        return .None
+    }
+    workspace.root_config.clone()
+}
+
+/// Human-readable member list of `group`, such as `"root, packages/web"` or `"crates/engine"`.
+pub fn members_label(group: Group) -> str {
+    let names: Vec<str> = []
+    if group.has_root { names.push("root") }
+    for p in group.projects { names.push(p.clone()) }
+    std.text.join(names, ", ")
+}
+
+/// Human-readable heading for `group`, such as `"release engine-v{version} (crates/engine)"`.
+pub fn header(group: Group) -> str { "release ${group.tag.to_str()} (${members_label(group)})" }
+
+/// The shortest CLI flag words that select `group`.
+pub fn selector_words(group: Group) -> Vec<str> {
+    if group.has_root { return ["--root"] }
+    if !group.projects.is_empty() { return ["--project", group.projects[0].clone()] }
+    []
+}
+
+/// Commit ownership filter for `group`, or `None` when `group` covers the whole repository.
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements ADR-RELEASE-FOLDER-ONLY
+pub fn commit_scope(group: Group, all_projects: Vec<str>) -> Option<dev.history.Scope> {
+    if group.whole_repo { return .None }
+    .Some(dev.history.Scope { all_projects: all_projects.clone(), has_root: group.has_root, projects: group.projects.clone() })
+}
+
+/// Finds the index of the group with `tag`, or appends a new group and returns its index.
+fn ensure_group(mut groups: Vec<Group>, tag: dev.version.Pattern) -> u64 {
+    for i in 0..groups.len() {
+        if groups[i].tag == tag { return i }
+    }
+    groups.push(Group {
+        tag: tag.clone(),
+        has_root: false,
+        projects: [],
+        versions: [],
+        publish_commands: [],
+        publish_tasks: [],
+        expected_publish_task: .None,
+        assets: [],
+        can_be_latest: false,
+        whole_repo: false,
+    })
+    groups.len() - 1
+}
+
+/// Groups the root and projects of `workspace` by `tag`, inherits root `[release]` defaults, and
+/// validates cross-file release rules (`latest`, tag disjointness, version presence, publish tasks).
+// @mara implements REQ-RELEASE-OWN-VERSION
+// @mara implements REQ-RELEASE-DEFAULTS
+// @mara implements ADR-RELEASE-TAG-GROUPS
+pub fn resolve(workspace: dev.projects.Workspace) -> Vec<Group> fails { dev.version.Refused } {
+    let root_release: Option<dev.config.Release> = if workspace.root_config is .Some(rc) { rc.release.clone() } else { .None }
+    let root_tag: Option<dev.version.Pattern> = if root_release is .Some(rr) { rr.tag.clone() } else { .None }
+    let root_default_version: Option<dev.config.VersionSpec> = if root_release is .Some(rr) {
+        if rr.version is .Some(.Sources { items }) { .Some(.Sources { items: items.clone() }) } else { .None }
+    } else {
+        .None
+    }
+    let root_default_task: Option<str> = if root_release is .Some(rr) {
+        if rr.publish is .Task { name } { .Some(name.clone()) } else { .None }
+    } else {
+        .None
+    }
+
+    let groups: Vec<Group> = []
+    if workspace.root_config is .Some(rc) && root_release is .Some(rr) {
+        if rr.latest {
+            fail refused("release.latest belongs only in a project's dev.toml when the root has no tag, because the root release is already the latest one on GitHub")
+        }
+        if root_tag is .Some(rt) {
+            let idx = ensure_group(mut groups, rt)
+            groups[idx].has_root = true
+            groups[idx].can_be_latest = true
+            if rr.version is .Some(vs) {
+                groups[idx].versions.push(VersionOwner { project: .None, dir: rc.root.clone(), env: rc.env.clone(), spec: vs.clone() })
+            }
+            match rr.publish {
+                .None => {}
+                .Commands { commands } => {
+                    groups[idx].publish_commands.push(PublishCommand { project: .None, dir: rc.root.clone(), env: rc.env.clone(), commands: commands.clone() })
+                }
+                .Task { name } => {
+                    if groups[idx].expected_publish_task.is_none() { groups[idx].expected_publish_task = .Some(name.clone()) }
+                    if has_task(rc, name) {
+                        groups[idx].publish_tasks.push(PublishTask { project: .None, task: name.clone() })
+                    }
+                }
+            }
+            if !rr.assets.is_empty() {
+                groups[idx].assets.push(AssetOwner { project: .None, dir: rc.root.clone(), entries: rr.assets.clone() })
+            }
+        }
+    }
+
+    let latest_owner: Option<str> = .None
+    for loaded in workspace.projects {
+        let pname = loaded.name.clone()
+        let pcfg = loaded.config.clone()
+        match pcfg.release {
+            .None => {
+                let .Some(rt) = root_tag else { continue }
+                let idx = ensure_group(mut groups, rt)
+                groups[idx].projects.push(pname.clone())
+                if root_default_task is .Some(tname) {
+                    if groups[idx].expected_publish_task.is_none() { groups[idx].expected_publish_task = .Some(tname.clone()) }
+                    if has_task(pcfg, tname) {
+                        groups[idx].publish_tasks.push(PublishTask { project: .Some(pname), task: tname.clone() })
+                    }
+                }
+            }
+            .Some(pr) => {
+                let set_own_tag = pr.tag.is_some()
+                let tag = if pr.tag is .Some(t) {
+                    t.clone()
+                } else if root_tag is .Some(rt) {
+                    rt.clone()
+                } else {
+                    fail refused("project $pname: [release] has no tag, and the root has no tag either. Add tag = \"...{version}...\" here or at the root")
+                }
+                if pr.latest {
+                    if root_tag.is_some() {
+                        fail refused("project $pname: latest = true is not allowed when the root has a tag, because only the release of the root can become the latest one on GitHub. Remove latest from $pname")
+                    }
+                    if latest_owner is .Some(earlier) {
+                        fail refused("only one project can set latest = true, but both $earlier and $pname do. Keep latest = true in only one project")
+                    }
+                    latest_owner = .Some(pname.clone())
+                }
+                let idx = ensure_group(mut groups, tag)
+                groups[idx].projects.push(pname.clone())
+                if pr.latest { groups[idx].can_be_latest = true }
+
+                let chosen_version: Option<dev.config.VersionSpec> = if pr.version is .Some(vs) {
+                    .Some(vs.clone())
+                } else if set_own_tag {
+                    root_default_version.clone()
+                } else {
+                    .None
+                }
+                if chosen_version is .Some(vs) {
+                    groups[idx].versions.push(VersionOwner { project: .Some(pname.clone()), dir: pcfg.root.clone(), env: pcfg.env.clone(), spec: vs })
+                }
+
+                match pr.publish {
+                    .None => {
+                        if root_default_task is .Some(tname) {
+                            if groups[idx].expected_publish_task.is_none() { groups[idx].expected_publish_task = .Some(tname.clone()) }
+                            if has_task(pcfg, tname) {
+                                groups[idx].publish_tasks.push(PublishTask { project: .Some(pname.clone()), task: tname.clone() })
+                            }
+                        }
+                    }
+                    .Commands { commands } => {
+                        groups[idx].publish_commands.push(PublishCommand { project: .Some(pname.clone()), dir: pcfg.root.clone(), env: pcfg.env.clone(), commands: commands.clone() })
+                    }
+                    .Task { name: tname } => {
+                        if !has_task(pcfg, tname) {
+                            fail refused("project $pname: [release].publish names task \"$tname\", but project $pname has no such task")
+                        }
+                        groups[idx].publish_tasks.push(PublishTask { project: .Some(pname.clone()), task: tname.clone() })
+                    }
+                }
+
+                if !pr.assets.is_empty() {
+                    groups[idx].assets.push(AssetOwner { project: .Some(pname), dir: pcfg.root.clone(), entries: pr.assets.clone() })
+                }
+            }
+        }
+    }
+
+    if groups.is_empty() {
+        if root_release.is_some() {
+            fail refused("dev.toml at the root declares [release] without tag, and no project sets tag in [release]. Add tag = \"v{version}\" at the root or in a project")
+        }
+        fail refused("dev.toml declares no release. Add [release] with tag and version or read_version")
+    }
+
+    // Refuse distinct tag patterns that can match the same tag or clash in Git's tag hierarchy.
+    for i in 0..groups.len() {
+        for j in i + 1..groups.len() {
+            if dev.version.Pattern.overlap(groups[i].tag, groups[j].tag) is .Some(witness) {
+                fail refused("tag patterns \"${groups[i].tag.to_str()}\" (${members_label(groups[i])}) and \"${groups[j].tag.to_str()}\" (${members_label(groups[j])}) overlap: the tag \"$witness\" fits both. Give them distinct prefixes or separators")
+            }
+            if dev.version.Pattern.ref_conflict(groups[i].tag, groups[j].tag) is .Some((t1, t2)) {
+                fail refused("tag patterns \"${groups[i].tag.to_str()}\" (${members_label(groups[i])}) and \"${groups[j].tag.to_str()}\" (${members_label(groups[j])}) clash in Git: tags \"$t1\" and \"$t2\" cannot exist together. Give them distinct prefixes")
+            }
+        }
+    }
+
+    // Every release group must have at least one version source.
+    for g in groups {
+        if g.versions.is_empty() {
+            fail refused("${header(g)} has no version or read_version. Add version = { ... } or read_version = \"...\" (or version = { ... } in [release] at the root)")
+        }
+    }
+
+    if groups.len() == 1 && groups[0].has_root && groups[0].projects.len() == workspace.projects.len() {
+        groups[0].whole_repo = true
+    }
+
+    groups
+}
+
+/// Every named publish task across all release groups.
+pub fn all_publish_tasks(groups: Vec<Group>) -> Vec<PublishTask> {
+    let out: Vec<PublishTask> = []
+    for g in groups {
+        for pt in g.publish_tasks {
+            if !out.contains(pt) { out.push(pt.clone()) }
+        }
+    }
+    out
+}
+
+/// Which releases a CLI call selected (`--project` names and/or `--root`).
+@derive(std.Eq, std.Show)
+pub struct Selection {
+    pub projects: Vec<str>,
+    pub root: bool,
+}
+
+/// Resolves `selection` (or current project directory) into canonical group indices.
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn select(workspace: dev.projects.Workspace, groups: Vec<Group>, selection: Selection) -> Vec<u64> fails { dev.version.Refused } {
+    let projects = selection.projects
+    let root = selection.root
+    let explicit = !projects.is_empty() || root
+    let chosen: Vec<u64> = []
+    if explicit {
+        for name in projects {
+            if !workspace.all_projects.contains(name) {
+                let list = if workspace.all_projects.is_empty() { "This repository has no projects" } else { "Projects: ${std.text.join(workspace.all_projects, ", ")}" }
+                fail refused("there is no project named $name. $list")
+            }
+        }
+        if root {
+            if workspace.root_config.is_none() {
+                fail refused("--root was given, but there is no dev.toml at the repository root")
+            }
+            let found: Option<u64> = for i in 0..groups.len() {
+                if groups[i].has_root { break .Some(i) }
+            } else { .None }
+            let .Some(idx) = found else {
+                fail refused("--root was given, but the root has no tag in [release]")
+            }
+            if !chosen.contains(idx) { chosen.push(idx) }
+        }
+        for name in projects {
+            let found: Option<u64> = for i in 0..groups.len() {
+                if groups[i].projects.contains(name) { break .Some(i) }
+            } else { .None }
+            let .Some(idx) = found else {
+                fail refused("project $name belongs to no release. Add tag = \"...{version}...\" in its [release] or at the root")
+            }
+            if !chosen.contains(idx) { chosen.push(idx) }
+        }
+        chosen.sort()
+        return chosen
+    }
+    if workspace.current is .Some(cur) {
+        for i in 0..groups.len() {
+            if groups[i].projects.contains(cur.name) { return [i] }
+        }
+        fail refused("project ${cur.name} belongs to no release. Add tag = \"...{version}...\" in its [release] or at the root")
+    }
+    for i in 0..groups.len() { chosen.push(i) }
+    chosen
+}
+
+/// One task step traversed while computing cross-release publish dependencies.
+@derive(std.Eq, std.Show)
+struct TaskNode { project: Option<str>, task: str, variant: Option<str> }
+
+/// Returns the group index whose named `publish_tasks` contains `(project, task)` (plain task only).
+fn publish_owner(groups: Vec<Group>, project: Option<str>, task: str) -> Option<u64> {
+    for i in 0..groups.len() {
+        for pt in groups[i].publish_tasks {
+            if pt.project == project && pt.task == task { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Walks `needs` from `start` inside group `own_idx`, recording any dependency on a different
+/// release group's named publish task in `deps`.
+fn collect_release_deps(workspace: dev.projects.Workspace, groups: Vec<Group>, own_idx: u64, start: TaskNode, mut visited: Vec<TaskNode>, mut deps: Vec<u64>) {
+    if visited.contains(start) { return }
+    visited.push(start.clone())
+    let .Some(cfg) = config_of(workspace, start.project) else { return }
+    let .Some(found) = find_task(cfg, start.task) else { return }
+    let .Some(settings) = dev.config.settings_of(found, start.variant) else { return }
+    for need in settings.needs ?? [] {
+        let target_proj = dev.config.target_project(start.project, need.target)
+        if need.variant.is_none() {
+            if publish_owner(groups, target_proj, need.task) is .Some(other_idx) && other_idx != own_idx {
+                if !deps.contains(other_idx) { deps.push(other_idx) }
+                // Do not traverse past another release's publish task; its own edges handle transitivity.
+                continue
+            }
+        }
+        collect_release_deps(workspace, groups, own_idx, TaskNode { project: target_proj, task: need.task.clone(), variant: need.variant.clone() }, mut visited, mut deps)
+    }
+}
+
+/// Computes the topological publish order across `groups` from cross-release publish-task `needs`,
+/// refusing any cycle between releases.
+// @mara implements REQ-RELEASE-OWN-VERSION
+pub fn order_for_publish(workspace: dev.projects.Workspace, groups: Vec<Group>) -> Order fails { dev.version.Refused } {
+    let n = groups.len()
+    let deps: Vec<Vec<u64>> = []
+    for i in 0..n {
+        let direct: Vec<u64> = []
+        let visited: Vec<TaskNode> = []
+        for pt in groups[i].publish_tasks {
+            collect_release_deps(workspace, groups, i, TaskNode { project: pt.project.clone(), task: pt.task.clone(), variant: .None }, mut visited, mut direct)
+        }
+        direct.sort()
+        deps.push(direct)
+    }
+    // Deterministic Kahn topological sort, breaking ties by lowest canonical group index.
+    let done = Vec.filled<bool>(n, false)
+    let order: Vec<u64> = []
+    while order.len() < n {
+        let picked: Option<u64> = .None
+        for i in 0..n {
+            if done[i] { continue }
+            let ready = for d in deps[i] {
+                if !done[d] { break false }
+            } else { true }
+            if ready {
+                picked = .Some(i)
+                break
+            }
+        }
+        let .Some(next_idx) = picked else {
+            // Find one concrete cycle among the remaining groups for a clear error message.
+            let cycle = find_cycle(groups, deps, done)
+            fail refused("publish tasks form a cycle between releases: ${std.text.join(cycle, ", which needs ")}. Remove one of these needs")
+        }
+        done[next_idx] = true
+        order.push(next_idx)
+    }
+    Order { order, deps }
+}
+
+/// Traces one cycle among groups where `done[i]` is false, returning their formatted labels ending
+/// with the repeated start label.
+fn find_cycle(groups: Vec<Group>, deps: Vec<Vec<u64>>, done: Vec<bool>) -> Vec<str> {
+    let start: u64 = 0
+    for i in 0..groups.len() {
+        if !done[i] {
+            start = i
+            break
+        }
+    }
+    let path: Vec<u64> = []
+    let cur = start
+    loop {
+        for pos in 0..path.len() {
+            if path[pos] == cur {
+                let names = [header(groups[idx]) for idx in path.slice(pos, path.len())]
+                names.push(header(groups[cur]))
+                return names
+            }
+        }
+        path.push(cur)
+        let next: Option<u64> = for d in deps[cur] {
+            if !done[d] { break .Some(d) }
+        } else { .None }
+        let .Some(n) = next else { break }
+        cur = n
+    }
+    [header(groups[start])]
+}
+
+/// All transitive dependency group indices of `target` in `deps` (excluding `target` itself).
+priv fn transitive_deps(deps: Vec<Vec<u64>>, target: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let queue: Vec<u64> = [d for d in deps[target]]
+    let idx: u64 = 0
+    while idx < queue.len() {
+        let cur = queue[idx]
+        idx += 1
+        if cur == target || out.contains(cur) { continue }
+        out.push(cur)
+        for next in deps[cur] {
+            if !out.contains(next) { queue.push(next) }
+        }
+    }
+    out.sort()
+    out
+}

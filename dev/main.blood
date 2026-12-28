@@ -169,11 +169,12 @@ pub fn main() -> u8 {
                     let status = if shown.is_empty() { 0 } else { show(std.text.join(shown, "\n\n")) }
                     if failed { 1 } else { status }
                 },
-                .ReleasePlan { want, json } => {
-                    let plan = dev.release.plan(release_config()?, want, false)?
-                    show(if json { dev.release.json(plan) } else { dev.release.text(plan) })
+                .ReleasePlan { want, json, projects, root } => {
+                    let wp = dev.release.plan_workspace(workspace()?, dev.release_groups.Selection { projects, root }, want, false)?
+                    show(if json { dev.release.workspace_json(wp) } else { dev.release.workspace_text(wp) })
                 },
-                .ReleaseApply { want, dry_run } => {
+                .ReleaseApply { want, dry_run, projects, root } => {
+                    let _ = (projects, root)
                     let config = release_config()?
                     let plan = dev.release.plan(config, want, true)?
                     let .Next { release } = plan.outcome else {
@@ -186,7 +187,8 @@ pub fn main() -> u8 {
                     dev.release.apply(config, section, release)?
                     show("wrote version ${release.version}")
                 },
-                .ReleasePublish { args, dry_run } => {
+                .ReleasePublish { args, dry_run, projects, root } => {
+                    let _ = (projects, root)
                     let config = release_config()?
                     match dev.publish.check(config, args)? {
                         .Never => {
