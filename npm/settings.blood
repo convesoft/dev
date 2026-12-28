@@ -126,6 +126,20 @@ pub fn Repository.active(repo: Repository) -> Settings {
     repo.select(which)
 }
 
+/// The settings for `repo` respecting `DEV_PROJECT` when set (empty string selects only the root
+/// `dev.toml`, a project name selects that project), or `active()` when unset.
+// @mara implements REQ-NPM-PROJECTS
+pub fn Repository.for_env(repo: Repository) -> Settings needs { std.sys.Env } fails { dev.config.Invalid } {
+    let .Some(raw) = std.sys.Env.var_bytes("DEV_PROJECT") else { return repo.active() }
+    let name = raw.to_str() catch { std.Malformed { .. } => fail dev.config.Invalid { message: "DEV_PROJECT is not valid UTF-8." } }
+    if name.is_empty() { return repo.select(.Root) }
+    let known = for project in repo.projects {
+        if project.project is .Some(own) && own == name { break true }
+    } else { false }
+    if !known { fail dev.config.Invalid { message: "DEV_PROJECT names \"$name\", which is not a project in this repository." } }
+    repo.select(.Project { name })
+}
+
 /// Whether `project_name` lies inside a temporary folder left behind by an interrupted `dev-npm pack`.
 fn is_scratch_project(project_name: str) -> bool {
     for part in project_name.split("/") {
@@ -329,13 +343,13 @@ pub fn repository_of(start: str) -> Repository needs { std.sys.Env, std.sys.Fs, 
     repository_from(discovered)?
 }
 
-/// The settings for the repository around the directory `start`, scoped to the current project
-/// when inside one.
+/// The settings for the repository around the directory `start`, scoped to `DEV_PROJECT` when set
+/// or to the current project when inside one.
 // @mara implements REQ-NPM-CLIENT
 // @mara implements REQ-NPM-SETTINGS
 // @mara implements REQ-NPM-PROJECTS
 pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
-    repository_of(start)?.active()
+    repository_of(start)?.for_env()?
 }
 
 /// Whether `rel/dev.toml` below Git root `top` is a tracked or non-ignored project file according

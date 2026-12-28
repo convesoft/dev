@@ -5,8 +5,8 @@ const HELP: str = """
     Usage:
       dev-npm version [VERSION]
       dev-npm init [--dry-run]
-      dev-npm pack VERSION DIRECTORY
-      dev-npm publish VERSION DIRECTORY [--dry-run]
+      dev-npm pack [VERSION [DIRECTORY]]
+      dev-npm publish [VERSION [DIRECTORY]] [--dry-run]
       dev-npm check [NAME...]
       dev-npm verify VERSION [NAME...]
 
@@ -16,11 +16,13 @@ const HELP: str = """
              publish all of them. npm asks you to log in and to confirm. It is safe to repeat.
              With --dry-run, it only shows what it would do.
     pack     Makes the tarballs of the packages in dev.toml from finished programs and files. They
-             replace those in DIRECTORY only if all of them are right. It publishes nothing.
-    publish  Publishes every *.tgz in DIRECTORY to registry.npmjs.org. Each must have VERSION. A package
-             goes up after npm shows those of the others that it depends on. It is safe to repeat: it
-             skips a package that npm already has, and stops if npm has it with other content.
-             With --dry-run, it only shows what it would publish.
+             replace those in DIRECTORY (default: dist/npm) only if all of them are right. Without
+             VERSION, reads DEV_VERSION. It publishes nothing.
+    publish  Publishes every *.tgz in DIRECTORY (default: dist/npm) to registry.npmjs.org. Each must
+             have VERSION (or DEV_VERSION). A package goes up after npm shows those of the others
+             that it depends on. It is safe to repeat: it skips a package that npm already has, and
+             stops if npm has it with other content. With --dry-run, it only shows what it would
+             publish.
     check    Fails and names the packages that npm does not have. Without a NAME, it checks each package in
              dev.toml, also those for each platform.
     verify   Installs VERSION of each package from npm into an empty folder, and starts its commands with
@@ -53,9 +55,12 @@ const HELP: str = """
     declare [[extension.npm.package]], while client, workflow, environment and license belong at the root.
     """
 
+/// Default directory for packed tarballs when DIRECTORY is omitted.
+const DEFAULT_DIRECTORY: str = "dist/npm"
+
 /// What the caller asks for.
 @derive(std.Eq, std.Show)
-pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Init { dry_run: bool }, Pack { version: str, directory: str }, Publish { version: str, directory: str, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
+pub enum Request { Help, SelfVersion, Version { set: Option<str> }, Init { dry_run: bool }, Pack { version: Option<str>, directory: Option<str> }, Publish { version: Option<str>, directory: Option<str>, dry_run: bool }, Check { names: Vec<str> }, Verify { version: str, names: Vec<str> } }
 
 /// The call is wrong. `message` says why.
 @derive(std.Eq, std.Show)
@@ -102,13 +107,17 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
             .Init { dry_run }
         }
         "pack" | "publish" => {
-            if given.len() != 2 { fail usage("${rest[0]} needs VERSION and DIRECTORY.") }
-            if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
-            if rest[0] == "pack" {
-                if dry_run { fail usage("pack has no --dry-run. It publishes nothing.") }
-                return .Pack { version: given[0].clone(), directory: given[1].clone() }
+            if rest[0] == "pack" && dry_run { fail usage("pack has no --dry-run. It publishes nothing.") }
+            if given.len() > 2 { fail usage("${rest[0]} takes at most VERSION and DIRECTORY.") }
+            let ver: Option<str> = if !given.is_empty() {
+                if !is_version(given[0]) { fail usage("Not a version: ${given[0]}") }
+                .Some(given[0].clone())
+            } else {
+                .None
             }
-            .Publish { version: given[0].clone(), directory: given[1].clone(), dry_run }
+            let dir: Option<str> = if given.len() == 2 { .Some(given[1].clone()) } else { .None }
+            if rest[0] == "pack" { return .Pack { version: ver, directory: dir } }
+            .Publish { version: ver, directory: dir, dry_run }
         }
         "check" => {
             if dry_run { fail usage("check has no --dry-run.") }
@@ -136,6 +145,31 @@ fn is_version(text: str) -> bool {
     if found is .Some(version) { !version.has_build() } else { false }
 }
 
+/// Resolves the version for `command` (`pack` or `publish`) from the CLI argument and `DEV_VERSION`.
+/// Refuses invalid or conflicting `DEV_VERSION`, and fails with `Usage` if neither is set.
+// @mara implements REQ-NPM-PACK
+// @mara implements REQ-NPM-PUBLISH
+fn resolve_version(command: str, explicit: Option<str>) -> str needs { std.sys.Env } fails { Usage, Failure } {
+    let from_env: Option<str> = match std.sys.Env.var_bytes("DEV_VERSION") {
+        .Some(raw) => {
+            let text = raw.to_str() catch { std.Malformed { .. } => fail failure("DEV_VERSION is not valid UTF-8.") }
+            if text.is_empty() { fail failure("DEV_VERSION is empty.") }
+            if !is_version(text) { fail failure("DEV_VERSION is not a valid version: $text") }
+            .Some(text)
+        }
+        .None => .None,
+    }
+    match (explicit, from_env) {
+        (.Some(arg), .Some(env_ver)) => {
+            if arg != env_ver { fail failure("Argument version $arg does not match DEV_VERSION ($env_ver).") }
+            arg.clone()
+        }
+        (.Some(arg), .None) => arg.clone(),
+        (.None, .Some(env_ver)) => env_ver,
+        (.None, .None) => fail usage("$command needs VERSION, or DEV_VERSION in the environment."),
+    }
+}
+
 /// Loads the settings needed for `request` before `dev.process.watch()` blocks signals, so a signal
 /// during Git project discovery terminates `dev-npm` immediately without starting further Git calls.
 fn settings_for(cwd: str, request: Request) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
@@ -148,7 +182,7 @@ fn settings_for(cwd: str, request: Request) -> Settings needs { std.sys.Env, std
 }
 
 /// Does what `request` asks for with `settings`.
-fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, Usage } {
     match request {
         .Help | .SelfVersion => {}
         .Version { set } => match set {
@@ -156,8 +190,14 @@ fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock,
             .Some(version) => write_version(cwd, version)?,
         }
         .Init { dry_run } => init(settings, dry_run)?,
-        .Pack { version, directory } => pack(settings, version, place_on_disk(std.path.join(cwd, directory))?)?,
-        .Publish { version, directory, dry_run } => publish(settings.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,
+        .Pack { version, directory } => {
+            let .Some(resolved) = version else { fail usage("pack needs VERSION, or DEV_VERSION in the environment.") }
+            pack(settings, resolved, place_on_disk(std.path.join(cwd, directory ?? DEFAULT_DIRECTORY))?)?
+        }
+        .Publish { version, directory, dry_run } => {
+            let .Some(resolved) = version else { fail usage("publish needs VERSION, or DEV_VERSION in the environment.") }
+            publish(settings.client, resolved, place_on_disk(std.path.join(cwd, directory ?? DEFAULT_DIRECTORY))?, dry_run)?
+        }
         .Check { names } => check(settings, names)?,
         .Verify { version, names } => verify(settings, version, names)?,
     }
@@ -168,11 +208,20 @@ pub fn main() -> u8 {
         let request = try {
             let words: Vec<str> = []
             for word in std.os.args_bytes() { words.push(word.to_str() catch { std.Malformed { .. } => fail usage("Argument ${words.len() + 1} is not valid UTF-8.") }) }
-            parse(words)?
+            let parsed = parse(words)?
+            match parsed {
+                .Pack { version, directory } => Request.Pack { version: .Some(resolve_version("pack", version)?), directory: directory.clone() },
+                .Publish { version, directory, dry_run } => Request.Publish { version: .Some(resolve_version("publish", version)?), directory: directory.clone(), dry_run },
+                _ => parsed.clone(),
+            }
         } catch {
             Usage { message } => {
                 std.sys.Stdio.eprintln("dev-npm: $message\nRun `dev-npm --help` to see how to use it.")
                 return 2
+            }
+            Failure { message } => {
+                std.sys.Stdio.eprintln("dev-npm: $message")
+                return 1
             }
         }
         if request is .Help | .SelfVersion {
@@ -213,6 +262,10 @@ pub fn main() -> u8 {
                 answer(cwd, settings, request)?
                 0
             } catch {
+                Usage { message } => {
+                    std.sys.Stdio.eprintln("dev-npm: $message\nRun `dev-npm --help` to see how to use it.")
+                    2
+                }
                 Failure { message } => {
                     std.sys.Stdio.eprintln("dev-npm: $message")
                     1

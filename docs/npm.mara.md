@@ -150,13 +150,13 @@ Without the package for its platform in exactly its own version, or on a platfor
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-RESUMABLE-RELEASE](product.mara.md#01MAT5N01PDHBE822B18S06DGQ) |
 
-`dev-npm publish` publishes every tarball in a directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
+`dev-npm publish [VERSION [DIRECTORY]] [--dry-run]` publishes every tarball in a directory. Without `VERSION`, it reads `DEV_VERSION`; if both are set and disagree, it stops. Without `DIRECTORY`, it reads `dist/npm` inside the current directory. The names, versions and dependencies come from the tarballs. A package goes up after npm shows every other one of the set in its `dependencies` or `optionalDependencies`. The program waits up to 30 minutes for npm to show each package, and succeeds only after npm shows all of them.
 
 It checks everything before the first upload. It is an error if a tarball has another version than the one named, if two have the same name, if they depend on each other in a cycle, if the `package.json` of one names another access, registry or dist-tag than the program uses, or if there is none. The program skips a package that npm has with the same content. It stops if npm has one with other content or shows no checksum for it, or if npm does not answer a question.
 
 A tarball must have exactly one `package.json` that npm could read, as `package/package.json`. After a signal, the program starts nothing more, and ends when the client that it runs has ended.
 
-A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing.
+A prerelease gets the dist-tag `next`, and any other version gets `latest`. If that tag of the package is on a higher version, the new version gets the tag `old` instead. If the package does not have the tag, the new version gets it. Packages are public, and the registry is always `registry.npmjs.org`. No lifecycle script of a package runs. With `--dry-run`, the program publishes nothing; if `DIRECTORY` does not exist or holds no `*.tgz` yet, it checks the client, says that the tarballs were not checked, and fails.
 
 ---
 
@@ -224,7 +224,7 @@ Two packages with the same name are an error, and so is any other key or value. 
 | Enforcement | Behavioral |
 | Derives from | [REQ-PROJECT-FOUND](projects.mara.md#01MAWCVE9ED6SDB35P2GNXK9MQ) |
 
-In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. The same name in two files is an error that names both.
+In a repository with projects, each `dev.toml` can declare packages, and their paths start at its folder. At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of all projects. In the folder of a project, they cover only those of that project. When `DEV_PROJECT` is set (as for an extension task), they cover only that project, or only the root `dev.toml` when it is empty. The same name in two files is an error that names both.
 
 `client`, `workflow`, `environment` and `license` count for the whole repository, so only the `dev.toml` at the root can have them. In a project they are an error. A project without a `LICENSE` file gets those of the root, and packing fails if neither has one.
 
@@ -279,7 +279,7 @@ Every question for a password, a code or a passkey comes from npm itself, on the
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-`dev-npm pack VERSION DIRECTORY` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. `publish VERSION DIRECTORY` accepts them as they are. The same input with the same client gives the same bytes. npm makes them, or pnpm with `client = "pnpm"`.
+`dev-npm pack [VERSION [DIRECTORY]]` writes a tarball for each package that `dev.toml` declares, and for each of its platforms. Without `VERSION`, it reads `DEV_VERSION`; if both are set and disagree, it stops. Without `DIRECTORY`, it writes into `dist/npm` inside the current directory. `publish` accepts them as they are. The same input with the same client gives the same bytes. npm makes them, or pnpm with `client = "pnpm"`.
 
 - The package of a platform holds the `program` and the `platform_files`, and names its `os`, `cpu` and `libc`. The main package holds the `files`, and depends optionally on exactly this version of each platform package.
 - A file keeps its path from the folder of `dev.toml`. One of `platform_files` keeps only what follows the part with `{platform}`, or its name if nothing follows. A folder brings everything in it.
