@@ -436,3 +436,15 @@ elif "rev-parse" in sys.argv and "--show-toplevel" in sys.argv:
         self.assertEqual(chk.returncode, 0, chk.stderr)
         ver = subprocess.run([os.environ["DEV_NPM"], "verify", "1.2.3", "@me/lib"], cwd=repo / "dist", env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(ver.returncode, 0, ver.stderr)
+
+        # Also works without git on PATH, and publish at root ignores unrelated top-level keys such as a non-list exclude.
+        for name in ("tar", "gzip", "node", "sh"):
+            src = shutil.which(name)
+            if src:
+                (bin_dir / name).symlink_to(src)
+        no_git_env = {**env, "PATH": str(bin_dir)}
+        pub_no_git = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.4", "npm", "--dry-run"], cwd=repo / "dist", env=no_git_env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pub_no_git.returncode, 0, pub_no_git.stderr)
+        (repo / "dev.toml").write_text('format = 1\nexclude = "fixtures/**"\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/lib"\n')
+        pub_root = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.4", "dist/npm", "--dry-run"], cwd=repo, env=no_git_env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pub_root.returncode, 0, pub_root.stderr)

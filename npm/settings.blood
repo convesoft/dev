@@ -338,21 +338,23 @@ pub fn settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.Fs, std.
     repository_of(start)?.active()
 }
 
-/// Whether `rel/dev.toml` below Git root `top` is ignored by Git (untracked and matched by
-/// `.gitignore`). Returns `false` if `git` is not on `PATH` or cannot answer.
-fn is_git_ignored(top: str, rel: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+/// Whether `rel/dev.toml` below Git root `top` is a tracked or non-ignored project file according
+/// to Git. Returns `false` if `git` is not on `PATH` or cannot answer, so a minimal container
+/// without `git` does not mistake a gitignored copy of `dev.toml` for a project.
+fn is_git_project_file(top: str, rel: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
     if !has_git_on_path() { return false }
     let prev = std.sys.ProcSys.signal(dev.process.CHLD, 0)
     defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.process.CHLD, prev) } }
     let out = dev.checkout.ask(top, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ":(literal)$rel/dev.toml"]) catch {
         dev.checkout.Refused { .. } => return false
     }
-    out.is_empty()
+    !out.is_empty()
 }
 
 /// Reads only the root `[extension.npm]` (for `client`, without needing `git` or listing sibling
-/// projects) and validates the current project's `[extension.npm]` if `start` is inside one.
-/// Used by `publish`, and by `check` and `verify` when explicit package names are given.
+/// projects) and validates the current project's `[extension.npm]` if Git confirms `start` is
+/// inside a non-excluded project. Used by `publish`, and by `check` and `verify` when explicit
+/// package names are given.
 // @mara implements REQ-NPM-CLIENT
 // @mara implements REQ-NPM-SETTINGS
 // @mara implements REQ-NPM-PROJECTS
@@ -365,7 +367,7 @@ pub fn client_settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.F
         return repository_from(dev.projects.Found { root, has_root_config: true, projects: [], current: .None })?.active()
     }
     let has_root_config = entry_exists(std.path.join(top, "dev.toml"))
-    let excluded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
+    let excluded: Option<Vec<str>> = .None
     let projects: Vec<dev.projects.Project> = []
     let current: Option<dev.projects.Project> = .None
     let prefix = if top == "/" { "/" } else { "$top/" }
@@ -373,11 +375,21 @@ pub fn client_settings_of(start: str) -> Settings needs { std.sys.Env, std.sys.F
     while dir != top && dir.starts_with(prefix) {
         if entry_exists(std.path.join(dir, "dev.toml")) {
             let rel = dir[prefix.len()..dir.len()].clone()
-            if !is_scratch_project(rel) && !dev.glob.excludes(excluded, rel) && !is_git_ignored(top, rel) {
-                let proj = dev.projects.Project { name: rel, root: dir.clone() }
-                projects.push(proj.clone())
-                current = .Some(proj)
-                break
+            if !is_scratch_project(rel) && is_git_project_file(top, rel) {
+                let patterns = match excluded {
+                    .Some(list) => list.clone(),
+                    .None => {
+                        let loaded = if has_root_config { dev.config.exclude_of(top)? } else { [] }
+                        excluded = .Some(loaded.clone())
+                        loaded
+                    }
+                }
+                if !dev.glob.excludes(patterns, rel) {
+                    let proj = dev.projects.Project { name: rel, root: dir.clone() }
+                    projects.push(proj.clone())
+                    current = .Some(proj)
+                    break
+                }
             }
         }
         let parent = std.path.parent(dir) ?? top
