@@ -54,12 +54,13 @@ const OWN_LOGIN: str = "--userconfig="
 // @mara implements REQ-NPM-PUBLISH
 // @mara implements REQ-NPM-LOGIN
 // @mara implements REQ-NPM-ASK
+// @mara implements REQ-NPM-CLIENT
 priv fn stays(entry: std.bytes.Bytes, own_login: bool, shown: bool) -> bool {
     let end: u64 = 0
     while end < entry.len() && entry.byte(end) != '=' { end += 1 }
     // Both clients ignore the case, and read `_` as `-`.
     let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(entry.view_range(0, end))).replace("_", "-")
-    if name is "tar-options" | "gzip" { return false }
+    if name is "tar-options" | "gzip" | "corepack-enable-project-spec" | "corepack-enable-auto-pin" { return false }
     if name is "github-actions" | "actions-id-token-request-url" | "actions-id-token-request-token" | "npm-id-token" { return shown }
     for start in ["npm-config-", "pnpm-config-"] {
         if !name.starts_with(start) { continue }
@@ -86,14 +87,27 @@ fn return_to(folder: str) needs { dev.process.Libc } {
     }
 }
 
+/// Builds the environment for a child call `words`, stripping disallowed settings and keeping
+/// Corepack shims from reading `packageManager` or auto-pinning `package.json`.
+// @mara implements REQ-NPM-CLIENT
+// @mara implements REQ-NPM-VERIFY
+priv fn environment_for(inherited: Vec<std.bytes.Bytes>, words: Vec<str>, more: Vec<str>, is_apart: bool, shown: bool) -> Vec<std.bytes.Bytes> {
+    let own_login = is_apart
+    for word in words { if word.starts_with(OWN_LOGIN) { own_login = true } }
+    let env = [entry.clone() for entry in inherited if stays(entry, own_login, shown)]
+    if !words.is_empty() && words[0] is "npm" | "pnpm" {
+        env.push(std.bytes.Bytes.from_vec(std.bytes.of_str("COREPACK_ENABLE_PROJECT_SPEC=0")))
+        env.push(std.bytes.Bytes.from_vec(std.bytes.of_str("COREPACK_ENABLE_AUTO_PIN=0")))
+    }
+    for variable in more { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str(variable))) }
+    env
+}
+
 /// Runs `words` and returns the exit status, or nothing if it took too long. The programs are found on the
 /// PATH. `shown` says that the caller sees the output, and that this program does not read it.
 // @mara implements REQ-NPM-VERIFY
 fn run_at(signals: dev.process.Signals, words: Vec<str>, place: Place, shown: bool) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } fails { Failure, Stopped } {
-    let own_login = place.is_apart
-    for word in words { if word.starts_with(OWN_LOGIN) { own_login = true } }
-    let env = [entry.clone() for entry in dev.process.inherited() if stays(entry, own_login, shown)]
-    for variable in place.more { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str(variable))) }
+    let env = environment_for(dev.process.inherited(), words, place.more, place.is_apart, shown)
     let told = dev.scope.Told.nothing()
     let usual = std.sys.Fs.read_link("/proc/self/cwd") ?? "."
     defer { if place.folder != "." { return_to(usual) } }

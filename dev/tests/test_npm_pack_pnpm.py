@@ -23,6 +23,8 @@ def refuse(text):
     sys.exit(1)
 if "--config.pm-on-fail=ignore" not in words:
     refuse("would start the pnpm of the repository")
+if os.environ.get("COREPACK_ENABLE_PROJECT_SPEC") != "0" or os.environ.get("COREPACK_ENABLE_AUTO_PIN") != "0":
+    refuse("corepack project spec not disabled")
 if "--version" in words:
     print(os.environ.get("PNPM", "12.23.0"))
     sys.exit()
@@ -112,6 +114,8 @@ class PnpmPack(PackTest):
             (self.bin / name).symlink_to(shutil.which(name))
         self.environment["PATH"] = str(self.bin)
         self.environment["HOME"] = str(self.folder)
+        self.environment["COREPACK_ENABLE_PROJECT_SPEC"] = "1"
+        self.environment["COREPACK_ENABLE_AUTO_PIN"] = "1"
 
     def use(self, client):
         if client == "real":
