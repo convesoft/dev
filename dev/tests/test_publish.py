@@ -387,6 +387,18 @@ class Publish(DevTest):
         pathlib.Path("new").write_text("")
         self.assertIn("uncommitted changes. Untracked files count too", self.refused())
         os.unlink("new")
+        # An unreadable directory holding a modified tracked file still blocks publication.
+        pathlib.Path("vendor").mkdir()
+        pathlib.Path("vendor/file").write_text("merged")
+        git("add", "vendor/file")
+        self.merge(**{".gitignore": "dist\nSUMS\nvendor/\n"})
+        pathlib.Path("vendor/file").write_text("changed")
+        os.chmod("vendor", 0)
+        try:
+            self.assertIn("uncommitted changes", self.refused("--dry-run"))
+        finally:
+            os.chmod("vendor", 0o755)
+        pathlib.Path("vendor/file").write_text("merged")
         pathlib.Path("pub").write_text("true\n")
         self.assertIn("uncommitted changes", self.refused())
         git("commit", "-qam", "fix: here only")

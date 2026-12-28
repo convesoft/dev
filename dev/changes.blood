@@ -94,8 +94,8 @@ fn asked(dir: str, words: [str]) -> dev.checkout.Answer needs { std.sys.Env, std
     dev.checkout.answer_with(dir, all, [("LC_ALL", "C")])?
 }
 
-/// All submodule (gitlink) relative paths in the index of `top`, whether checked out or not.
-fn gitlink_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, std.Malformed } {
+/// Relative paths of the submodules of `top` that have a checkout.
+fn submodule_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     let out: Vec<str> = []
     // An entry is "MODE ID STAGE<TAB>PATH", and only a submodule has this mode.
     let mode = std.bytes.of_str("160000 ")
@@ -103,18 +103,10 @@ fn gitlink_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Process 
         if entry.len() < mode.len() || entry.slice(0, mode.len()) != mode { continue }
         let at: u64 = 0
         while entry[at] != 9 { at += 1 }
-        out.push(std.text.from_utf8(entry.slice(at + 1, entry.len()))?)
-    }
-    out
-}
-
-/// Relative paths of the submodules of `top` that have a checkout.
-fn submodule_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
-    let out: Vec<str> = []
-    for rel in gitlink_rel_paths(top)? {
+        let rel = std.text.from_utf8(entry.slice(at + 1, entry.len()))?
         let path = std.path.join(top, rel)
         // Without its own `.git`, Git would look at the repository around it again.
-        if std.sys.Fs.exists(std.path.join(path, ".git"))? { out.push(rel.clone()) }
+        if std.sys.Fs.exists(std.path.join(path, ".git"))? { out.push(rel) }
     }
     out
 }
@@ -122,15 +114,6 @@ fn submodule_rel_paths(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, st
 /// The submodules of the working tree `top` that have a checkout.
 pub fn submodules(top: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     [std.path.join(top, rel) for rel in submodule_rel_paths(top)?]
-}
-
-/// Whether stderr from Git (run with `LC_ALL=C`) contains any warning line.
-fn has_warning(said: Vec<u8>) -> bool {
-    if said.is_empty() { return false }
-    for line in std.text.from_utf8_lossy(said).lines() {
-        if line.trim().starts_with("warning: ") { return true }
-    }
-    false
 }
 
 /// Whether the working tree `top` differs from the commit `base`. Without one, whether `git status`
@@ -142,8 +125,8 @@ fn differs(top: str, base: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs,
     }
     for words in calls {
         let got = asked(top, words)?
-        // Git only warns about a directory that it cannot read. It can hold a new file, so it counts.
-        if !got.out.is_empty() || (words[0] != "diff" && has_warning(got.said)) { return true }
+        // Git writes to stderr when it cannot read a file or directory; that could hide a change.
+        if !got.out.is_empty() || (words[0] != "diff" && !got.said.is_empty()) { return true }
     }
     // A submodule can tell Git to ignore the submodules in it, so each one is asked itself.
     for path in submodules(top)? { if differs(path, .None)? { return true } }
@@ -169,13 +152,24 @@ fn push_unique(mut items: Vec<str>, item: str) {
     if !item.is_empty() && !items.contains(item) { items.push(item.clone()) }
 }
 
-/// Extracts unreadable directory warnings from `said` into `dirs` (prefixed with `prefix`),
-/// recording any other Git warnings in `unknown_change`.
-fn collect_unreadable(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unknown_change: Option<str>) {
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+/// Whether `line` looks like a Git trace timestamp (`HH:MM:SS.dddddd ...`) from `GIT_TRACE*`.
+fn is_trace_line(line: str) -> bool {
+    if line.len() < 16 { return false }
+    is_digit(line.byte(0)) && is_digit(line.byte(1)) && line.byte(2) == 58
+        && is_digit(line.byte(3)) && is_digit(line.byte(4)) && line.byte(5) == 58
+        && is_digit(line.byte(6)) && is_digit(line.byte(7)) && line.byte(8) == 46
+        && line.byte(15) == 32
+}
+
+/// Extracts unreadable directory warnings and any other non-trace Git diagnostics from `said` into
+/// `dirs` (prefixed with `prefix`) or `unknown_change`.
+fn collect_diagnostics(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unknown_change: Option<str>) {
     let dir_prefix = "warning: could not open directory '"
     for line in std.text.from_utf8_lossy(said).lines() {
         let trimmed = line.trim()
-        if !trimmed.starts_with("warning: ") { continue }
+        if trimmed.is_empty() || is_trace_line(trimmed) { continue }
         if trimmed.starts_with(dir_prefix) {
             let rest = trimmed[dir_prefix.len()..trimmed.len()].clone()
             if dev.projects.rfind(rest, "': ") is .Some(end) {
@@ -191,26 +185,67 @@ fn collect_unreadable(said: Vec<u8>, prefix: str, mut dirs: Vec<str>, mut unknow
     }
 }
 
+/// Classifies `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none` entries into
+/// `files` and `dirs` (prefixed with `prefix`).
+///
+/// Gitlinks (`160000` in old or new mode) whose commit pointer changed, were added/removed, or lack
+/// a checkout go into `dirs` for subtree matching. Checked-out gitlinks whose commit pointer stayed
+/// equal (`old_oid == new_oid`) are skipped here because `collect_submodule_dirty` records their
+/// actual dirty/untracked files directly.
+fn collect_raw_diff(out: Vec<u8>, prefix: str, sub_rels: Vec<str>, mut files: Vec<str>, mut dirs: Vec<str>) {
+    let entries = dev.checkout.fields(out)
+    let i: u64 = 0
+    while i + 1 < entries.len() {
+        let header = std.text.from_utf8_lossy(entries[i])
+        let path = std.text.from_utf8_lossy(entries[i + 1])
+        i += 2
+        let body = if header.starts_with(":") { header[1..header.len()].clone() } else { header }
+        let parts = body.split(" ")
+        if parts.len() >= 4 {
+            let old_mode = parts[0]
+            let new_mode = parts[1]
+            let old_oid = parts[2]
+            let new_oid = parts[3]
+            let is_gitlink = old_mode == "160000" || new_mode == "160000"
+            if is_gitlink {
+                let dirty_only = old_mode == "160000" && new_mode == "160000" && old_oid == new_oid && sub_rels.contains(path)
+                if !dirty_only { push_unique(mut dirs, "$prefix$path") }
+                continue
+            }
+        }
+        push_unique(mut files, "$prefix$path")
+    }
+}
+
+/// Classifies `git ls-files --others --exclude-standard -z` entries into `files` or `dirs`
+/// (untracked nested repositories end with `/` and go into `dirs`).
+fn collect_untracked(out: Vec<u8>, prefix: str, mut files: Vec<str>, mut dirs: Vec<str>) {
+    for entry in dev.checkout.fields(out) {
+        let path = std.text.from_utf8_lossy(entry)
+        if path.ends_with("/") {
+            let trimmed = path[0..path.len() - 1].clone()
+            if !trimmed.is_empty() { push_unique(mut dirs, "$prefix$trimmed") }
+        } else {
+            push_unique(mut files, "$prefix$path")
+        }
+    }
+}
+
 /// Collects dirty/untracked/unreadable changes inside a checked-out submodule at `dir` (whose
 /// repository-relative prefix with trailing `/` is `prefix`), recursing into nested submodules.
 fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>, mut dirs: Vec<str>, mut unknown_change: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.checkout.Refused, std.Malformed, std.sys.IoError } {
     let before_files = files.len()
     let before_dirs = dirs.len()
     let before_unknown = unknown_change.is_some()
-    let gitlinks = gitlink_rel_paths(dir)?
     let sub_rels = submodule_rel_paths(dir)?
-    let diff_res = try asked(dir, ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", "HEAD", "--"])
+    let diff_res = try asked(dir, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none", "HEAD", "--"])
     if diff_res is .Ok(got) {
-        for entry in dev.checkout.fields(got.out) {
-            let path = std.text.from_utf8_lossy(entry)
-            if gitlinks.contains(path) { push_unique(mut dirs, "$prefix$path") } else { push_unique(mut files, "$prefix$path") }
-        }
+        collect_raw_diff(got.out, prefix, sub_rels, mut files, mut dirs)
+        collect_diagnostics(got.said, prefix, mut dirs, mut unknown_change)
     }
     let untracked = asked(dir, ["ls-files", "--others", "--exclude-standard", "-z"])?
-    for entry in dev.checkout.fields(untracked.out) {
-        push_unique(mut files, "$prefix${std.text.from_utf8_lossy(entry)}")
-    }
-    collect_unreadable(untracked.said, prefix, mut dirs, mut unknown_change)
+    collect_untracked(untracked.out, prefix, mut files, mut dirs)
+    collect_diagnostics(untracked.said, prefix, mut dirs, mut unknown_change)
     for sub in sub_rels {
         collect_submodule_dirty(std.path.join(dir, sub), "$prefix$sub", "$prefix$sub/", mut files, mut dirs, mut unknown_change)?
     }
@@ -218,7 +253,7 @@ fn collect_submodule_dirty(dir: str, rel: str, prefix: str, mut files: Vec<str>,
     let added = files.len() > before_files || dirs.len() > before_dirs || (unknown_change.is_some() && !before_unknown)
     if !added {
         let status = asked(dir, ["status", "--porcelain", "--ignore-submodules=none"])?
-        if !status.out.is_empty() || has_warning(status.said) { push_unique(mut dirs, rel) }
+        if !status.out.is_empty() || !status.said.is_empty() { push_unique(mut dirs, rel) }
     }
 }
 
@@ -233,20 +268,13 @@ pub fn changed_files(root: str, base: str) -> Changes needs { std.sys.Env, std.s
     let unknown_change: Option<str> = .None
     let problem = try {
         let top = dev.checkout.path_of(root, "--show-toplevel")?
-        let gitlinks = gitlink_rel_paths(top)?
         let sub_rels = submodule_rel_paths(top)?
-        let diff_out = asked(top, ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", base.clone(), "--"])?
-        for entry in dev.checkout.fields(diff_out.out) {
-            let path = std.text.from_utf8_lossy(entry)
-            // A changed submodule pointer (even if not checked out) can alter any file inside it.
-            if gitlinks.contains(path) { push_unique(mut dirs, path) } else { push_unique(mut files, path) }
-        }
+        let diff_out = asked(top, ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--ignore-submodules=none", base.clone(), "--"])?
+        collect_raw_diff(diff_out.out, "", sub_rels, mut files, mut dirs)
+        collect_diagnostics(diff_out.said, "", mut dirs, mut unknown_change)
         let untracked = asked(top, ["ls-files", "--others", "--exclude-standard", "-z"])?
-        for entry in dev.checkout.fields(untracked.out) {
-            push_unique(mut files, std.text.from_utf8_lossy(entry))
-        }
-        // Git only warns about a directory that it cannot read; it can hold any new file inside it.
-        collect_unreadable(untracked.said, "", mut dirs, mut unknown_change)
+        collect_untracked(untracked.out, "", mut files, mut dirs)
+        collect_diagnostics(untracked.said, "", mut dirs, mut unknown_change)
         // A submodule can tell Git to ignore nested submodules, so each one is inspected directly.
         for rel in sub_rels {
             collect_submodule_dirty(std.path.join(top, rel), rel, "$rel/", mut files, mut dirs, mut unknown_change)?

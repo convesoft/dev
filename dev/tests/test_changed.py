@@ -430,33 +430,56 @@ needs = [{ project = "client", task = "test" }]
     # @mara verifies REQ-AFFECTED-PROJECTS
     # @mara verifies REQ-AFFECTED-CHANGES
     def test_submodule_and_unreadable_directory_match_affected_by_descendants(self):
-        # 1. Submodule inside project `server/lib` with `web` claiming `affected_by = ["server/lib/**"]`.
+        # 1. Submodule inside project `server/lib` with `web` claiming `affected_by = ["server/lib/api.json"]`.
         sub = os.path.join(self.base, "subrepo")
         os.makedirs(sub)
         pathlib.Path(sub, "api.json").write_text("{}\n")
+        pathlib.Path(sub, "README").write_text("docs\n")
         git("init", "-q", cwd=sub)
         commit("sub init", sub)
         git("submodule", "add", "-q", sub, "server/lib")
+        pathlib.Path("server/dev.toml").write_text('format = 1\naffected_by = [".gitmodules"]\n[task]\nbuild = "echo server-build"\ntest = "echo server-test"\n')
         pathlib.Path("web/dev.toml").write_text('''format = 1
-affected_by = ["server/lib/**", "server/cache/**"]
+affected_by = ["server/lib/api.json", "server/cache/**"]
 [task.test]
 run = "echo web-test"
 ''')
         pathlib.Path("dev.toml").write_text('format = 1\nexclude = ["server/cache/**"]\n[task]\nfmt = "echo root-fmt"\n')
         base = commit("add submodule and cache exclusion")
 
-        # Unstaged edit inside submodule affects `web` via `affected_by`.
+        # Unrelated dirty file inside submodule (`README`) does NOT trigger `web`!
+        pathlib.Path("server/lib/README").write_text("more docs\n")
+        steps, _ = self.plan("test", "--project", "web", "--changed", "--base", base)
+        self.assertEqual(steps, [])
+        git("checkout", "--", "README", cwd="server/lib")
+
+        # Unstaged edit to `api.json` inside submodule DOES trigger `web`.
         pathlib.Path("server/lib/api.json").write_text('{"v":2}\n')
         steps, err = self.plan("test", "--project", "web", "--changed", "--base", base)
         self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("web", "test")])
-        self.assertIn('affected_by "server/lib/**" matched server/lib/api.json', err)
+        self.assertIn('affected_by "server/lib/api.json" matched server/lib/api.json', err)
 
         # Committed submodule pointer bump also affects `web` via subtree matching.
         commit("bump sub", "server/lib")
         commit("bump pointer")
         steps, err = self.plan("test", "--project", "web", "--changed", "--base", base)
         self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("web", "test")])
-        self.assertIn('affected_by "server/lib/**" matched server/lib', err)
+        self.assertIn('affected_by "server/lib/api.json" matched server/lib', err)
+
+        # Removing the submodule still affects `web` because `server/lib/api.json` disappeared.
+        base_rm = git("rev-parse", "HEAD").strip()
+        git("rm", "-q", "server/lib")
+        steps, err = self.plan("test", "--project", "web", "--changed", "--base", base_rm)
+        self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("web", "test")])
+        self.assertIn('affected_by "server/lib/api.json" matched server/lib', err)
+        base_after_rm = commit("remove submodule")
+
+        # Untracked nested Git checkout (`server/lib/`) also affects `web`.
+        git("clone", "-q", sub, "server/lib")
+        steps, err = self.plan("test", "--project", "web", "--changed", "--base", base_after_rm)
+        self.assertEqual([(s.get("project"), s["task"]) for s in steps], [("web", "test")])
+        self.assertIn('affected_by "server/lib/api.json" matched server/lib', err)
+        shutil.rmtree("server/lib")
 
         # 2. Unreadable excluded directory inside `server/cache` still affects `web`.
         base2 = git("rev-parse", "HEAD").strip()
