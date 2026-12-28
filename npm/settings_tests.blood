@@ -220,6 +220,13 @@ test "repository_from collects root and project packages, scopes them, and refus
         std.sys.write_text("/repo/packages/b/dev.toml", "format = 1\n[[extension.npm.package]]\nname = \"@me/root\"\n")?
         let dup_root = try repository_from(found)
         assert dup_root is .Err(problem) && problem.message.contains("/repo/dev.toml") && problem.message.contains("/repo/packages/b/dev.toml") && problem.message.contains("@me/root")
+
+        // Leftover pack scratch directories are ignored as projects even if they hold a copy of dev.toml.
+        std.sys.Fs.make_dir_all("/repo/dist/.dev-npm.blood-tmp-deadbeef/0")?
+        std.sys.write_text("/repo/dist/.dev-npm.blood-tmp-deadbeef/0/dev.toml", "format = 1\n[extension.npm]\nlicense = \"MIT\"\n[[extension.npm.package]]\nname = \"@me/root\"\n")?
+        let scratch = dev.projects.Project { name: "dist/.dev-npm.blood-tmp-deadbeef/0", root: "/repo/dist/.dev-npm.blood-tmp-deadbeef/0" }
+        let with_scratch = repository_from(dev.projects.Found { root: "/repo", has_root_config: true, projects: [proj_a.clone(), scratch], current: .None })?
+        assert with_scratch.all_packages == ["@me/root", "@me/a-linux-x64", "@me/a"]
     }
 }
 

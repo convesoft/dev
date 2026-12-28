@@ -4,10 +4,12 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from npm_registry import Registry
 from support import DevTest, git
@@ -272,3 +274,126 @@ class MonorepoCommands(DevTest):
         ran = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.3", str(tarballs), "--dry-run"], cwd=repo / "packages/a", env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("pnpm 11.0.0 is too old", ran.stderr)
+
+    # @mara verifies REQ-NPM-PROJECTS
+    # @mara verifies REQ-NPM-PACK-CHECKS
+    def test_killed_pack_leftover_scratch_dev_toml_does_not_break_discovery(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        repo = folder / "repository"
+        repo.mkdir()
+        git("init", "-q", cwd=repo)
+        dev_toml = 'format = 1\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/lib"\nfrom = "."\n'
+        (repo / "dev.toml").write_text(dev_toml)
+        (repo / "package.json").write_text(json.dumps({"name": "@me/lib", "version": "0.0.0", "main": "index.js"}))
+        (repo / "index.js").write_text("export default 1\n")
+        (repo / "LICENSE-MIT").write_text("MIT")
+        (repo / "README.md").write_text("lib")
+        # Simulate a SIGKILLed pack leaving a staged copy of dev.toml inside dist/.dev-npm.blood-tmp-*/0/.
+        scratch = repo / "dist/.dev-npm.blood-tmp-deadbeef/0"
+        scratch.mkdir(parents=True)
+        (scratch / "dev.toml").write_text(dev_toml)
+
+        env = {k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_", "pnpm_", "git_"))}
+        ran = subprocess.run([os.environ["DEV_NPM"], "pack", "1.2.3", "dist/npm"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertTrue((repo / "dist/npm/me-lib-1.2.3.tgz").exists())
+
+    # @mara verifies REQ-NPM-PROJECTS
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_sigterm_during_discovery_stops_before_more_git_calls(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        repo = folder / "repository"
+        repo.mkdir()
+        git("init", "-q", cwd=repo)
+        (repo / "dev.toml").write_text('format = 1\n[extension.npm]\n[[extension.npm.package]]\nname = "@me/tool"\n')
+        fake_bin = folder / "bin"
+        fake_bin.mkdir()
+        calls = folder / "calls"
+        held = folder / "held"
+        script(
+            fake_bin / "git",
+            f"""#!{sys.executable} -IS
+import pathlib, sys, time
+calls = pathlib.Path({str(calls)!r})
+with open(calls, "a") as f:
+    print(" ".join(sys.argv[1:]), file=f, flush=True)
+if "rev-parse" in sys.argv and "--is-inside-work-tree" in sys.argv:
+    pathlib.Path({str(held)!r}).touch()
+    time.sleep(1.5)
+    print("true")
+elif "rev-parse" in sys.argv and "--show-toplevel" in sys.argv:
+    print({str(repo.resolve())!r})
+""",
+        )
+        for name in ("tar", "gzip", "npm"):
+            src = shutil.which(name)
+            if src:
+                (fake_bin / name).symlink_to(src)
+        env = {**{k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_", "pnpm_", "git_"))}, "PATH": str(fake_bin)}
+        proc = subprocess.Popen([os.environ["DEV_NPM"], "check"], cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        def cleanup_pg():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(cleanup_pg)
+        deadline = time.monotonic() + 10
+        while not held.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(held.exists(), "fake git was not reached")
+        started = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        code = proc.wait(timeout=5)
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(code, 0)
+        self.assertLess(elapsed, 1.0, f"SIGTERM waited for slow git ({elapsed:.2f}s)")
+        # Give any stray child a moment to settle, then verify no second git call started.
+        logged = calls.read_text().splitlines()
+        self.assertEqual(len(logged), 1, f"more git calls started after SIGTERM: {logged}")
+
+    # @mara verifies REQ-NPM-PROJECTS
+    # @mara verifies REQ-NPM-PUBLISH
+    def test_single_root_dev_toml_works_without_git_executable(self):
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.dir.name))
+        repo = folder / "repository"
+        repo.mkdir()
+        git("init", "-q", cwd=repo)
+        (repo / "dev.toml").write_text('format = 1\n[extension.npm]\nlicense = "MIT"\n[[extension.npm.package]]\nname = "@me/lib"\nfrom = "."\n')
+        (repo / "package.json").write_text(json.dumps({"name": "@me/lib", "version": "0.0.0", "main": "index.js", "files": ["index.js"]}))
+        (repo / "index.js").write_text("export default 1\n")
+        (repo / "LICENSE-MIT").write_text("MIT")
+        (repo / "README.md").write_text("lib")
+
+        # Minimal container PATH: tar, gzip, npm and node, but NO git.
+        minimal = folder / "bin"
+        minimal.mkdir()
+        for name in ("tar", "gzip", "npm", "node", "sh"):
+            src = shutil.which(name)
+            if src:
+                (minimal / name).symlink_to(src)
+        env = {**{k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_", "pnpm_", "git_"))}, "PATH": str(minimal)}
+
+        # Single root dev.toml: pack succeeds without git.
+        pack = subprocess.run([os.environ["DEV_NPM"], "pack", "1.2.3", "out/npm"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pack.returncode, 0, pack.stderr)
+        self.assertTrue((repo / "out/npm/me-lib-1.2.3.tgz").exists())
+
+        # Single root dev.toml: publish --dry-run succeeds without git (against a local fake registry).
+        registry = Registry()
+        self.addCleanup(registry.close)
+        (minimal / "npm").unlink()
+        wrapper = minimal / "npm"
+        wrapper.write_text(CLIENT.format(python=sys.executable, program=shutil.which("npm"), url=registry.url))
+        wrapper.chmod(0o755)
+        pub = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.3", "out/npm", "--dry-run"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pub.returncode, 0, pub.stderr)
+
+        # With a nested project dev.toml and NO git, pack refuses rather than silently skipping the project,
+        # while publish still works using the root dev.toml.
+        (repo / "packages/sub").mkdir(parents=True)
+        (repo / "packages/sub/dev.toml").write_text('format = 1\n[[extension.npm.package]]\nname = "@me/sub"\n')
+        pack_mono = subprocess.run([os.environ["DEV_NPM"], "pack", "1.2.3", "out/npm2"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pack_mono.returncode, 1)
+        self.assertIn("git", pack_mono.stderr)
+        pub_mono = subprocess.run([os.environ["DEV_NPM"], "publish", "1.2.3", str(repo / "out/npm"), "--dry-run"], cwd=repo / "packages/sub", env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(pub_mono.returncode, 0, pub_mono.stderr)

@@ -124,17 +124,26 @@ fn is_version(text: str) -> bool {
     if found is .Some(version) { !version.has_build() } else { false }
 }
 
-/// Does what `request` asks for with the settings in `dev.toml`.
-fn answer(request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped, dev.config.Invalid, dev.checkout.Unknown } {
-    let cwd = std.sys.cwd() catch { std.sys.IoError { kind, .. } => fail failure("Cannot read the current directory: $kind.") }
+/// Loads the settings needed for `request` before `dev.process.watch()` blocks signals, so a signal
+/// during Git project discovery terminates `dev-npm` immediately without starting further Git calls.
+fn settings_for(cwd: str, request: Request) -> Settings needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { dev.config.Invalid, dev.checkout.Unknown } {
     match request {
-        .Help => print(HELP.trim())?,
-        .Version => print("dev-npm ${dev.help.VERSION}")?,
-        .Init { dry_run } => init(settings_of(cwd)?, dry_run)?,
-        .Pack { version, directory } => pack(settings_of(cwd)?, version, place_on_disk(std.path.join(cwd, directory))?)?,
-        .Publish { version, directory, dry_run } => publish(settings_of(cwd)?.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,
-        .Check { names } => check(settings_of(cwd)?, names)?,
-        .Verify { version, names } => verify(settings_of(cwd)?, version, names)?,
+        .Publish { .. } => client_settings_of(cwd)?,
+        .Check { names } if !names.is_empty() => client_settings_of(cwd)?,
+        .Verify { names, .. } if !names.is_empty() => client_settings_of(cwd)?,
+        _ => settings_of(cwd)?,
+    }
+}
+
+/// Does what `request` asks for with `settings`.
+fn answer(cwd: str, settings: Settings, request: Request) needs { std.sys.Clock, std.sys.Env, std.sys.Process, dev.process.Libc, std.sys.FsSys, std.sys.Fs, std.sys.Stdio, Machine } fails { Failure, Stopped } {
+    match request {
+        .Help | .Version => {}
+        .Init { dry_run } => init(settings, dry_run)?,
+        .Pack { version, directory } => pack(settings, version, place_on_disk(std.path.join(cwd, directory))?)?,
+        .Publish { version, directory, dry_run } => publish(settings.client, version, place_on_disk(std.path.join(cwd, directory))?, dry_run)?,
+        .Check { names } => check(settings, names)?,
+        .Verify { version, names } => verify(settings, version, names)?,
     }
 }
 
@@ -150,6 +159,33 @@ pub fn main() -> u8 {
                 return 2
             }
         }
+        if request is .Help | .Version {
+            try {
+                if request is .Help { print(HELP.trim())? } else { print("dev-npm ${dev.help.VERSION}")? }
+                return 0
+            } catch {
+                Failure { message } => {
+                    std.sys.Stdio.eprintln("dev-npm: $message")
+                    return 1
+                }
+            }
+        }
+        let cwd = std.sys.cwd() catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("dev-npm: Cannot read the current directory: $kind.")
+                return 1
+            }
+        }
+        let settings = try { settings_for(cwd, request)? } catch {
+            dev.config.Invalid { message } => {
+                std.sys.Stdio.eprintln("dev-npm: $message")
+                return 2
+            }
+            dev.checkout.Unknown { message } => {
+                std.sys.Stdio.eprintln("dev-npm: $message")
+                return 1
+            }
+        }
         let signals = dev.process.watch() catch {
             dev.process.NoProcfs {} => {
                 std.sys.Stdio.eprintln("dev-npm: Cannot read /proc, which dev-npm needs to stop what a program leaves running.")
@@ -158,18 +194,10 @@ pub fn main() -> u8 {
         }
         provide { Machine.Live(signals) } {
             try {
-                answer(request)?
+                answer(cwd, settings, request)?
                 0
             } catch {
                 Failure { message } => {
-                    std.sys.Stdio.eprintln("dev-npm: $message")
-                    1
-                }
-                dev.config.Invalid { message } => {
-                    std.sys.Stdio.eprintln("dev-npm: $message")
-                    2
-                }
-                dev.checkout.Unknown { message } => {
                     std.sys.Stdio.eprintln("dev-npm: $message")
                     1
                 }

@@ -131,7 +131,7 @@ In a repository with projects, each folder with a `dev.toml` can declare its own
 - At the root, `init`, `pack`, `check` and `verify` cover the packages of the root and of every project. Inside the folder of a project, they cover only the packages of that project.
 - Two `dev.toml` files cannot declare the same package name.
 - A project without a `LICENSE` file beside its `dev.toml` gets the `LICENSE` files of the root.
-- `dev-npm` uses the same project discovery as `dev`, so `exclude`, `.gitignore` and submodules apply here too.
+- `dev-npm` uses the same project discovery as `dev`, so `exclude`, `.gitignore` and submodules apply here too. Finding projects needs `git`; in a repository with a single `dev.toml` at the root, `pack`, `publish`, `check` and `verify` still work without `git`.
 
 ## Check a published version
 
