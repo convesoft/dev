@@ -15,6 +15,10 @@ struct SpanEdit { start: u64, end: u64, replacement: str }
 /// A pending atomic write to a file on disk.
 pub struct PendingWrite { target: str, original: str, content: str, mode: u32 }
 
+/// A signal arrived while staging or committing version files (after any staged temp files were removed).
+@derive(Copy)
+pub struct Cancelled { pub signal: i32 }
+
 /// A staged temporary file ready to rename onto `target`.
 struct StagedWrite { tmp: str, target: str, original: str, mode: u32 }
 
@@ -185,28 +189,45 @@ fn cleanup_staged(staged: Vec<StagedWrite>) needs { std.sys.Fs } {
     for item in staged { std.sys.Fs.remove(item.tmp) ?? () }
 }
 
-/// Stops immediately if a watched signal arrived, preserving Ctrl-C disposition.
-fn check_signal(signals: dev.process.Signals) needs { std.sys.ProcSys, dev.process.Libc } fails { dev.execute.Stopped } {
-    if dev.process.arrived(signals) is .Some(received) {
-        if dev.process.is_interrupt(received.signal) { dev.process.interrupt(signals) }
-        fail dev.execute.Stopped { status: 128 + received.signal.to_u8() }
+/// Restores every file in `writes` back to its `original` content, returning any target paths
+/// whose restoration failed.
+// @mara implements REQ-RELEASE-VERSION
+pub fn rollback_writes(writes: Vec<PendingWrite>) -> Vec<str> needs { std.sys.Fs, dev.process.Libc } {
+    let failed: Vec<str> = []
+    if writes.is_empty() { return failed }
+    let pid = dev.process.Libc.getpid()
+    for k in 0..writes.len() {
+        let prev = writes[k].clone()
+        let back_dir = std.path.parent(prev.target) ?? "."
+        let back_tmp = std.path.join(back_dir, ".dev-version.rollback.$pid.$k")
+        let ok = try {
+            create_staged_file(back_tmp, prev.original, prev.mode)?
+            std.sys.Fs.rename(back_tmp, prev.target) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Fs.remove(back_tmp) ?? ()
+                    fail refused("")
+                }
+            }
+            true
+        } catch { dev.version.Refused { .. } => false }
+        if !ok { failed.push(prev.target.clone()) }
     }
+    failed
 }
 
 /// Stages every modified file and atomically renames them into place, checking for cancellation
-/// before each stage and before committing, and rolling back earlier files on rename failure.
+/// before each stage and before committing, and always cleaning up staged temp files before
+/// reporting `Cancelled`. Rolls back earlier files on rename failure.
 // @mara implements REQ-RELEASE-VERSION
-pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { dev.version.Refused, dev.execute.Stopped } {
-    check_signal(signals)?
+pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) needs { std.sys.Fs, dev.process.Libc } fails { dev.version.Refused, Cancelled } {
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal } }
     if writes.is_empty() { return }
     let pid = dev.process.Libc.getpid()
     let staged: Vec<StagedWrite> = []
     for i in 0..writes.len() {
-        check_signal(signals) catch {
-            dev.execute.Stopped { status } => {
-                cleanup_staged(staged)
-                fail dev.execute.Stopped { status }
-            }
+        if dev.process.arrived(signals) is .Some(received) {
+            cleanup_staged(staged)
+            fail Cancelled { signal: received.signal }
         }
         let w = writes[i].clone()
         let dir = std.path.parent(w.target) ?? "."
@@ -219,44 +240,26 @@ pub fn commit_writes(signals: dev.process.Signals, writes: Vec<PendingWrite>) ne
         }
         staged.push(StagedWrite { tmp, target: w.target, original: w.original, mode: w.mode })
     }
-    check_signal(signals) catch {
-        dev.execute.Stopped { status } => {
-            cleanup_staged(staged)
-            fail dev.execute.Stopped { status }
-        }
+    if dev.process.arrived(signals) is .Some(received) {
+        cleanup_staged(staged)
+        fail Cancelled { signal: received.signal }
     }
-    let applied: Vec<StagedWrite> = []
+    let applied: Vec<PendingWrite> = []
     for i in 0..staged.len() {
         let item = staged[i].clone()
         std.sys.Fs.rename(item.tmp, item.target) catch {
             std.sys.IoError { kind, .. } => {
                 for j in i..staged.len() { std.sys.Fs.remove(staged[j].tmp) ?? () }
-                let rollback_failed: Vec<str> = []
-                for k in 0..applied.len() {
-                    let prev = applied[k].clone()
-                    let back_dir = std.path.parent(prev.target) ?? "."
-                    let back_tmp = std.path.join(back_dir, ".dev-version.rollback.$pid.$k")
-                    let ok = try {
-                        create_staged_file(back_tmp, prev.original, prev.mode)?
-                        std.sys.Fs.rename(back_tmp, prev.target) catch {
-                            std.sys.IoError { .. } => {
-                                std.sys.Fs.remove(back_tmp) ?? ()
-                                fail refused("")
-                            }
-                        }
-                        true
-                    } catch { dev.version.Refused { .. } => false }
-                    if !ok { rollback_failed.push(prev.target.clone()) }
-                }
+                let rollback_failed = rollback_writes(applied)
                 if !rollback_failed.is_empty() {
                     fail refused("cannot replace ${item.target}: $kind; rollback also failed for ${std.text.join(rollback_failed, ", ")}")
                 }
                 fail refused("cannot replace ${item.target}: $kind")
             }
         }
-        applied.push(item)
+        applied.push(PendingWrite { target: item.target, original: item.original, content: "", mode: item.mode })
     }
-    check_signal(signals)?
+    if dev.process.arrived(signals) is .Some(received) { fail Cancelled { signal: received.signal } }
 }
 
 /// One grouped target file with all `(declaration_index, rule)` entries that update it.

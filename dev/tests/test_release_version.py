@@ -302,6 +302,104 @@ version = [
         self.assertIn("A has 1.0.0, A has 2.0.0", dis.stderr)
 
     # @mara verifies REQ-RELEASE-VERSION
+    # @mara verifies REQ-SIGNALS
+    def test_verification_failure_rolls_back_files_and_sigterm_starts_no_rollback_extension(self):
+        # 1. Mixed file + extension whose read-back strips prerelease: verification fails and rolls back BOTH.
+        root = self.init_repo("verify-rollback")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        ext = bin_dir / "dev-lossy"
+        ext.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            'if [ $# -eq 1 ] && [ "$1" = "version" ]; then cat ext-ver; exit 0; fi\n'
+            'if [ $# -eq 2 ] && [ "$1" = "version" ]; then printf "%s\\n" "${2%%-*}" > ext-ver; exit 0; fi\n'
+            "exit 2\n"
+        )
+        ext.chmod(0o755)
+        write(root / "ext-ver", "1.0.0\n")
+        write(root / "VERSION", "1.0.0\n")
+        write(
+            root / "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = [
+  { extension = "lossy" },
+  { file = "VERSION", line = "{version}" },
+]
+""",
+        )
+        commit("initial", cwd=root)
+        git("tag", "v1.0.0", cwd=root)
+        git("commit", "-q", "--allow-empty", "-m", "fix: next", cwd=root)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        res = self.call("release", "apply", "--version", "1.0.1-rc.1", cwd=root, env=env)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("disagree", res.stderr)
+        # Both VERSION and ext-ver are back at 1.0.0.
+        self.assertEqual((root / "VERSION").read_text(), "1.0.0\n")
+        self.assertEqual((root / "ext-ver").read_text(), "1.0.0\n")
+
+        # 2. SIGTERM during second extension must NOT spawn the first extension for rollback,
+        # and must warn that the first extension was already updated.
+        sig_repo = self.init_repo("sig-no-rollback")
+        sig_bin = sig_repo / "bin"
+        sig_bin.mkdir()
+        log_file = sig_repo / "ext.log"
+        ext1 = sig_bin / "dev-first"
+        ext1.write_text(
+            "#!/bin/sh\n"
+            f'echo "first:$*" >> "{log_file}"\n'
+            'if [ $# -eq 1 ]; then echo 1.0.0; fi\n'
+        )
+        ext1.chmod(0o755)
+        ext2 = sig_bin / "dev-second"
+        ext2.write_text(
+            "#!/bin/sh\n"
+            f'echo "second:$*" >> "{log_file}"\n'
+            'if [ $# -eq 1 ]; then echo 1.0.0; exit 0; fi\n'
+            'trap "exit 0" TERM\n'
+            'echo ready >&2\n'
+            'while :; do sleep 0.02; done\n'
+        )
+        ext2.chmod(0o755)
+        write(
+            sig_repo / "dev.toml",
+            """format = 1
+[release]
+tag = "v{version}"
+version = [
+  { extension = "first" },
+  { extension = "second" },
+]
+""",
+        )
+        commit("initial", cwd=sig_repo)
+        git("tag", "v1.0.0", cwd=sig_repo)
+        git("commit", "-q", "--allow-empty", "-m", "fix: next", cwd=sig_repo)
+        sig_env = {**os.environ, "PATH": f"{sig_bin}:{os.environ['PATH']}"}
+        proc = subprocess.Popen(
+            [self.dev, "release", "apply"],
+            cwd=sig_repo,
+            env=sig_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc.stderr.readline(), "ready\n")
+        proc.terminate()
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 128 + 15)
+        self.assertEqual(out, "")
+        self.assertIn("stopped by signal after updating extension first to 1.0.1", err)
+        # dev-first ran once for read and once for 1.0.1, NEVER a third time after SIGTERM.
+        self.assertEqual(
+            log_file.read_text().splitlines(),
+            ["first:version", "second:version", "first:version 1.0.1", "second:version 1.0.1"],
+        )
+
+    # @mara verifies REQ-RELEASE-VERSION
     # @mara verifies REQ-RELEASE-NEVER
     def test_file_version_handles_zero_and_refuses_overlapping_rules_and_publish_disagreement(self):
         root = self.init_repo("zero-and-overlap")
