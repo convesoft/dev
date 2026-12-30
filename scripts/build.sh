@@ -34,6 +34,18 @@ BLOOD_CPU="$cpu" blood build cargo.main --release --target "$target" -o "$new/de
 chmod 755 "$new/dev" "$new/dev-npm" "$new/dev-cargo"
 
 blood="$(dirname "$(readlink -f "$(command -v blood)")")"
+blood_version="$(blood --version | awk 'NR == 1 { print $2 }')"
+if [ -z "$blood_version" ]; then
+	echo "blood --version did not report a version." >&2
+	exit 1
+fi
+# workspace.blood can pin a toolchain other than the default that blood resolves to. Take the
+# licences of the toolchain that blood --version reports, and fall back to the resolved one.
+if [ -f "$(dirname "$blood")/v$blood_version/LICENSE" ]; then
+	blood="$(dirname "$blood")/v$blood_version"
+elif [ -f "$HOME/.blood/toolchains/v$blood_version/LICENSE" ]; then
+	blood="$HOME/.blood/toolchains/v$blood_version"
+fi
 {
 	echo "dev, dev-npm and dev-cargo contain parts of the standard library and packages of Blood. Their licences follow."
 	for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
