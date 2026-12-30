@@ -1,0 +1,5 @@
+/// The workspace's own program: the `dev` binary.
+Package {
+    name: "dev"
+    entry: "dev.main"
+}

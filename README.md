@@ -128,7 +128,7 @@ Or download the latest release from GitHub, which needs curl:
 )
 ```
 
-Run the same command again to update. Install `dev` in only one of these ways, so that a machine has one version. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.25 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
+Run the same command again to update. Install `dev` in only one of these ways, so that a machine has one version. To build from a checkout instead, run `scripts/install.sh [DIRECTORY]`. This needs Clang 16 or later, and Blood 0.0.28 in `~/.blood/bin` or on `PATH`. The directory is `~/.local/bin` by default.
 
 ## Share the machine
 
