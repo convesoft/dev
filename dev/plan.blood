@@ -563,12 +563,18 @@ pub fn verify(workspace: dev.projects.Workspace, full: bool) -> Vec<Step> fails 
     let .Some(sets) = root.verify else {
         fail Refused { message: "dev.toml has no [verify] section. Add [verify] with checks = [\"check\", \"test\"] and, optionally, additional for dev verify --full." }
     }
-    if sets.checks.is_empty() {
-        fail Refused { message: "[verify].checks is empty. List at least one root task in checks, for example checks = [\"check\", \"test\"]." }
-    }
     let needs = sets.checks.clone()
-    if full { for need in sets.additional { needs.push(need.clone()) } }
-    let task = dev.config.Task { name: "verify", settings: dev.config.Settings { run: .None, extension: .None, args: [], env: [], cwd: .None, needs: .Some(needs), weight: .None }, variants: [] }
+    if full {
+        for need in sets.additional { needs.push(need.clone()) }
+    } else if !sets.additional.is_empty() {
+        // A release-only task can be hidden behind a group in the unselected list.
+        let _ = verify_group(workspace, root, sets.additional)?
+    }
+    verify_group(workspace, root, needs)?
+}
+
+fn verify_group(workspace: dev.projects.Workspace, root: dev.config.Config, needs: Vec<dev.config.Need>) -> Vec<Step> fails { Refused } {
+    let task = dev.config.Task { name: "verify", settings: dev.config.Settings { run: .None, extension: .None, args: [], env: [], cwd: .None, needs: .Some(needs.clone()), weight: .None }, variants: [] }
     let steps: Vec<Step> = []
     let _ = add(workspace, mut steps, .None, root, task, .None, [], true, "")?
     // @mara implements REQ-RELEASE-PUBLISH-TASKS

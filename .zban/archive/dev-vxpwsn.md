@@ -20,3 +20,5 @@ Propose REQ-VERIFY and REQ-VERIFY-PLAN. Reconcile REQ-RESERVED-NAMES and ADR-ONE
 On the candidate, `dev test test_verify` passed 8 cases and `PATH="/usr/bin:$PATH" dev checks` passed all 735 tests. The final focused run with DEV set to the candidate passed 9 cases including the added publication guard. Mara showed no lost checks or links.
 
 Compared a group built from 36d0a14 with the same tasks selected by verification. Both JSON plans had identical command steps and dependencies. Each ran prep, first and second once. Text and JSON previews created no log. Tests compare standard and full execution with both plans, including CI=true. Kept the shared planner and group failure semantics. A failing command with status 7 is reported as such, the group returns 1 and its dependent never starts.
+
+Review reproduced a standard run accepting a release-only task in additional. Both modes now validate both sets through the publish guard. The regression failed before the fix and passed afterward. `dev test test_verify` passed 9 cases and `PATH="/usr/bin:$PATH" dev checks` passed all 736 tests.

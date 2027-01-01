@@ -258,8 +258,13 @@ run = "echo ship"
 [verify]
 checks = ["ship"]
 """)
-        for words in (("verify",), ("verify", "--plan")):
-            self.assertIn("only as part of a release", self.assert_refused(*words))
+        path = pathlib.Path(self.root, "dev.toml")
+        config = path.read_text()
+        for targets in ('checks = ["ship"]', 'checks = ["two"]\nadditional = ["ship"]'):
+            path.write_text(config.replace('checks = ["ship"]', targets))
+            for flags in ((), ("--plan",), ("--full",), ("--full", "--plan", "--json")):
+                with self.subTest(targets=targets, flags=flags):
+                    self.assertIn("only as part of a release", self.assert_refused("verify", *flags))
 
     # @mara verifies REQ-RESERVED-NAMES
     def test_refuses_task_named_verify(self):
