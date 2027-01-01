@@ -501,6 +501,73 @@ extension = "hello"
         self.assertEqual((root / "seen-path").read_bytes(), os.fsencode(path))
 
     # @mara verifies REQ-EXTENSION-INPUTS
+    def test_pack_describes_once_through_aliases_of_the_same_installation(self):
+        root = self.make_repo(
+            "ext-inputs-path-alias",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+""",
+        ).resolve()
+        tools = root / "tools"
+        alias = root / "alias"
+        alias.symlink_to(tools, target_is_directory=True)
+        self.make_ext(tools, "hello", "#!/bin/sh\nprintf 'task\\n' >> events\n")
+        self.make_ext(
+            tools,
+            "hello.inputs-v1",
+            "#!/bin/sh\n"
+            "printf 'helper\\n' >> events\n"
+            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n",
+        )
+        events = root / "events"
+        for path in (f"{tools}:{alias}", f"{tools}:{tools}/", "tools:./tools"):
+            with self.subTest(path=path):
+                events.unlink(missing_ok=True)
+                ran = self.call("pack", cwd=root, env={**os.environ, "PATH": f"{path}:/usr/bin:/bin"})
+                self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+                self.assertEqual(events.read_text().splitlines(), ["helper", "task"])
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_pack_skips_all_helpers_when_path_entries_are_not_one_installation(self):
+        root = self.make_repo(
+            "ext-inputs-path-ambiguity",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+""",
+        ).resolve()
+        events = root / "events"
+        helper = (
+            "#!/bin/sh\n"
+            "printf 'helper\\n' >> events\n"
+            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n"
+        )
+        for case in ("same-executable", "same-helper"):
+            with self.subTest(case=case):
+                events.unlink(missing_ok=True)
+                first = root / f"{case}-first"
+                second = root / f"{case}-second"
+                if case == "same-executable":
+                    program = self.make_ext(first, "hello", "#!/bin/sh\nprintf 'first\\n' >> events\n")
+                    second.mkdir()
+                    (second / "dev-hello").symlink_to(program)
+                    for folder in (first, second):
+                        self.make_ext(folder, "hello.inputs-v1", helper)
+                else:
+                    for folder, name in ((first, "first"), (second, "second")):
+                        self.make_ext(folder, "hello", f"#!/bin/sh\nprintf '{name}\\n' >> events\n")
+                    shared = self.make_ext(root / "shared", "helper", helper)
+                    for folder in (first, second):
+                        (folder / "dev-hello.inputs-v1").symlink_to(shared)
+                path = f"{first}:{second}:/usr/bin:/bin"
+                ran = self.call("pack", cwd=root, env={**os.environ, "PATH": path})
+                self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+                self.assertEqual(events.read_text().splitlines(), ["first"])
+
+    # @mara verifies REQ-EXTENSION-INPUTS
     # @mara verifies REQ-SIGNALS
     def test_cancelling_a_description_releases_the_slot_without_starting_the_task(self):
         root = self.make_repo("describe-cancel", 'format = 1\n[task.pack]\nextension = "demo"\n')
