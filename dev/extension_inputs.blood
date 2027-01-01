@@ -16,6 +16,7 @@ struct Request {
 /// Everything the extension promises about one invocation.
 // @mara implements REQ-EXTENSION-INPUTS
 @derive(std.Json, std.Eq, std.Show)
+@std.Json(deny_unknown_fields)
 pub struct Inputs {
     pub files: Vec<str>,
     pub trees: Vec<str>,
@@ -26,7 +27,37 @@ pub struct Inputs {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 struct Reply { version: u64, inputs: Option<Inputs> }
 
 /// The helper did not provide a valid v1 response.
+@derive(Copy)
 struct InvalidDescription {}
+
+/// The v1 request that `dev` sends to the helper `dev-NAME.inputs-v1`.
+// @mara implements REQ-EXTENSION-INPUTS
+priv fn request(step: dev.plan.Step, start: dev.process.Start) -> str {
+    std.json.encode(Request {
+        version: 1,
+        root: step.root.clone(),
+        cwd: start.cwd.clone(),
+        project: step.project.clone(),
+        task: step.task.clone(),
+        variant: step.variant.clone(),
+        argv: start.argv.clone(),
+    })
+}
+
+/// The inputs of a v1 reply, or `None` when the helper declines.
+// @mara implements REQ-EXTENSION-INPUTS
+priv fn decode(raw: Vec<u8>) -> Option<Inputs> fails { InvalidDescription } {
+    std.bytes.validate_utf8(raw) catch { std.Malformed { .. } => fail InvalidDescription {} }
+    let doc = std.json.Doc.parse_bytes_with(raw, std.json.ParseOptions { surrogates: .Reject }) catch { std.json.Bad { .. } => fail InvalidDescription {} }
+    if doc.root().get("inputs").is_none() { fail InvalidDescription {} }
+    let reply: Reply = doc.decode<Reply>() catch { std.json.Bad { .. } => fail InvalidDescription {} }
+    if reply.version != 1 { fail InvalidDescription {} }
+    let .Some(inputs) = reply.inputs else { return .None }
+    for tool in inputs.tools { if tool.trim().is_empty() { fail InvalidDescription {} } }
+    for name in inputs.env { if name.is_empty() || name.contains("=") || name.contains("\0") { fail InvalidDescription {} } }
+    .Some(inputs)
+}
