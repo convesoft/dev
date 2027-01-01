@@ -13,6 +13,7 @@ pub struct Step {
     pub task: str,
     pub variant: Option<str>,
     pub extension: Option<str> = .None,
+    pub describe: bool = false,
     pub commands: Vec<dev.config.Command>,
     pub env: Vec<dev.config.Variable>,
     pub root: str,
@@ -279,7 +280,10 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
     if release_version is .Some(ver) {
         env.push(dev.config.Variable { name: "DEV_VERSION", value: ver.clone() })
     }
-    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), commands, env, root: workspace.root.clone(), cwd, weight: settings.weight ?? .Shared, after })
+    // @mara implements REQ-EXTENSION-INPUTS
+    let weight = settings.weight ?? .Shared
+    let describe = settings.extension.is_some() && release_version.is_none() && weight != .LongRunning
+    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), describe, commands, env, root: workspace.root.clone(), cwd, weight, after })
     steps.len() - 1
 }
 

@@ -27,7 +27,7 @@ pub extern service Libc {
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
     fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
     /// The binding of the standard library takes only UTF-8 text. An inherited variable can hold any bytes.
-    fn spawn(mut pid: std.sys.SpawnPid, file: std.ffi.CStr, actions: u64, mut attrs: std.sys.SpawnAttrs, @ptr argv: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
+    fn spawn(mut pid: std.sys.SpawnPid, file: std.ffi.CStr, actions: Option<std.sys.SpawnActions>, mut attrs: std.sys.SpawnAttrs, @ptr argv: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
     /// Keeps the environment byte for byte. The binding of the standard library takes only UTF-8 text.
     fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
     fn faccessat(dir: i32, path: std.ffi.CStr, mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat";
@@ -210,9 +210,12 @@ pub fn pause(signals: Signals, ns: u64) -> Option<i32> needs { Libc } {
 pub fn next_event(signals: Signals, ns: u64) -> Option<Received> needs { Libc } { next_signal(signals.stops | bit(CHLD), ns) }
 
 /// A file that is ready for reading while `next_event` has something to return at once. Do not read it.
-pub fn events(signals: Signals) -> i32 needs { Libc } fails { std.os.Errno } {
+pub fn events(signals: Signals) -> i32 needs { Libc } fails { std.os.Errno } { events_of(signals.stops | bit(CHLD))? }
+
+/// The same for the signals of `set`.
+fn events_of(set: u64) -> i32 needs { Libc } fails { std.os.Errno } {
     let words: [u64; 16] = [0u64; 16]
-    words[0] = signals.stops | bit(CHLD)
+    words[0] = set
     Libc.signalfd(-1, words[0..16], std.os.O_CLOEXEC)?
 }
 
@@ -423,7 +426,16 @@ fn pointers(words: Vec<std.bytes.Bytes>) -> Vec<u64> needs { std.mem.Arena } fai
 /// A signal arrived before the command started, so it did not start.
 pub struct Stopped { pub signal: i32 }
 
+fn arguments(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    [std.bytes.Bytes.from_vec(std.bytes.of_str(word)) for word in words]
+}
+
 fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
+    spawn(signals, command.cwd, command.env, command.path, arguments(command.argv), .None)?
+}
+
+/// The file of a helper can contain any bytes from PATH. Keep those bytes through exec.
+fn spawn(signals: Signals, cwd: str, environment: Vec<std.bytes.Bytes>, search: Option<str>, words: Vec<std.bytes.Bytes>, actions: Option<std.sys.SpawnActions>) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
     let mask = signals.before
     let attrs = std.sys.SpawnAttrs { words: [0u64; 48] }
     let _ = std.sys.ProcSys.attrs_init(mut attrs)
@@ -433,19 +445,17 @@ fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.Pr
     let child = std.sys.SpawnPid { value: 0 }
     provide { std.mem.Arena } {
         try {
-            let dir = std.ffi.CStr.from_str(command.cwd)?
+            let dir = std.ffi.CStr.from_str(cwd)?
             let _ = Libc.chdir(dir) catch { std.os.Errno { code } => fail CannotStart { errno: code, step: .Directory } }
-            let words: Vec<std.bytes.Bytes> = []
-            for word in command.argv { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
             let argv = pointers(words)?
-            let env = pointers(command.env)?
+            let env = pointers(environment)?
             let program = std.ffi.CStr.from_bytes(words[0])?
             // `posix_spawnp` looks for the program on the PATH of `dev`, not on the one in `env`.
-            if command.path is .Some(path) { let _ = Libc.setenv(c"PATH", std.ffi.CStr.from_str(path)?, 1) }
+            if search is .Some(path) { let _ = Libc.setenv(c"PATH", std.ffi.CStr.from_str(path)?, 1) }
             // Look only now, because everything above takes time. Nothing may come in between.
             let early = pending(signals, unblocked(signals))
-            let errno = if early.is_none() { Libc.spawn(mut child, program, 0, mut attrs, argv, env) } else { 0 }
-            if command.path.is_some() { restore_path()? }
+            let errno = if early.is_none() { Libc.spawn(mut child, program, actions, mut attrs, argv, env) } else { 0 }
+            if search.is_some() { restore_path()? }
             if early is .Some(signal) { fail Stopped { signal } }
             if errno != 0 { fail CannotStart { errno, step: .Program } }
         } catch {
@@ -591,10 +601,8 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
             fail std.os.Errno { code }
         }
     }
-    // Only the program itself can ask the system to end it with `dev`, so `dev` starts in its place first.
-    let argv: Vec<str> = ["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"]
-    for word in command.argv { argv.push(word.clone()) }
-    let ending = finish(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() }, ns)
+    let reply = Reply { from: -1, events: -1, bytes: [], part: [] }
+    let ending = finish(signals, command, arguments(command.argv), .None, ns, mut reply)
     let said = err.end()?
     let _ = out.end()?
     match ending {
@@ -608,10 +616,15 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
 @derive(Copy)
 enum Ending { Ended { status: i32 }, Late, Interrupted { signal: i32 }, NotStarted { why: CannotStart } }
 
-/// Runs `command` for at most `ns`. Its end has the wait status.
-priv fn finish(signals: Signals, command: Start, ns: u64) -> Ending needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+/// Runs `words` in the directory and environment of `command` for at most `ns`.
+/// Output that is too long for `reply` ends the call as if it were late.
+/// A negative `reply.from` disables capture.
+fn finish(signals: Signals, command: Start, words: Vec<std.bytes.Bytes>, actions: Option<std.sys.SpawnActions>, ns: u64, mut reply: Reply) -> Ending needs { std.sys.Fs, std.sys.ProcSys, Libc } {
     let deadline = std.perf.now_ns() + ns
-    let pid = start(signals, command) catch {
+    // Only the child itself can ask to end with dev, so start dev in its place first.
+    let argv = arguments(["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"])
+    for word in words { argv.push(word.clone()) }
+    let pid = spawn(signals, command.cwd, command.env, .None, argv, actions) catch {
         CannotStart { errno, step } => return .NotStarted { why: CannotStart { errno, step } }
         Stopped { signal } => return .Interrupted { signal }
     }
@@ -620,8 +633,19 @@ priv fn finish(signals: Signals, command: Start, ns: u64) -> Ending needs { std.
         let ended: i32 = std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) ?? pid
         if ended == pid { return .Ended { status: status.value } }
         let now = std.perf.now_ns()
+        let left = if now < deadline { deadline - now } else { 0 }
+        if reply.from >= 0 {
+            if !reply.take() {
+                send(pid, KILL)
+                reap(pid)
+                return .Late
+            }
+            reply.wait(left)
+            // `wait` did the waiting.
+            left = 0
+        }
         // Its end is a signal too, so this wakes at once.
-        let got: Option<Received> = if now < deadline { next_signal(unblocked(signals) | bit(CHLD), deadline - now) } else { .None }
+        let got: Option<Received> = if now < deadline { next_signal(unblocked(signals) | bit(CHLD), left) } else { .None }
         if got is .Some(received) { if received.signal == CHLD { continue } } else if now < deadline { continue }
         send(pid, KILL)
         reap(pid)
@@ -629,10 +653,9 @@ priv fn finish(signals: Signals, command: Start, ns: u64) -> Ending needs { std.
     }
 }
 
-/// Sends SIGTERM to what the command left in the group, and SIGKILL to what remains after the
-/// grace period.
-fn stop_rest(earlier: Vec<Proc>) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
-    let deadline = std.perf.now_ns() + GRACE_NS
+/// Sends SIGTERM to what the command left in the group, and SIGKILL to what remains after `grace_ns`.
+fn stop_rest(earlier: Vec<Proc>, grace_ns: u64) needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+    let deadline = std.perf.now_ns() + grace_ns
     let asked: Vec<Proc> = []
     let empty: u64 = 0
     // `/proc` is not read in one step. A process whose parent ends meanwhile can be missing from
@@ -761,7 +784,7 @@ pub fn run(signals: Signals, command: Start, stops_rest: bool, limit: Option<u64
             let late = pending(signals, signals.stops)
             let last = if late.is_some() { late } else { stopped_by }
             reap(leader)
-            if last.is_some() || stops_rest || is_late { stop_rest(earlier) }
+            if last.is_some() || stops_rest || is_late { stop_rest(earlier, GRACE_NS) }
             if late is .Some(signal) { if exit == (.Signal { number: signal.to_u8() }) { reached = true } else { missed = late } }
             // This can take a while, and a signal during it counts too.
             // After an earlier one, it stays for the caller, which it can end.

@@ -148,7 +148,12 @@ const NO_PIPE: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
 fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
     let ends = NO_PIPE
     let _ = std.sys.ProcSys.pipe2(mut ends, std.os.O_CLOEXEC)?
-    let _: i32 = dev.process.Libc.fcntl(ends.read, F_SETFL, std.os.O_NONBLOCK) ?? 0
+    // A blocking read here could prevent the caller from seeing a deadline or a signal.
+    errdefer {
+        dev.process.close(ends.read)
+        dev.process.close(ends.write)
+    }
+    let _ = dev.process.Libc.fcntl(ends.read, F_SETFL, std.os.O_NONBLOCK)?
     ends
 }
 

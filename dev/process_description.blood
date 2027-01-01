@@ -1,0 +1,86 @@
+/// Asks a helper program to describe a task before the task runs.
+namespace dev.process
+
+/// How long a helper may take, and how many bytes it may return.
+const DESCRIPTION_NS: u64 = 5_000_000_000
+const DESCRIPTION_BYTES: u64 = 1_048_576
+
+/// What a program writes into a pipe while `finish` waits for it. `events` is ready when a signal arrived.
+/// `dev` keeps the other end of the pipe open, so only the end of the program ends the wait.
+struct Reply { from: i32, events: i32, bytes: Vec<u8>, part: Vec<u8> }
+
+/// Takes what is in the pipe now. False if that is more than a description may have.
+fn Reply.take(mut r: Reply) -> bool needs { Libc } {
+    while r.bytes.len() <= DESCRIPTION_BYTES {
+        let most = std.num.min(r.part.len(), DESCRIPTION_BYTES + 1 - r.bytes.len())
+        // The pipe is empty if this fails.
+        let got: i64 = Libc.read(r.from, mut r.part.slice_mut(0, most)) ?? 0
+        if got <= 0 { return true }
+        r.bytes.push_bytes(r.part.view_of()[0..got.to_u64()])
+    }
+    false
+}
+
+/// Waits for output or a signal, at most `ns`.
+fn Reply.wait(r: Reply, ns: u64) needs { Libc } { let _ = dev.output.wait([r.from, r.events], std.os.POLLIN, (ns / 1_000_000 + 1).to_i32()) }
+
+/// The same file with a number above the standard streams, which the caller can have closed.
+fn above_streams(fd: i32) -> i32 needs { Libc } fails { std.os.Errno } {
+    if fd > STDERR { return fd }
+    defer { close(fd) }
+    Libc.fcntl(fd, F_DUPFD_CLOEXEC, STDERR + 1)?
+}
+
+/// A file in memory that holds `text`.
+fn file_with(text: str) -> i32 needs { std.sys.ProcSys, Libc } fails { std.os.Errno } {
+    let file = above_streams(Libc.memfd_create(c"dev-request", MFD_CLOEXEC)?)?
+    errdefer { close(file) }
+    // The caller can limit the size of files. That must not end `dev`.
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
+    dev.output.write(file, std.bytes.of_str(text))?
+    file
+}
+
+fn check(errno: i32) fails { std.os.Errno } { if errno != 0 { fail std.os.Errno { code: errno } } }
+
+/// Runs `helper` for `command` with `request` as its input, and returns its output. `None` if it cannot start,
+/// fails, takes too long or writes too much. What it leaves in the process group is killed.
+///
+/// Only the helper gets the redirected streams. Those of `dev` stay as they are, also closed ones.
+// @mara implements REQ-EXTENSION-INPUTS
+pub fn description(signals: Signals, command: Start, helper: std.bytes.Bytes, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped } {
+    try { describe(signals, command, helper, request)? } catch {
+        std.os.Errno { .. } => .None
+        Stopped { signal } => fail Stopped { signal }
+    }
+}
+
+fn describe(signals: Signals, command: Start, helper: std.bytes.Bytes, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped, std.os.Errno } {
+    let input = file_with(request)?
+    defer { close(input) }
+    let pipe = dev.output.pipe()?
+    defer { close(pipe.read) }
+    let output = above_streams(pipe.write)?
+    defer { close(output) }
+    let events = events_of(unblocked(signals) | bit(CHLD))?
+    defer { close(events) }
+    let actions = std.sys.SpawnActions { words: [0u64; 12] }
+    check(std.sys.ProcSys.actions_init(mut actions))?
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+    // Opened again, the file is only for reading and starts at its beginning.
+    check(std.sys.ProcSys.actions_open(mut actions, 0, "/proc/self/fd/$input", std.os.O_RDONLY, 0))?
+    check(std.sys.ProcSys.actions_dup(mut actions, output, STDOUT))?
+    check(std.sys.ProcSys.actions_open(mut actions, STDERR, "/dev/null", std.os.O_WRONLY, 0))?
+    let reply = Reply { from: pipe.read, events, bytes: [], part: Vec.filled(dev.output.PART, 0) }
+    // A daemon of an earlier command does not belong to the helper.
+    let earlier = if has_children() { descendants([]) } else { [] }
+    let ending = finish(signals, command, [helper.clone()], .Some(actions), DESCRIPTION_NS, mut reply)
+    if has_children() { stop_rest(earlier, 0) }
+    if ending is .Interrupted { signal } { fail Stopped { signal } }
+    // Ctrl-C can end the helper before `dev` reads its own signal.
+    if pause(signals, 0) is .Some(signal) { fail Stopped { signal } }
+    let .Ended { status } = ending else { return .None }
+    if status != 0 || !reply.take() { return .None }
+    .Some(reply.bytes)
+}

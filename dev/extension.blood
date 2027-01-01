@@ -111,3 +111,41 @@ pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sy
     }
     fail dev.execute.Stopped { status: 126 }
 }
+
+/// The system can pass over an executable with a missing interpreter. Only describe a
+/// task if all possible installations agree, including aliases like /bin and /usr/bin.
+// @mara implements REQ-EXTENSION-INPUTS
+fn helper_for(start: dev.process.Start) -> Option<std.bytes.Bytes> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let dir = std.path.OsPath.from_str(start.cwd)
+    let name = dev.execute.bytes(start.argv[0])
+    let path = dev.execute.search_path(start.path)
+    let chosen: Option<(std.path.OsPath, std.path.OsPath)> = .None
+    for candidate in dev.process.candidates(name, path) {
+        let file = dir.join(candidate.view_of())
+        if !dev.process.is_program(file) { continue }
+        let sibling = file.clone().into_bytes()
+        sibling.push_bytes(std.bytes.of_str(".inputs-v1"))
+        let helper = dir.join(sibling.view_of())
+        if !dev.process.is_program(helper) { return .None }
+        if chosen is .Some((program, previous)) {
+            if !dev.checkout.same(program, file) || !dev.checkout.same(previous, helper) { return .None }
+        } else {
+            chosen = .Some((file, helper))
+        }
+    }
+    let .Some((_, helper)) = chosen else { return .None }
+    // An absolute PATH can find a helper even if the task directory is missing.
+    // Let the normal task launch report why it cannot enter that directory.
+    if (try std.sys.Fs.stat_follow_os(dir.join_str("."))) is .Err(_) { return .None }
+    .Some(helper.into_bytes())
+}
+
+/// Ask only a helper alongside the extension, never a separate lookup on PATH.
+// @mara implements REQ-EXTENSION-INPUTS
+pub fn describe(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.Start) -> Option<Inputs> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped, InvalidDescription } {
+    let .Some(helper) = helper_for(start) else { return .None }
+    let .Some(raw) = dev.process.description(signals, start, helper, request(step, start))? else { fail InvalidDescription {} }
+    let .Some(inputs) = decode(raw)? else { return .None }
+    if !valid_paths(step.root, inputs) { fail InvalidDescription {} }
+    .Some(inputs)
+}

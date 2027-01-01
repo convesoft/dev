@@ -98,7 +98,7 @@ fn fields(text: Vec<u8>) -> Vec<Vec<u8>> {
     out
 }
 
-/// Whether both paths lead to the same directory. A path that leads nowhere is no directory.
+/// Whether both paths lead to the same file or directory. Missing paths never match.
 fn same(a: std.path.OsPath, b: std.path.OsPath) -> bool needs { std.sys.Fs } {
     let .Ok(one) = (try std.sys.Fs.stat_follow_os(a)) else { return false }
     let .Ok(other) = (try std.sys.Fs.stat_follow_os(b)) else { return false }
