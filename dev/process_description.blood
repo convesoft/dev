@@ -44,19 +44,19 @@ fn file_with(text: str) -> i32 needs { std.sys.ProcSys, Libc } fails { std.os.Er
 
 fn check(errno: i32) fails { std.os.Errno } { if errno != 0 { fail std.os.Errno { code: errno } } }
 
-/// Runs the helper `command` with `request` as its input, and returns its output. `None` if it cannot start,
+/// Runs `helper` for `command` with `request` as its input, and returns its output. `None` if it cannot start,
 /// fails, takes too long or writes too much. What it leaves in the process group is killed.
 ///
 /// Only the helper gets the redirected streams. Those of `dev` stay as they are, also closed ones.
 // @mara implements REQ-EXTENSION-INPUTS
-pub fn description(signals: Signals, command: Start, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped } {
-    try { describe(signals, command, request)? } catch {
+pub fn description(signals: Signals, command: Start, helper: std.bytes.Bytes, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped } {
+    try { describe(signals, command, helper, request)? } catch {
         std.os.Errno { .. } => .None
         Stopped { signal } => fail Stopped { signal }
     }
 }
 
-fn describe(signals: Signals, command: Start, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped, std.os.Errno } {
+fn describe(signals: Signals, command: Start, helper: std.bytes.Bytes, request: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { Stopped, std.os.Errno } {
     let input = file_with(request)?
     defer { close(input) }
     let pipe = dev.output.pipe()?
@@ -75,7 +75,7 @@ fn describe(signals: Signals, command: Start, request: str) -> Option<Vec<u8>> n
     let reply = Reply { from: pipe.read, events, bytes: [], part: Vec.filled(dev.output.PART, 0) }
     // A daemon of an earlier command does not belong to the helper.
     let earlier = if has_children() { descendants([]) } else { [] }
-    let ending = finish(signals, ending_with_dev(command), .Some(actions), DESCRIPTION_NS, mut reply)
+    let ending = finish(signals, command, [helper.clone()], .Some(actions), DESCRIPTION_NS, mut reply)
     if has_children() { stop_rest(earlier, 0) }
     if ending is .Interrupted { signal } { fail Stopped { signal } }
     // Ctrl-C can end the helper before `dev` reads its own signal.

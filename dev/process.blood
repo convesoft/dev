@@ -426,8 +426,16 @@ fn pointers(words: Vec<std.bytes.Bytes>) -> Vec<u64> needs { std.mem.Arena } fai
 /// A signal arrived before the command started, so it did not start.
 pub struct Stopped { pub signal: i32 }
 
-/// Starts `command`. `actions` change the files of the child only.
-fn start(signals: Signals, command: Start, actions: Option<std.sys.SpawnActions>) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
+fn arguments(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    [std.bytes.Bytes.from_vec(std.bytes.of_str(word)) for word in words]
+}
+
+fn start(signals: Signals, command: Start) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
+    spawn(signals, command.cwd, command.env, command.path, arguments(command.argv), .None)?
+}
+
+/// The file of a helper can contain any bytes from PATH. Keep those bytes through exec.
+fn spawn(signals: Signals, cwd: str, environment: Vec<std.bytes.Bytes>, search: Option<str>, words: Vec<std.bytes.Bytes>, actions: Option<std.sys.SpawnActions>) -> i32 needs { std.sys.Fs, std.sys.ProcSys, Libc } fails { CannotStart, Stopped } {
     let mask = signals.before
     let attrs = std.sys.SpawnAttrs { words: [0u64; 48] }
     let _ = std.sys.ProcSys.attrs_init(mut attrs)
@@ -437,19 +445,17 @@ fn start(signals: Signals, command: Start, actions: Option<std.sys.SpawnActions>
     let child = std.sys.SpawnPid { value: 0 }
     provide { std.mem.Arena } {
         try {
-            let dir = std.ffi.CStr.from_str(command.cwd)?
+            let dir = std.ffi.CStr.from_str(cwd)?
             let _ = Libc.chdir(dir) catch { std.os.Errno { code } => fail CannotStart { errno: code, step: .Directory } }
-            let words: Vec<std.bytes.Bytes> = []
-            for word in command.argv { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
             let argv = pointers(words)?
-            let env = pointers(command.env)?
+            let env = pointers(environment)?
             let program = std.ffi.CStr.from_bytes(words[0])?
             // `posix_spawnp` looks for the program on the PATH of `dev`, not on the one in `env`.
-            if command.path is .Some(path) { let _ = Libc.setenv(c"PATH", std.ffi.CStr.from_str(path)?, 1) }
+            if search is .Some(path) { let _ = Libc.setenv(c"PATH", std.ffi.CStr.from_str(path)?, 1) }
             // Look only now, because everything above takes time. Nothing may come in between.
             let early = pending(signals, unblocked(signals))
             let errno = if early.is_none() { Libc.spawn(mut child, program, actions, mut attrs, argv, env) } else { 0 }
-            if command.path.is_some() { restore_path()? }
+            if search.is_some() { restore_path()? }
             if early is .Some(signal) { fail Stopped { signal } }
             if errno != 0 { fail CannotStart { errno, step: .Program } }
         } catch {
@@ -487,7 +493,7 @@ pub fn start_waiting(signals: Signals, command: Start) -> Waiting needs { std.sy
     let _ = Libc.fcntl(ends.read, std.os.F_SETFD, 0)?
     let argv: Vec<str> = ["/proc/self/exe", dev.scope.WAITING.clone(), "${ends.read}"]
     for word in command.argv { argv.push(word.clone()) }
-    let pid = start(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() }, .None)?
+    let pid = start(signals, Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() })?
     let _: i32 = Libc.fcntl(ends.read, std.os.F_SETFD, std.os.FD_CLOEXEC) ?? 0
     Waiting { pid, read: ends.read, write: ends.write }
 }
@@ -582,14 +588,6 @@ pub fn become(words: Vec<std.bytes.Bytes>, path: std.bytes.Bytes) -> CannotStart
     CannotStart { errno: if denied && is_passed_over(errno) { std.os.EACCES } else { errno }, step: .Program }
 }
 
-/// The call that becomes `command` and ends with `dev`. Only the program itself can ask the system for that,
-/// so `dev` starts in its place first.
-fn ending_with_dev(command: Start) -> Start needs { Libc } {
-    let argv: Vec<str> = ["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"]
-    for word in command.argv { argv.push(word.clone()) }
-    Start { argv, env: command.env.clone(), path: .None, cwd: command.cwd.clone() }
-}
-
 /// How a program that `dev` asks ended, and what it wrote to standard error. `status` is that of a shell.
 pub struct Answer { pub status: u8, pub said: str }
 
@@ -604,7 +602,7 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
         }
     }
     let reply = Reply { from: -1, events: -1, bytes: [], part: [] }
-    let ending = finish(signals, ending_with_dev(command), .None, ns, mut reply)
+    let ending = finish(signals, command, arguments(command.argv), .None, ns, mut reply)
     let said = err.end()?
     let _ = out.end()?
     match ending {
@@ -618,11 +616,15 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
 @derive(Copy)
 enum Ending { Ended { status: i32 }, Late, Interrupted { signal: i32 }, NotStarted { why: CannotStart } }
 
-/// Runs `command` for at most `ns`. Its end has the wait status. Output that is too long for `reply` ends it
-/// as if it were late. A negative `reply.from` takes none.
-fn finish(signals: Signals, command: Start, actions: Option<std.sys.SpawnActions>, ns: u64, mut reply: Reply) -> Ending needs { std.sys.Fs, std.sys.ProcSys, Libc } {
+/// Runs `words` in the directory and environment of `command` for at most `ns`.
+/// Output that is too long for `reply` ends the call as if it were late.
+/// A negative `reply.from` disables capture.
+fn finish(signals: Signals, command: Start, words: Vec<std.bytes.Bytes>, actions: Option<std.sys.SpawnActions>, ns: u64, mut reply: Reply) -> Ending needs { std.sys.Fs, std.sys.ProcSys, Libc } {
     let deadline = std.perf.now_ns() + ns
-    let pid = start(signals, command, actions) catch {
+    // Only the child itself can ask to end with dev, so start dev in its place first.
+    let argv = arguments(["/proc/self/exe", dev.scope.ASKING.clone(), "${Libc.getpid()}"])
+    for word in words { argv.push(word.clone()) }
+    let pid = spawn(signals, command.cwd, command.env, .None, argv, actions) catch {
         CannotStart { errno, step } => return .NotStarted { why: CannotStart { errno, step } }
         Stopped { signal } => return .Interrupted { signal }
     }
@@ -740,7 +742,7 @@ fn grace(deadline: Option<u64>, signal: i32) -> Option<u64> {
 /// Starts `command`, in `scope` if possible.
 fn begin(signals: Signals, command: Start, scope: Option<dev.scope.Scope>, mut told: dev.scope.Told) -> dev.scope.Begun needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, Libc } fails { CannotStart, Stopped } {
     if scope is .Some(wanted) { if dev.scope.begin(signals, command, wanted, mut told)? is .Some(begun) { return begun } }
-    dev.scope.Begun { leader: start(signals, command, .None)?, stopped_by: .None }
+    dev.scope.Begun { leader: start(signals, command)?, stopped_by: .None }
 }
 
 /// Runs `command` with the input, output and error of `dev`, and waits for it.

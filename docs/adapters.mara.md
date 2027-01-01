@@ -109,7 +109,9 @@ An installed program alone adds no task. If the program is missing, `dev doctor`
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
 
-To opt in, install an executable called `dev-NAME.inputs-v1` beside `dev-NAME`. For an ordinary extension task, `dev` checks only beside the program it would run. It never sends a probe to `dev-NAME` itself. Direct extension calls, previews, long-running tasks and release operations skip this protocol.
+To opt in, install an executable called `dev-NAME.inputs-v1` beside `dev-NAME`. For an ordinary extension task, `dev` checks for the helper only if the task's `PATH` gives one distinct executable path for `dev-NAME`. Repeated entries for that path count once. With multiple installations, a missing interpreter in the first can cause the system to run a later one, so `dev` skips the helper. Directory names on `PATH` need not be UTF-8.
+
+`dev` never sends a probe to `dev-NAME` itself. Direct extension calls, previews, long-running tasks and release operations skip this protocol.
 
 After prerequisites succeed, `dev` runs the helper at most once with the task's directory and environment. The helper reads one JSON request from standard input. It must describe the invocation without executing the task or changing the checkout. The request keeps argument boundaries. At the root, `project` is null. A task without a variant has a null `variant`.
 

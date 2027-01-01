@@ -112,16 +112,34 @@ pub fn run(raw: Vec<std.bytes.Bytes>) needs { std.sys.Env, std.sys.FsSys, std.sy
     fail dev.execute.Stopped { status: 126 }
 }
 
-/// Only the executable beside the chosen extension can describe its invocation. A separate
-/// lookup on PATH could pair an old extension with a helper from a different installation.
+/// The system can pass over an executable with a missing interpreter. With two distinct
+/// executable paths we cannot know which installation will run until we start the task.
+// @mara implements REQ-EXTENSION-INPUTS
+fn helper_for(start: dev.process.Start) -> Option<std.bytes.Bytes> needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let dir = std.path.OsPath.from_str(start.cwd)
+    let name = dev.execute.bytes(start.argv[0])
+    let path = dev.execute.search_path(start.path)
+    let chosen: Option<std.bytes.Bytes> = .None
+    for candidate in dev.process.candidates(name, path) {
+        let file = dir.join(candidate.view_of())
+        if !dev.process.is_program(file) { continue }
+        let sibling = file.into_bytes()
+        sibling.push_bytes(std.bytes.of_str(".inputs-v1"))
+        if chosen is .Some(previous) {
+            if previous.view_of() != sibling.view_of() { return .None }
+        } else {
+            if !dev.process.is_program(dir.join(sibling.view_of())) { return .None }
+            chosen = .Some(sibling)
+        }
+    }
+    chosen
+}
+
+/// Ask only a helper alongside the extension, never a separate lookup on PATH.
 // @mara implements REQ-EXTENSION-INPUTS
 pub fn describe(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.Start) -> Option<Inputs> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped, InvalidDescription } {
-    let .Some(file) = dev.execute.locate(start.argv[0], start.cwd, dev.execute.search_path(start.path)) else { return .None }
-    let program = file.into_bytes().to_str() catch { std.Malformed { .. } => return .None }
-    let helper = "$program.inputs-v1"
-    if !dev.process.is_program(std.path.OsPath.from_str(helper)) { return .None }
-    let command = dev.process.Start { argv: [helper], cwd: start.cwd.clone(), env: start.env.clone(), path: .None }
-    let .Some(raw) = dev.process.description(signals, command, request(step, start))? else { fail InvalidDescription {} }
+    let .Some(helper) = helper_for(start) else { return .None }
+    let .Some(raw) = dev.process.description(signals, start, helper, request(step, start))? else { fail InvalidDescription {} }
     let .Some(inputs) = decode(raw)? else { return .None }
     if !valid_paths(step.root, inputs) { fail InvalidDescription {} }
     .Some(inputs)
