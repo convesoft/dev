@@ -1,0 +1,65 @@
+namespace dev.extension
+
+/// Whether `path` is a clean repository-relative path. Only trees may name the whole checkout with `.`.
+priv fn relative(path: str, allow_dot: bool) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\0") { return false }
+    if allow_dot && path == "." { return true }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" { return false }
+    }
+    true
+}
+
+fn clean_all(paths: Vec<str>, allow_dot: bool) -> bool {
+    for path in paths {
+        if !relative(path, allow_dot) { return false }
+    }
+    true
+}
+
+/// Whether no output equals another or lies below another.
+fn separate(outputs: Vec<str>) -> bool {
+    let sorted = outputs.clone()
+    sorted.sort_by { a, b => std.text.cmp(a, b) }
+    for i in 1..sorted.len() {
+        let prior = sorted[i - 1]
+        let here = sorted[i]
+        if here == prior || here.starts_with("$prior/") { return false }
+    }
+    true
+}
+
+/// Whether `rel` under `root` has no symlink or non-directory ancestor and is absent or a regular file.
+fn clear_output(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    let parts = rel.split("/")
+    let path = root.clone()
+    for i in 0..parts.len() {
+        path = std.path.join(path, parts[i])
+        let last = i + 1 == parts.len()
+        let stat = match try std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) {
+            .Ok(stat) => stat,
+            .Err(e) => {
+                if e.kind is .NotFound { return true }
+                return false
+            },
+        }
+        if stat.kind is .Symlink { return false }
+        if last {
+            if stat.kind != .File { return false }
+        } else if stat.kind != .Dir {
+            return false
+        }
+    }
+    true
+}
+
+// @mara implements REQ-EXTENSION-INPUTS
+priv fn valid_paths(root: str, inputs: Inputs) -> bool needs { std.sys.Fs } {
+    if !clean_all(inputs.files, false) || !clean_all(inputs.consumes, false) { return false }
+    if !clean_all(inputs.trees, true) || !clean_all(inputs.outputs, false) { return false }
+    if !separate(inputs.outputs) { return false }
+    for path in inputs.outputs {
+        if !clear_output(root, path) { return false }
+    }
+    true
+}
