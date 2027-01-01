@@ -1,6 +1,6 @@
 ---
 title: Run standard and full checks with dev verify
-status: todo
+status: in-progress
 type: feature
 parent: dev-rrybxw
 created_at: 2027-01-01T20:45:36Z

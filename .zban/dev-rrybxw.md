@@ -1,6 +1,6 @@
 ---
 title: Reuse task results and merge reviewed changes in local batches
-status: draft
+status: todo
 type: epic
 related:
   - dev-bx7y99

@@ -1,6 +1,6 @@
 ---
 title: Define when dev may reuse a task result
-status: todo
+status: in-progress
 type: task
 parent: dev-rrybxw
 created_at: 2027-01-01T20:45:33Z

@@ -1,6 +1,6 @@
 ---
 title: Construct one isolated Git merge commit for a batch
-status: todo
+status: in-progress
 type: feature
 parent: dev-rrybxw
 created_at: 2027-01-01T20:45:37Z
