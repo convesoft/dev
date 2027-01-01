@@ -4,9 +4,23 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 
 from support import DevTest, commit, git, queue_environment
+
+POPULATED = {
+    "version": 1,
+    "inputs": {
+        "files": ["app/manifest"],
+        "trees": ["app/src"],
+        "tools": ["compiler 1.2 linux-x64"],
+        "env": ["MODE"],
+        "consumes": ["lib/out/api"],
+        "outputs": ["app/out/program"],
+    },
+}
+DECLINE = {"version": 1, "inputs": None}
 
 
 def write(path, text):
@@ -28,6 +42,35 @@ class ExtensionTaskTest(DevTest):
         prog.write_text(body)
         prog.chmod(0o755)
         return prog
+
+    def make_recorder(self, folder, name, log, who):
+        body = (
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "text = sys.stdin.read()\n"
+            f"entry = {{'who': {who!r}, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ), 'stdin': text}}\n"
+            f"open({str(log)!r}, 'a').write(json.dumps(entry) + '\\n')\n"
+            "sys.stdout.write('actual:' + text)\n"
+        )
+        return self.make_ext(folder, name, body)
+
+    def make_helper(self, folder, name, log, reply):
+        text = (reply if isinstance(reply, str) else json.dumps(reply)) + "\n"
+        body = (
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "text = sys.stdin.read()\n"
+            f"entry = {{'who': 'helper', 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ), 'stdin': text}}\n"
+            f"open({str(log)!r}, 'a').write(json.dumps(entry) + '\\n')\n"
+            f"sys.stdout.write({text!r})\n"
+        )
+        return self.make_ext(folder, f"{name}.inputs-v1", body)
+
+    def calls(self, log):
+        path = pathlib.Path(log)
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
 
     # @mara verifies REQ-EXTENSION-TASK
     # @mara verifies ADR-EXTENSION-TASK
@@ -226,3 +269,200 @@ extension = "hold"
         plan = self.call("{args}", "--plan", "--", "publish", cwd=literal, env={"PATH": str(only_git)})
         self.assertEqual((plan.returncode, plan.stderr), (0, ""))
         self.assertIn("run: dev-hello '{args}' publish", plan.stdout)
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_helper_describes_root_task_and_matches_the_extension_call(self):
+        root = os.path.realpath(str(self.make_repo(
+            "ext-inputs-root",
+            """format = 1
+
+[env]
+MODE = "from-config"
+
+[task.pack]
+extension = "hello"
+args = ["--label", "two words"]
+env = { OWN = "task value" }
+""",
+        )))
+        log = os.path.join(self.dir.name, "ext-inputs-root-calls")
+        tools = pathlib.Path(root, "tools")
+        self.make_recorder(tools, "hello", log, "actual")
+        self.make_helper(tools, "hello", log, POPULATED)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+
+        ran = self.call("pack", "--", "caller arg", "two words", cwd=root, env=env, input="task input\nsecond line\n")
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "actual:task input\nsecond line\n", ""))
+        entries = self.calls(log)
+        self.assertEqual([entry["who"] for entry in entries], ["helper", "actual"])
+        helper, actual = entries
+        self.assertEqual(helper["argv"], [])
+        self.assertEqual(json.loads(helper["stdin"]), {
+            "version": 1,
+            "root": root,
+            "cwd": root,
+            "project": None,
+            "task": "pack",
+            "variant": None,
+            "argv": ["dev-hello", "pack", "--label", "two words", "caller arg", "two words"],
+        })
+        self.assertEqual(helper["cwd"], actual["cwd"])
+        self.assertEqual(helper["cwd"], root)
+        self.assertEqual(helper["env"], actual["env"])
+        self.assertEqual(actual["env"]["DEV_PROJECT"], "")
+        self.assertEqual(actual["env"]["MODE"], "from-config")
+        self.assertEqual(actual["env"]["OWN"], "task value")
+        self.assertEqual(actual["argv"], ["pack", "--label", "two words", "caller arg", "two words"])
+        self.assertEqual(actual["stdin"], "task input\nsecond line\n")
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_helper_describes_project_variant_task_with_matching_extension_call(self):
+        root = os.path.realpath(str(self.make_repo("ext-inputs-project", "format = 1\n")))
+        app = pathlib.Path(root, "app")
+        write(app / "dev.toml", """format = 1
+
+[env]
+MODE = "from-project"
+
+[task.build]
+extension = "hello"
+args = ["--label", "two words"]
+env = { OWN = "task value" }
+cwd = "src"
+
+[task.build.variant.debug]
+args = ["--mode", "a b"]
+env = { OWN = "variant value" }
+""")
+        (app / "src").mkdir()
+        log = os.path.join(self.dir.name, "ext-inputs-project-calls")
+        tools = pathlib.Path(root, "tools")
+        self.make_recorder(tools, "hello", log, "actual")
+        self.make_helper(tools, "hello", log, POPULATED)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+
+        ran = self.call(
+            "build", "--project", "app", "--variant", "debug", "--", "caller arg", "two words",
+            cwd=root, env=env, input="task input\nsecond line\n",
+        )
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "actual:task input\nsecond line\n", ""))
+        entries = self.calls(log)
+        self.assertEqual([entry["who"] for entry in entries], ["helper", "actual"])
+        helper, actual = entries
+        expected_argv = ["dev-hello", "build", "--label", "two words", "--mode", "a b", "caller arg", "two words"]
+        expected_cwd = os.path.join(root, "app", "src")
+        self.assertEqual(helper["argv"], [])
+        self.assertEqual(json.loads(helper["stdin"]), {
+            "version": 1,
+            "root": root,
+            "cwd": expected_cwd,
+            "project": "app",
+            "task": "build",
+            "variant": "debug",
+            "argv": expected_argv,
+        })
+        self.assertEqual(helper["cwd"], actual["cwd"])
+        self.assertEqual(helper["cwd"], expected_cwd)
+        self.assertEqual(helper["env"], actual["env"])
+        self.assertEqual(actual["env"]["DEV_PROJECT"], "app")
+        self.assertEqual(actual["env"]["MODE"], "from-project")
+        self.assertEqual(actual["env"]["OWN"], "variant value")
+        self.assertEqual(actual["argv"], expected_argv[1:])
+        self.assertEqual(actual["stdin"], "task input\nsecond line\n")
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_declining_helper_describes_shared_root_prerequisite_once_and_it_runs_once(self):
+        root = os.path.realpath(str(self.make_repo(
+            "ext-inputs-group",
+            """format = 1
+
+[task.prep]
+extension = "hello"
+
+[task.left]
+run = "sh -c 'echo left >> sides'"
+needs = ["prep"]
+
+[task.right]
+run = "sh -c 'echo right >> sides'"
+needs = ["prep"]
+
+[task.check]
+needs = ["left", "right"]
+""",
+        )))
+        log = os.path.join(self.dir.name, "ext-inputs-group-calls")
+        tools = pathlib.Path(root, "tools")
+        self.make_recorder(tools, "hello", log, "actual")
+        self.make_helper(tools, "hello", log, DECLINE)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+
+        ran = self.call("check", cwd=root, env=env, input="")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        entries = self.calls(log)
+        self.assertEqual([entry["who"] for entry in entries], ["helper", "actual"])
+        helper, actual = entries
+        self.assertEqual(helper["argv"], [])
+        self.assertEqual(json.loads(helper["stdin"]), {
+            "version": 1,
+            "root": root,
+            "cwd": root,
+            "project": None,
+            "task": "prep",
+            "variant": None,
+            "argv": ["dev-hello", "prep"],
+        })
+        self.assertEqual(helper["cwd"], actual["cwd"])
+        self.assertEqual(helper["env"], actual["env"])
+        self.assertEqual(actual["env"]["DEV_PROJECT"], "")
+        self.assertEqual(actual["argv"], ["prep"])
+        self.assertEqual(actual["stdin"], "")
+        self.assertEqual(sorted(pathlib.Path(root, "sides").read_text().splitlines()), ["left", "right"])
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_preview_list_direct_and_legacy_extension_never_probe_a_helper(self):
+        root = os.path.realpath(str(self.make_repo(
+            "ext-inputs-skip",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+args = ["--flag"]
+
+[task.legacy]
+extension = "hello"
+args = ["old"]
+""",
+        )))
+        base = pathlib.Path(self.dir.name)
+        helper_log = base / "ext-inputs-skip-helper"
+        actual_log = base / "ext-inputs-skip-actual"
+        main = base / "ext-inputs-skip-main"
+        self.make_recorder(main, "hello", actual_log, "actual")
+        self.make_helper(main, "hello", helper_log, POPULATED)
+        env = {**os.environ, "PATH": f"{main}:{os.environ['PATH']}"}
+
+        preview = self.call("pack", "--plan", cwd=root, env=env)
+        self.assertEqual((preview.returncode, preview.stderr), (0, ""))
+        self.assertIn("run: dev-hello pack --flag", preview.stdout)
+        for flags in ([], ["--json"]):
+            listed = self.call("list", *flags, cwd=root, env=env)
+            self.assertEqual((listed.returncode, listed.stderr), (0, ""))
+        self.assertEqual(self.calls(helper_log), [])
+        self.assertEqual(self.calls(actual_log), [])
+
+        direct = self.call("hello", "direct arg", cwd=root, env=env, input="")
+        self.assertEqual((direct.returncode, direct.stderr), (0, ""))
+        self.assertEqual(self.calls(helper_log), [])
+        self.assertEqual([entry["argv"] for entry in self.calls(actual_log)], [["direct arg"]])
+
+        actual_log.unlink()
+        old = base / "ext-inputs-skip-old"
+        late = base / "ext-inputs-skip-late"
+        self.make_recorder(old, "hello", actual_log, "actual")
+        self.make_helper(late, "hello", helper_log, POPULATED)
+        legacy_env = {**os.environ, "PATH": f"{old}:{late}:{os.environ['PATH']}"}
+        legacy = self.call("legacy", cwd=root, env=legacy_env, input="")
+        self.assertEqual((legacy.returncode, legacy.stderr), (0, ""))
+        self.assertEqual(self.calls(helper_log), [])
+        self.assertEqual([entry["argv"] for entry in self.calls(actual_log)], [["legacy", "old"]])
