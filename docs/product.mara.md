@@ -41,7 +41,7 @@ People, agents and CI set up, build, test, check and release any repository thro
 | ID | GOAL-NATIVE-TOOLS |
 | Status | Accepted |
 
-A task is a command. Compilation, caching and dependency resolution stay with the native tools, which remain usable without `dev`.
+Native tools compile code, manage intermediate files and resolve dependencies. They remain usable without `dev`. Across trusted worktrees of one clone, `dev` can reuse a completed task's result.
 
 ---
 
@@ -112,7 +112,7 @@ A release that stops at any step can be run again, and it never publishes a diff
 v1 excludes:
 
 - knowledge of any language, build tool or package manager
-- a build cache or distributed execution
+- caching intermediate compilation steps, sharing results across clones or distributing execution
 - an adapter registry
 - pinning or downloading versions of `dev` for each repository
 - a changelog file, because the notes are in the GitHub release

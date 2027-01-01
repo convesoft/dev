@@ -125,6 +125,29 @@ The standard input of these steps is empty, because they cannot share a terminal
 
 A signal reaches every running step, and no other step starts after it. `dev` lists the results when all of them have ended. If a step that ran at that time failed, `dev` exits with its status. Otherwise the signal [cancels the call](processes.mara.md#01MAT5N01P33MPA9ZKNKH2B76N), also if every command handled it and succeeded, or if `dev` only printed the last output. So a script never goes on as if all steps had passed. A `long_running` step is the exception, because a signal is the usual way to end a server: if it handles the signal and succeeds, so does the call. A signal that the caller of `dev` blocks reaches the running commands, but does not cancel the call.
 
+---
+
+<a id="01MB9GMX88VBEPB8BVHFK8WAX7"></a>
+
+### Reuse a successful task only when its inputs and outputs are known
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-CACHE-ELIGIBILITY |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+A deterministic task may opt into reuse through an extension that identifies all inputs and promised outputs. Match the project, task, variant, resolved command, arguments, working directory relative to the checkout, relevant files, consumed outputs, toolchain, target and environment. A focused test pass covers only the same invocation.
+
+| Task or condition | Action |
+| --- | --- |
+| Check with matching inputs and no promised files | Report the earlier pass. |
+| Build or test with matching inputs and promised files | Restore every promised file and its permissions before dependents start. Preserve unrelated files. |
+| Missing inputs, unsupported command, changed inputs or incomplete restoration | Run the task. |
+| Previous failure, cancellation or untrusted result | Run the task. |
+| Setup, cleanup, long-running process, publication or other external side effect | Always run the command. |
+
 ## Decisions
 
 ---
@@ -188,3 +211,21 @@ If a step leaves a process behind that still holds its output, another process r
 After SIGKILL to `dev`, the output that is not printed yet is lost, and what the steps left running can fail at its next write. This is accepted, because the caller loses the result of the call anyway.
 
 Rejected: a printing process for each step, which prints the block also after SIGKILL to `dev`. Several processes then had to agree on the order, on who holds the output and on who gets a signal, and each review found a case where they did not. Rejected: a file as the output of a step. A script that writes to `/dev/stderr` would then delete what the step wrote before.
+
+---
+
+<a id="01MB9GMX88RDVA62EJX1YDQA8C"></a>
+
+### Share completed task results within one clone
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-TASK-CACHE |
+| Status | Accepted |
+| Justifies | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+
+Trusted worktrees of one clone can share successful checks and build outputs. An external pull request cannot supply results to this cache. Extensions identify inputs and outputs. The runner matches inputs, stores results and restores files. Each native tool manages its own intermediate files.
+
+`needs` orders steps. If a test reads a binary, its identity depends on that binary. If a test waits for a lint command only because the two cannot run together, changing a lint rule alone leaves the test inputs unchanged.
+
+A pass alone cannot supply an executable in a fresh checkout. A Git tree alone misses inputs such as ignored files and inherited variables.

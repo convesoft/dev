@@ -314,7 +314,7 @@ The `dev.toml` in a folder already says that the folder has tasks of its own. So
 
 A project can use a single file of another one, also across languages. No package manager sees such a link, and a dependency on the whole project would run too much. So `affected_by` names files. A file that nobody claims runs every project, because running too much is safer than a test that is skipped.
 
-`--changed` selects projects, and a variant selects inside a project. The tool of the project knows its packages and tests, and `dev` does not. Rejected: storing the output of builds to restore it later, because compilers and build tools have caches of their own.
+`--changed` selects projects, and a variant selects inside a project. The tool of the project knows its packages and tests, and `dev` does not. Project selection alone cannot establish that a previous result still applies. A command can also read ignored files or environment variables.
 
 ---
 
