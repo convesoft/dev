@@ -1,0 +1,32 @@
+/// The wire format of a task description. Paths start at the repository root.
+namespace dev.extension
+
+// @mara implements REQ-EXTENSION-INPUTS
+@derive(std.Json)
+struct Request {
+    version: u64,
+    root: str,
+    cwd: str,
+    project: Option<str>,
+    task: str,
+    variant: Option<str>,
+    argv: Vec<str>,
+}
+
+/// Everything the extension promises about one invocation.
+// @mara implements REQ-EXTENSION-INPUTS
+@derive(std.Json, std.Eq, std.Show)
+pub struct Inputs {
+    pub files: Vec<str>,
+    pub trees: Vec<str>,
+    pub tools: Vec<str>,
+    pub env: Vec<str>,
+    pub consumes: Vec<str>,
+    pub outputs: Vec<str>,
+}
+
+@derive(std.Json)
+struct Reply { version: u64, inputs: Option<Inputs> }
+
+/// The helper did not provide a valid v1 response.
+struct InvalidDescription {}

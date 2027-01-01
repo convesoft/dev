@@ -95,6 +95,41 @@ A task can have `extension = "NAME"` in place of `run`. It runs the program `dev
 
 An installed program alone adds no task. If the program is missing, `dev doctor` names it, and the task fails before any step starts.
 
+---
+
+<a id="01MB9JHZTAZFHTCDWMVP6HBS46"></a>
+
+### Describe an extension task before it runs
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-EXTENSION-INPUTS |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
+
+To opt in, install an executable called `dev-NAME.inputs-v1` beside `dev-NAME`. For an ordinary extension task, `dev` checks only beside the program it would run. It never sends a probe to `dev-NAME` itself. Direct extension calls, previews, long-running tasks and release operations skip this protocol.
+
+After prerequisites succeed, `dev` runs the helper at most once with the task's directory and environment. The helper reads one JSON request from standard input. It must describe the invocation without executing the task or changing the checkout. The request keeps argument boundaries. At the root, `project` is null. A task without a variant has a null `variant`.
+
+```json
+{"version":1,"root":"/repo","cwd":"/repo/app","project":"app","task":"build","variant":"debug","argv":["dev-example","build","--label","two words"]}
+```
+
+Return one JSON object on standard output. To decline, return `{"version":1,"inputs":null}`. Otherwise include all six lists, even when empty.
+
+```json
+{"version":1,"inputs":{"files":["app/manifest"],"trees":["app/src"],"tools":["compiler 1.2 linux-x64"],"env":["MODE"],"consumes":["lib/out/api"],"outputs":["app/out/program"]}}
+```
+
+- `files` names individual inputs. `trees` covers whole directory trees, including additions, removals and ignored files. Use `.` for the whole checkout.
+- `tools` gives the identities of tools and targets that affect the result. `env` lists variable names. Never return secrets or raw environment values.
+- `consumes` names files produced by prerequisites that affect this task. `needs` alone only sets the order.
+- `outputs` names the regular files a successful run promises. Paths in all lists are relative to the repository root. Omit empty components, `.`, `..` and `.git`. Only `trees` accepts `.` as a path. Outputs cannot cross a symbolic link or overlap one another.
+
+A missing helper or a decline leaves the task unchanged. If a helper fails, exceeds five seconds, or returns an invalid, unsupported or oversized response (over 1 MiB), `dev` ignores the description and reports the problem without printing the response. A cancellation stops the call. A description alone never skips the task.
+
 ## Decisions
 
 ---

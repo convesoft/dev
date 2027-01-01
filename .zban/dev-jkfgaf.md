@@ -1,6 +1,6 @@
 ---
 title: Let extensions describe task inputs and outputs
-status: todo
+status: in-progress
 type: feature
 parent: dev-rrybxw
 blocked_by:
