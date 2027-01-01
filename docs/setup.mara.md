@@ -81,6 +81,23 @@ The variable is empty outside a Git repository, and if the repository has no mai
 
 Without `[setup] cleanup`, it says that there is nothing to do and succeeds. A `[setup]` section can have `cleanup` without `run`.
 
+---
+
+<a id="01MB9GK91BZG30F0F9D903VR84"></a>
+
+### Assemble a merge candidate in a detached worktree
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-MERGE-CANDIDATE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+Given a base commit ID and reviewed commit IDs in queue order, build one merge commit. Its first parent is the base. Each remaining parent is an original reviewed commit, in order, even if its branch has since moved. Ignore repeated IDs and ancestors of the base. If none remain, there is nothing to merge. Each new submission must have exactly one parent already reachable from the base.
+
+Check out the result and its recorded submodule revisions in a detached worktree. Leave the local branches, other worktrees, their indexes and the remote unchanged. Report conflicting paths on failure. Remove the candidate worktree after use or if construction fails.
+
 ## Decisions
 
 ---
