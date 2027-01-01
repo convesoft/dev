@@ -424,6 +424,83 @@ weight = "long_running"
         self.assertEqual([entry["argv"] for entry in self.calls(actual_log)], [["legacy", "old"]])
 
     # @mara verifies REQ-EXTENSION-INPUTS
+    def test_pack_skips_a_helper_beside_an_unstartable_earlier_program(self):
+        root = self.make_repo(
+            "ext-inputs-unstartable-first",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+""",
+        )
+        first = root / "first"
+        second = root / "second"
+        self.make_ext(first, "hello", "#!/no/such/interpreter\n")
+        self.make_ext(first, "hello.inputs-v1", "#!/bin/sh\nprintf 'helper\\n' >> helpers\n")
+        self.make_ext(second, "hello", "#!/bin/sh\nprintf 'later\\n' >> runs\n")
+        path = f"{first}:{second}:/usr/bin:/bin"
+
+        ran = self.call("pack", cwd=root, env={**os.environ, "PATH": path})
+
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertFalse((root / "helpers").exists())
+        self.assertEqual((root / "runs").read_text().splitlines(), ["later"])
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_pack_skips_helpers_when_two_path_entries_have_the_extension(self):
+        root = self.make_repo(
+            "ext-inputs-two-programs",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+""",
+        )
+        first = root / "first"
+        second = root / "second"
+        for folder, name in ((first, "first"), (second, "second")):
+            self.make_ext(folder, "hello", f"#!/bin/sh\nprintf '{name}\\n' >> runs\n")
+            self.make_ext(folder, "hello.inputs-v1", f"#!/bin/sh\nprintf '{name} helper\\n' >> helpers\n")
+        path = f"{first}:{second}:/usr/bin:/bin"
+
+        ran = self.call("pack", cwd=root, env={**os.environ, "PATH": path})
+
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertFalse((root / "helpers").exists())
+        self.assertEqual((root / "runs").read_text().splitlines(), ["first"])
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_pack_uses_the_helper_in_a_repeated_non_utf8_path_directory_once(self):
+        root = self.make_repo(
+            "ext-inputs-non-utf8-path",
+            """format = 1
+
+[task.pack]
+extension = "hello"
+""",
+        ).resolve()
+        folder = root / os.fsdecode(b"bin-\xff")
+        self.make_ext(
+            folder,
+            "hello",
+            "#!/bin/sh\nprintf 'task\\n' >> events\nprintf '%s' \"$PATH\" >> seen-path\n",
+        )
+        self.make_ext(
+            folder,
+            "hello.inputs-v1",
+            "#!/bin/sh\n"
+            "printf 'helper\\n' >> events\n"
+            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n",
+        )
+        path = f"{folder}:{folder}:/usr/bin:/bin"
+
+        ran = self.call("pack", cwd=root, env={**os.environ, "PATH": path})
+
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertEqual((root / "events").read_text().splitlines(), ["helper", "task"])
+        self.assertEqual((root / "seen-path").read_bytes(), os.fsencode(path))
+
+    # @mara verifies REQ-EXTENSION-INPUTS
     # @mara verifies REQ-SIGNALS
     def test_cancelling_a_description_releases_the_slot_without_starting_the_task(self):
         root = self.make_repo("describe-cancel", 'format = 1\n[task.pack]\nextension = "demo"\n')
