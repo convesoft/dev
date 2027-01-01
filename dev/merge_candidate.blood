@@ -29,7 +29,7 @@ priv fn ask(dir: str, own: bool, words: [str]) -> Vec<u8> needs { std.sys.Env, s
     for word in words { all.push(word.clone()) }
     let extra: Vec<(str, str)> = [
         ("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""),
-        ("SSH_ASKPASS", ""), ("LC_ALL", "C"),
+        ("SSH_ASKPASS", ""), ("LC_ALL", "C"), ("DEV_SUBMODULE_ACTIVE", "true"),
     ]
     if own { extra.push(("GIT_CEILING_DIRECTORIES", std.path.parent(dir) ?? "/")) }
     dev.checkout.answer_with(dir, all, extra)?.out
@@ -132,8 +132,8 @@ priv fn check_out_submodules(repo: str, dir: str) needs { std.sys.Env, std.sys.P
     let names = ask(dir, true, ["config", "--file", ".gitmodules", "--name-only", "-z", "--get-regexp", "^submodule\\..*\\.path$"]) catch { dev.checkout.Refused { .. } => [] }
     for raw in dev.checkout.fields(names) {
         let key = std.text.from_utf8_lossy(raw)
-        words.push("-c")
-        words.push("${key[0..key.len() - ".path".len()]}.active=true")
+        // --config-env splits at the last '=' so a name such as lib=core stays intact.
+        words.push("--config-env=${key[0..key.len() - ".path".len()]}.active=DEV_SUBMODULE_ACTIVE")
     }
     let update = words.clone()
     for word in ["submodule", "--quiet", "update", "--checkout", "--recursive"] { update.push(word.clone()) }

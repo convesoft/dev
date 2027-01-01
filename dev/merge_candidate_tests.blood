@@ -280,3 +280,43 @@ test "build and remove refuse foreign worktrees and directories and repeated cle
         assert run_git(repo, ["worktree", "list", "--porcelain"])? == with_linked
     }
 }
+
+// @mara verifies REQ-MERGE-CANDIDATE
+test "a disabled submodule with an equals sign in its name uses its recorded revision" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("merge-submodule")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
+        let repo = std.path.join(root, "repo")
+        let lib = std.path.join(root, "library")
+        let dir = std.path.join(root, "candidate")
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("PATH", path)
+            std.sys.Env.Test.set("HOME", root)
+            std.sys.Env.Test.set("GIT_ALLOW_PROTOCOL", "file")
+            new_repo(lib)?
+            let recorded = commit_file(lib, "value", "recorded\n", "first")?
+            let _ = commit_file(lib, "value", "later\n", "second")?
+            new_repo(repo)?
+            let base = commit_file(repo, "root", "base\n", "base")?
+            let _ = run_git(repo, ["config", "--file", ".gitmodules", "submodule.lib=core.path", "lib"])?
+            let _ = run_git(repo, ["config", "--file", ".gitmodules", "submodule.lib=core.url", lib.clone()])?
+            let _ = run_git(repo, ["update-index", "--add", "--cacheinfo", "160000", recorded.clone(), "lib"])?
+            let _ = run_git(repo, ["add", ".gitmodules"])?
+            let _ = run_git(repo, ["commit", "-qm", "feat: add library"])?
+            let head = run_git(repo, ["rev-parse", "HEAD"])?
+            let _ = run_git(repo, ["config", "submodule.lib=core.active", "false"])?
+            let config = run_git(repo, ["config", "--local", "--list"])?
+            let before = run_git(repo, ["worktree", "list", "--porcelain"])?
+
+            assert build(repo, dir, base, [head.clone()])?.is_some()
+            assert run_git(std.path.join(dir, "lib"), ["rev-parse", "HEAD"])? == recorded
+            assert std.sys.Fs.read_text(std.path.join(dir, "lib/value"))? == "recorded\n"
+            remove(repo, dir)?
+            assert run_git(repo, ["config", "--local", "--list"])? == config
+            assert run_git(repo, ["worktree", "list", "--porcelain"])? == before
+            assert !(std.sys.Fs.exists(dir)?)
+        }
+    }
+}
