@@ -12,9 +12,10 @@ pub enum Base { DefaultBranch, Revision { name: str } }
 pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>, pub root: bool, pub changed: Option<Base>, pub args: Vec<str>, pub bare: bool }
 
 /// What the command line asks for. `Help` without a topic is about `dev` as a whole. `Setup` with
-/// `undo` is `dev cleanup`.
+/// `undo` is `dev cleanup`. `Verify` selects the verification set and, with `plan`, only prints its
+/// steps, as JSON when `json` is set.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Verify { full: bool, plan: bool, json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -78,7 +79,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     for word in words[1..words.len()] {
         if word == "--" { break }
         if word == "--help" {
-            if words[0] is "list" | "exec" | "status" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
+            if words[0] is "list" | "exec" | "status" | "verify" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
                 return .Help { topic: .Some(words[0].clone()) }
             }
             let projects: Vec<str> = []
@@ -116,12 +117,41 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         if words.len() == 2 && words[1] == "--json" { return .Status { json: true } }
         fail Usage { message: "status accepts only --json. Call: dev status --json" }
     }
+    if words[0] == "verify" { return parse_verify(words)? }
     if words[0] == "release" { return parse_release(words)? }
     if words[0] == "hook" { return parse_hook(words)? }
     if words[0] != "list" { return parse_call(words)? }
     if words.len() == 1 { return .List { json: false } }
     if words.len() == 2 && words[1] == "--json" { return .List { json: true } }
     fail Usage { message: "list accepts only --json. Call: dev list --json" }
+}
+
+/// Reads the words of `dev verify`. It accepts only --full, --plan and --json, in any order, each
+/// once; --json needs --plan.
+// @mara implements REQ-VERIFY
+// @mara implements REQ-VERIFY-PLAN
+fn parse_verify(words: Vec<str>) -> Request fails { Usage } {
+    let full = false
+    let plan = false
+    let json = false
+    for word in words[1..words.len()] {
+        if word == "--full" {
+            if full { fail Usage { message: "verify accepts --full only once. Call: dev verify --full" } }
+            full = true
+        } else if word == "--plan" {
+            if plan { fail Usage { message: "verify accepts --plan only once. Call: dev verify --plan" } }
+            plan = true
+        } else if word == "--json" {
+            if json { fail Usage { message: "verify accepts --json only once. Call: dev verify --plan --json" } }
+            json = true
+        } else {
+            fail Usage { message: "verify does not accept ${to_shell([word.clone()])}. It accepts only --full, --plan and --json, for example: dev verify --plan" }
+        }
+    }
+    if json && !plan {
+        fail Usage { message: "verify needs --plan with --json. Call: dev verify --plan --json" }
+    }
+    .Verify { full, plan, json }
 }
 
 /// Reads the words of `dev exec`. The first word that is no flag, or the one after `--`, starts the

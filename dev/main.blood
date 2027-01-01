@@ -54,6 +54,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("status") } => show(dev.help.status()),
                 .Help { topic: .Some("setup") } => show(dev.help.setup()),
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
+                .Help { topic: .Some("verify") } => show(dev.help.verify()),
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
                 .Help { topic: .Some("release") } => show(dev.help.release()),
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
@@ -198,6 +199,13 @@ pub fn main() -> u8 {
                     0
                 },
                 .HookSetup { undo, dry_run } => if undo { dev.hook.uninstall(dry_run)? } else { dev.hook.install(dry_run)? },
+                // @mara implements REQ-VERIFY
+                // @mara implements REQ-VERIFY-PLAN
+                .Verify { full, plan, json } => {
+                    let steps = dev.plan.verify(workspace()?, full)?
+                    if plan { show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) }) }
+                    else { dev.execute.run(steps)? }
+                },
                 .Plan { call, json } => {
                     let steps = planned(call)?
                     show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) })

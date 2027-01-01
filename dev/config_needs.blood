@@ -158,4 +158,16 @@ pub fn check_workspace_needs(workspace: dev.projects.Workspace, known_projects: 
             for variant in task.variants { let _ = follow_workspace(workspace, known_projects, [], mut done, StepKey { project: project_name.clone(), task: task.name.clone(), variant: .Some(variant.name.clone()) })? }
         }
     }
+    // @mara implements REQ-VERIFY-PLAN
+    if workspace.root_config is .Some(root) && root.verify is .Some(verify) {
+        let group = StepKey { project: .None, task: "verify", variant: .None }
+        for targets in [verify.checks.clone(), verify.additional.clone()] {
+            for need in targets {
+                let step = resolve_need(.None, need)
+                // Targeted calls can leave unrelated projects unloaded. Verification loads them all.
+                if step.project is .Some(p) && known_projects.contains(p) && config_of(workspace, step.project).is_none() { continue }
+                let _ = follow_workspace(workspace, known_projects, [group.clone()], mut done, step)?
+            }
+        }
+    }
 }

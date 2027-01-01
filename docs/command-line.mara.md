@@ -68,7 +68,7 @@ A root task runs in the repository root, and a project task runs in its project 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status`, `release` or `hook` is an error in `dev.toml`, even if this version of `dev` lacks that command.
+A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status`, `release`, `verify` or `hook` is an error in `dev.toml`, even if this version of `dev` lacks that command.
 
 ---
 
@@ -243,6 +243,46 @@ programs = ["cargo", "cargo-nextest", "zban", "mara"]
 `dev exec cargo test slots` runs `cargo test slots` in one shared slot, and `dev exec --exclusive cargo bench` runs it alone. The flags of `dev` stand before the command, and every word from the command on is passed unchanged. A `--` before the command is accepted.
 
 The command runs in the caller's directory with the caller's environment and the `[env]` of the machine's settings. It gets nothing from `dev.toml`, and needs none. Everything else is as for a queued task: order, wait limits, nested calls, signals, scopes and the exit status. It appears in `dev status` with that directory.
+
+---
+
+<a id="01MB9GH6CPMTFGDWR4BT4GNDPS"></a>
+
+### Run the repository's verification tasks
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-VERIFY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
+
+`dev verify` runs the tasks in `[verify].checks` from the root configuration. `dev verify --full` also runs those in `additional`. Both lists take the same entries as a root task's `needs`. Without `additional` the two calls are equivalent. Only the flag selects the full set, even in CI.
+
+```toml
+[verify]
+checks = ["check", "test"]
+additional = [{ task = "test", variant = "e2e" }]
+```
+
+If your repository already has a task named `verify`, rename it, update references to it and list its new name in `checks`.
+
+---
+
+<a id="01MB9GH6CPQ97KF9517YQ99FF1"></a>
+
+### Plan verification before starting any command
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-VERIFY-PLAN |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+
+Verification requires a nonempty `checks` list. Reject invalid references in either list before starting a command. Resolve the selected tasks together so that each shared prerequisite runs once. A failed task fails verification and prevents its dependents from starting.
+
+`dev verify --plan` and `dev verify --full --plan` show the same steps as execution and run none. Add `--json` to either plan to see the dependency graph.
 
 ## Decisions
 

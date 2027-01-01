@@ -82,12 +82,17 @@ pub struct Release {
     pub latest: bool = false,
 }
 
+/// Root tasks for standard verification and the extra tasks selected by --full.
+// @mara implements REQ-VERIFY
+@derive(std.Eq, std.Show)
+pub struct Verify { pub checks: Vec<Need>, pub additional: Vec<Need> }
+
 /// `root` is the absolute path of the directory that holds `dev.toml`. `setup` and `release` are
 /// `None` without their sections. Tasks are in the order of the file. `env` of each task and of `setup` starts
 /// with the variables of the top-level `[env]`, which `env` holds alone. `programs` are those of
 /// `[doctor]`. `refused` holds the first words of the commands that `[guard]` lists.
 @derive(std.Eq, std.Show)
-pub struct Config { pub root: str, pub exclude: Vec<str>, pub affected_by: Vec<str>, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command> }
+pub struct Config { pub root: str, pub exclude: Vec<str>, pub affected_by: Vec<str>, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command>, pub verify: Option<Verify> = .None }
 
 /// The settings of `variant` combined with those of its task.
 // @mara implements REQ-VARIANT-KEYS

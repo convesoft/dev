@@ -20,7 +20,6 @@ These calls replace the command names that repositories registered in `t3.json`:
 | `test:affected` | `dev test --variant affected` |
 | `test:regression` | `dev test --variant regression` |
 | `check:assumptions` | `dev check --variant assumptions` |
-| `verify:<name>` | `dev verify <name>` |
 | `benchmark:<name>` | `dev benchmark <name>` |
 
 ## Requirements
@@ -83,7 +82,7 @@ A task that has only variants must be run with one. Otherwise `dev` starts nothi
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
-For a task that has only variants, the first word before `--` names the variants, as `--variant` does. `dev verify cli` means `dev verify --variant cli`. The other words are arguments. An unknown name is an error.
+For a task that has only variants, the first word before `--` names the variants, as `--variant` does. `dev benchmark cli` means `dev benchmark --variant cli`. The other words are arguments. An unknown name is an error.
 
 For every other task, that word stays an argument, because a misspelled variant would otherwise reach the command without an error.
 

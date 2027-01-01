@@ -450,13 +450,19 @@ fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: V
         }
     }
     // @mara implements REQ-RELEASE-PUBLISH-TASKS
+    refuse_publish(workspace, steps)?
+    steps
+}
+
+/// Refuses a plan that would run a designated release publish task outside a release.
+// @mara implements REQ-RELEASE-PUBLISH-TASKS
+fn refuse_publish(workspace: dev.projects.Workspace, steps: Vec<Step>) fails { Refused } {
     for step in steps {
         if release_publish_task(workspace, step.project) is .Some(pub_task) && step.task == pub_task {
             let display = dev.config.step_label(step.project, step.task, step.variant)
             fail Refused { message: "$display runs only as part of a release. Preview with dev release plan or dev release publish --dry-run, or release with dev release publish" }
         }
     }
-    steps
 }
 
 /// Plans `targets` and all their transitive `needs` in `workspace`, pruning any `need` in `skip`
@@ -542,6 +548,38 @@ pub fn plan_changed(workspace: dev.projects.Workspace, call: dev.call.Call, base
         return Planned { steps: [], notes: ["no selected project changed since the commit $base_commit, so nothing runs"] }
     }
     Planned { steps: build_plan(workspace, call, kept, allow_fallback, base_commit)?, notes }
+}
+
+/// Plans `dev verify` from the root `[verify]` section: one root group named `verify` whose needs are
+/// `checks` and, when `full`, also `additional`. Every selected task is planned once through the
+/// ordinary planner, so shared needs run once and variants, projects and weights keep their rules.
+// @mara implements REQ-VERIFY
+// @mara implements REQ-VERIFY-PLAN
+// @mara enforces ADR-ONE-PLANNER
+pub fn verify(workspace: dev.projects.Workspace, full: bool) -> Vec<Step> fails { Refused } {
+    let .Some(root) = workspace.root_config else {
+        fail Refused { message: "dev verify needs a dev.toml at the repository root with a [verify] section. Add [verify] with checks = [\"check\", \"test\"] there." }
+    }
+    let .Some(sets) = root.verify else {
+        fail Refused { message: "dev.toml has no [verify] section. Add [verify] with checks = [\"check\", \"test\"] and, optionally, additional for dev verify --full." }
+    }
+    let needs = sets.checks.clone()
+    if full {
+        for need in sets.additional { needs.push(need.clone()) }
+    } else if !sets.additional.is_empty() {
+        // A release-only task can be hidden behind a group in the unselected list.
+        let _ = verify_group(workspace, root, sets.additional)?
+    }
+    verify_group(workspace, root, needs)?
+}
+
+fn verify_group(workspace: dev.projects.Workspace, root: dev.config.Config, needs: Vec<dev.config.Need>) -> Vec<Step> fails { Refused } {
+    let task = dev.config.Task { name: "verify", settings: dev.config.Settings { run: .None, extension: .None, args: [], env: [], cwd: .None, needs: .Some(needs.clone()), weight: .None }, variants: [] }
+    let steps: Vec<Step> = []
+    let _ = add(workspace, mut steps, .None, root, task, .None, [], true, "")?
+    // @mara implements REQ-RELEASE-PUBLISH-TASKS
+    refuse_publish(workspace, steps)?
+    steps
 }
 
 /// The step of `dev setup` or `dev cleanup`, which `name` tells apart. Without a main checkout the
