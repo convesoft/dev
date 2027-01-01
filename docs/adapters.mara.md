@@ -104,7 +104,7 @@ An installed program alone adds no task. If the program is missing, `dev doctor`
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-EXTENSION-INPUTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |

@@ -293,6 +293,19 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         }
         if first { if place is .Some(own) { own.say("started") } }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
+        // @mara implements REQ-EXTENSION-INPUTS
+        if first && step.describe {
+            let _ = dev.extension.describe(signals, step, start) catch {
+                dev.process.Stopped { signal } => {
+                    given.release()
+                    return (ended_by(dev.process.stopped_early(signal), false), .None)
+                }
+                dev.extension.InvalidDescription { .. } => {
+                    std.sys.Stdio.eprintln("dev: ignoring an invalid input description for ${dev.config.step_label(step.project, step.task, step.variant)}. Running the task.")
+                    .None
+                }
+            }
+        }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {

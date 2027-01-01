@@ -19,12 +19,13 @@ fn clean_all(paths: Vec<str>, allow_dot: bool) -> bool {
 
 /// Whether no output equals another or lies below another.
 fn separate(outputs: Vec<str>) -> bool {
-    let sorted = outputs.clone()
+    // With a trailing slash, "a-b" cannot sort between "a" and "a/b".
+    let sorted = ["$path/" for path in outputs]
     sorted.sort_by { a, b => std.text.cmp(a, b) }
     for i in 1..sorted.len() {
         let prior = sorted[i - 1]
         let here = sorted[i]
-        if here == prior || here.starts_with("$prior/") { return false }
+        if here.starts_with(prior) { return false }
     }
     true
 }
@@ -43,10 +44,9 @@ fn clear_output(root: str, rel: str) -> bool needs { std.sys.Fs } {
                 return false
             },
         }
-        if stat.kind is .Symlink { return false }
-        if last {
-            if stat.kind != .File { return false }
-        } else if stat.kind != .Dir {
+
+        if last { return stat.kind == .File }
+        if stat.kind != .Dir {
             return false
         }
     }

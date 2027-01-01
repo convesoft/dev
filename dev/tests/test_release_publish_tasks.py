@@ -155,9 +155,12 @@ class ReleasePublishTasksTest(DevTest):
     # @mara verifies REQ-RELEASE-PUBLISH-DRY-RUN
     # @mara verifies REQ-RELEASE-DEFAULTS
     # @mara verifies REQ-RELEASE-SECTION
+    # @mara verifies REQ-EXTENSION-INPUTS
     def test_plan_dry_run_order_overrides_and_direct_call_refusal(self):
         base, root, bare, tools, env = self.make_repo("plan-dry")
         log = base / "events.log"
+        # A release must never ask for a reusable description, even during a dry run.
+        make_exec(tools / "dev-fakeext.inputs-v1", f'#!/bin/sh\necho described >> "{log}"\n')
         make_exec(
             tools / "dev-fakeext",
             f"#!/bin/sh\n"

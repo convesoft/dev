@@ -35,11 +35,11 @@ extension = "x"
 
 class ExtensionTaskInputsTest(DevTest):
     def setUp(self):
-        self.root = os.path.realpath(self.dir.name)
+        self.root = pathlib.Path(self.dir.name).resolve() / self._testMethodName
         self.repo = pathlib.Path(self.root, "repo")
         self.tools = pathlib.Path(self.root, "tools")
         self.control = pathlib.Path(self.root, "control")
-        for folder in (self.repo / ".git", self.tools, self.control):
+        for folder in (self.repo, self.tools, self.control):
             folder.mkdir(parents=True)
         (self.repo / "dev.toml").write_text(TASKS)
         self.program(self.tools / "dev-x", TASK)
@@ -135,6 +135,10 @@ class ExtensionTaskInputsTest(DevTest):
             "tools": [MARKER + "x" * (1024 * 1024 + 1)],
         }
         invalid = [
+            ("missing inputs", '{"version":1}', 0),
+            ("duplicate version", '{"version":2,"version":1,"inputs":null}', 0),
+            ("extra field", '{"version":1,"inputs":null,"more":true}', 0),
+            ("trailing garbage", '{"version":1,"inputs":null}junk', 0),
             ("unknown version", json.dumps({"version": 2, "inputs": self.description()["inputs"]}), 0),
             ("malformed JSON", "{not json " + MARKER, 0),
             ("partial fields", json.dumps(partial), 0),
@@ -146,6 +150,12 @@ class ExtensionTaskInputsTest(DevTest):
             ("absolute output", json.dumps(self.description(outputs=["/outside/result"])), 0),
             ("blank output", json.dumps(self.description(outputs=[""])), 0),
             ("duplicate outputs", json.dumps(self.description(outputs=["out/a", "out/a"])), 0),
+            ("file ancestor with intervening name", json.dumps(self.description(outputs=["a", "a-b", "a/b"])), 0),
+            ("output names existing directory", json.dumps(self.description(outputs=["real"])), 0),
+            ("output below a regular file", json.dumps(self.description(outputs=["dev.toml/file"])), 0),
+            ("consumed path escapes checkout", json.dumps(self.description(consumes=["../obj"])), 0),
+            ("tree under .git", json.dumps(self.description(trees=[".git/objects"])), 0),
+            ("empty file component", json.dumps(self.description(files=["a//b"])), 0),
             ("overlapping outputs", json.dumps(self.description(outputs=["out/a", "out/a/b"])), 0),
             ("output crossing an existing symlink parent", json.dumps(self.description(outputs=["link/out"])), 0),
             ("output with a dangling symlink leaf", json.dumps(self.description(outputs=["dangling"])), 0),
