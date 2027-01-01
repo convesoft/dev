@@ -109,7 +109,7 @@ An installed program alone adds no task. If the program is missing, `dev doctor`
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
 
-To opt in, install an executable called `dev-NAME.inputs-v1` beside `dev-NAME`. For an ordinary extension task, `dev` checks for the helper only if the task's `PATH` gives one distinct executable path for `dev-NAME`. Repeated entries for that path count once. With multiple installations, a missing interpreter in the first can cause the system to run a later one, so `dev` skips the helper. Directory names on `PATH` need not be UTF-8.
+To opt in, install an executable called `dev-NAME.inputs-v1` beside `dev-NAME`. For an ordinary extension task, `dev` checks for the helper beside the extension on the task's `PATH`. Entries that lead to the same executable and the same helper count as one installation. With multiple installations, a missing interpreter in the first can cause the system to run a later one, so `dev` skips the helper. Directory names on `PATH` need not be UTF-8.
 
 `dev` never sends a probe to `dev-NAME` itself. Direct extension calls, previews, long-running tasks and release operations skip this protocol.
 
@@ -130,7 +130,7 @@ Return one JSON object on standard output. To decline, return `{"version":1,"inp
 - `consumes` names files produced by prerequisites that affect this task. `needs` alone only sets the order.
 - `outputs` names the regular files a successful run promises. Paths in all lists are relative to the repository root. Omit empty components, `.`, `..` and `.git`. Only `trees` accepts `.` as a path. Outputs cannot cross a symbolic link or overlap one another.
 
-A missing helper or a decline leaves the task unchanged. If a helper fails, exceeds five seconds, or returns an invalid, unsupported or oversized response (over 1 MiB), `dev` ignores the description and reports the problem without printing the response. A cancellation stops the call. A description alone never skips the task.
+A missing helper or a decline leaves the task unchanged. If the task directory is missing, `dev` reports only the directory error. If a helper fails, exceeds five seconds, or returns an invalid, unsupported or oversized response (over 1 MiB), `dev` ignores the description and reports the problem without printing the response. A cancellation stops the call. A description alone never skips the task.
 
 ## Decisions
 

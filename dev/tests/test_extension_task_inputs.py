@@ -70,6 +70,15 @@ class ExtensionTaskInputsTest(DevTest):
         inputs.update(changes)
         return {"version": 1, "inputs": inputs}
 
+    # @mara verifies REQ-EXTENSION-INPUTS
+    # @mara verifies REQ-TASK-CWD
+    def test_missing_task_directory_reports_only_the_directory_error(self):
+        (self.repo / "dev.toml").write_text(TASKS + 'cwd = "missing"\n')
+        env = {**os.environ, "PATH": f"{self.tools}:/usr/bin:/bin"}
+        ran = self.call("build", cwd=self.repo, env=env)
+        self.assertEqual(ran.returncode, 127)
+        self.assertEqual(ran.stderr, f"dev: the directory {self.repo / 'missing'} does not exist\n")
+
     def assert_case(self, reply, *, ignoring, helper_status=0, task_status=0):
         for file in (self.calls, self.task_log, self.events):
             file.unlink(missing_ok=True)

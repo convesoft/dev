@@ -23,6 +23,13 @@ POPULATED = {
 }
 DECLINE = {"version": 1, "inputs": None}
 
+PACK = 'format = 1\n[task.pack]\nextension = "hello"\n'
+DECLINING_HELPER = (
+    "#!/bin/sh\n"
+    "printf 'helper\\n' >> events\n"
+    "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n"
+)
+
 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -425,14 +432,7 @@ weight = "long_running"
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_pack_skips_a_helper_beside_an_unstartable_earlier_program(self):
-        root = self.make_repo(
-            "ext-inputs-unstartable-first",
-            """format = 1
-
-[task.pack]
-extension = "hello"
-""",
-        )
+        root = self.make_repo("ext-inputs-unstartable-first", PACK).resolve()
         first = root / "first"
         second = root / "second"
         self.make_ext(first, "hello", "#!/no/such/interpreter\n")
@@ -448,14 +448,7 @@ extension = "hello"
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_pack_skips_helpers_when_two_path_entries_have_the_extension(self):
-        root = self.make_repo(
-            "ext-inputs-two-programs",
-            """format = 1
-
-[task.pack]
-extension = "hello"
-""",
-        )
+        root = self.make_repo("ext-inputs-two-programs", PACK).resolve()
         first = root / "first"
         second = root / "second"
         for folder, name in ((first, "first"), (second, "second")):
@@ -471,27 +464,14 @@ extension = "hello"
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_pack_uses_the_helper_in_a_repeated_non_utf8_path_directory_once(self):
-        root = self.make_repo(
-            "ext-inputs-non-utf8-path",
-            """format = 1
-
-[task.pack]
-extension = "hello"
-""",
-        ).resolve()
+        root = self.make_repo("ext-inputs-non-utf8-path", PACK).resolve()
         folder = root / os.fsdecode(b"bin-\xff")
         self.make_ext(
             folder,
             "hello",
             "#!/bin/sh\nprintf 'task\\n' >> events\nprintf '%s' \"$PATH\" >> seen-path\n",
         )
-        self.make_ext(
-            folder,
-            "hello.inputs-v1",
-            "#!/bin/sh\n"
-            "printf 'helper\\n' >> events\n"
-            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n",
-        )
+        self.make_ext(folder, "hello.inputs-v1", DECLINING_HELPER)
         path = f"{folder}:{folder}:/usr/bin:/bin"
 
         ran = self.call("pack", cwd=root, env={**os.environ, "PATH": path})
@@ -502,25 +482,12 @@ extension = "hello"
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_pack_describes_once_through_aliases_of_the_same_installation(self):
-        root = self.make_repo(
-            "ext-inputs-path-alias",
-            """format = 1
-
-[task.pack]
-extension = "hello"
-""",
-        ).resolve()
+        root = self.make_repo("ext-inputs-path-alias", PACK).resolve()
         tools = root / "tools"
         alias = root / "alias"
         alias.symlink_to(tools, target_is_directory=True)
         self.make_ext(tools, "hello", "#!/bin/sh\nprintf 'task\\n' >> events\n")
-        self.make_ext(
-            tools,
-            "hello.inputs-v1",
-            "#!/bin/sh\n"
-            "printf 'helper\\n' >> events\n"
-            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n",
-        )
+        self.make_ext(tools, "hello.inputs-v1", DECLINING_HELPER)
         events = root / "events"
         for path in (f"{tools}:{alias}", f"{tools}:{tools}/", "tools:./tools"):
             with self.subTest(path=path):
@@ -531,20 +498,8 @@ extension = "hello"
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_pack_skips_all_helpers_when_path_entries_are_not_one_installation(self):
-        root = self.make_repo(
-            "ext-inputs-path-ambiguity",
-            """format = 1
-
-[task.pack]
-extension = "hello"
-""",
-        ).resolve()
+        root = self.make_repo("ext-inputs-path-ambiguity", PACK).resolve()
         events = root / "events"
-        helper = (
-            "#!/bin/sh\n"
-            "printf 'helper\\n' >> events\n"
-            "printf '%s\\n' '{\"version\":1,\"inputs\":null}'\n"
-        )
         for case in ("same-executable", "same-helper"):
             with self.subTest(case=case):
                 events.unlink(missing_ok=True)
@@ -555,11 +510,11 @@ extension = "hello"
                     second.mkdir()
                     (second / "dev-hello").symlink_to(program)
                     for folder in (first, second):
-                        self.make_ext(folder, "hello.inputs-v1", helper)
+                        self.make_ext(folder, "hello.inputs-v1", DECLINING_HELPER)
                 else:
                     for folder, name in ((first, "first"), (second, "second")):
                         self.make_ext(folder, "hello", f"#!/bin/sh\nprintf '{name}\\n' >> events\n")
-                    shared = self.make_ext(root / "shared", "helper", helper)
+                    shared = self.make_ext(root / "shared", "helper", DECLINING_HELPER)
                     for folder in (first, second):
                         (folder / "dev-hello.inputs-v1").symlink_to(shared)
                 path = f"{first}:{second}:/usr/bin:/bin"
