@@ -39,10 +39,11 @@ test "build makes one detached merge commit per reviewed order, even after its b
         let repo = std.path.join(root, "repo")
         new_repo(repo)?
         let base = commit_file(repo, "base.txt", "base\n", "base")?
+        let _ = run_git(repo, ["tag", "v0.1.0"])?
         let before = run_git(repo, ["worktree", "list", "--porcelain"])?
 
         let _ = run_git(repo, ["checkout", "-qb", "one"])?
-        let one = commit_file(repo, "one.txt", "one\n", "one")?
+        let one = commit_file(repo, "one.txt", "one\n", "feat: one")?
         // The branch moves after review, but the original ID must still be used.
         let _ = commit_file(repo, "one.txt", "moved\n", "moved")?
         let _ = run_git(repo, ["checkout", "-q", "main"])?
@@ -61,9 +62,9 @@ test "build makes one detached merge commit per reviewed order, even after its b
         assert !(std.sys.Fs.exists(dir_one)?)
 
         let _ = run_git(repo, ["checkout", "-qb", "two", base.clone()])?
-        let two = commit_file(repo, "two.txt", "two\n", "two")?
+        let two = commit_file(repo, "two.txt", "two\n", "feat: two")?
         let _ = run_git(repo, ["checkout", "-qb", "three", base.clone()])?
-        let three = commit_file(repo, "three.txt", "three\n", "three")?
+        let three = commit_file(repo, "three.txt", "three\n", "feat: three")?
         let _ = run_git(repo, ["checkout", "-q", "main"])?
 
         let dir_three = std.path.join(root, "candidate-three")
@@ -76,6 +77,14 @@ test "build makes one detached merge commit per reviewed order, even after its b
         assert std.sys.Fs.read_text(std.path.join(dir_three, "one.txt"))? == "one\n"
         assert std.sys.Fs.read_text(std.path.join(dir_three, "two.txt"))? == "two\n"
         assert std.sys.Fs.read_text(std.path.join(dir_three, "three.txt"))? == "three\n"
+
+        // Release notes must see each original change once and skip the merge itself.
+        let commits = dev.history.commits(dir_three, combined.commit, .Some("v0.1.0"))?
+        assert commits.len() == 3
+        let hashes = [entry.hash.clone() for entry in commits]
+        for id in [one.clone(), two.clone(), three.clone()] {
+            assert hashes.contains(run_git(repo, ["rev-parse", "--short=7", id.clone()])?)
+        }
 
         remove(repo, dir_three)?
         assert run_git(repo, ["worktree", "list", "--porcelain"])? == before

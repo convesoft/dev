@@ -90,7 +90,7 @@ Without `[setup] cleanup`, it says that there is nothing to do and succeeds. A `
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-MERGE-CANDIDATE |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
