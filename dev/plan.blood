@@ -449,6 +449,7 @@ fn build_plan(workspace: dev.projects.Workspace, call: dev.call.Call, targets: V
             }
         }
     }
+    // @mara implements REQ-RELEASE-PUBLISH-TASKS
     refuse_publish(workspace, steps)?
     steps
 }
@@ -570,6 +571,7 @@ pub fn verify(workspace: dev.projects.Workspace, full: bool) -> Vec<Step> fails 
     let task = dev.config.Task { name: "verify", settings: dev.config.Settings { run: .None, extension: .None, args: [], env: [], cwd: .None, needs: .Some(needs), weight: .None }, variants: [] }
     let steps: Vec<Step> = []
     let _ = add(workspace, mut steps, .None, root, task, .None, [], true, "")?
+    // @mara implements REQ-RELEASE-PUBLISH-TASKS
     refuse_publish(workspace, steps)?
     steps
 }

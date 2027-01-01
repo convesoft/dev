@@ -253,7 +253,7 @@ The command runs in the caller's directory with the caller's environment and the
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-VERIFY |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-ONE-COMMAND](product.mara.md#01MAT5N01P9XRN4A1CK1BQ97FY) |
 
@@ -276,7 +276,7 @@ If your repository already has a task named `verify`, rename it, update referenc
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-VERIFY-PLAN |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
