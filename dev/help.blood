@@ -17,6 +17,7 @@ pub fn general(docs: str) -> str {
       dev exec [--exclusive] COMMAND [ARGUMENT...]
       dev list [--json]
       dev status [--json]
+      dev verify [--full] [--plan] [--json]
       dev setup
       dev cleanup
       dev doctor
@@ -35,6 +36,11 @@ pub fn general(docs: str) -> str {
     dev NAME also runs the program dev-NAME, if no task has that name. It gets all words after NAME,
     also --plan and --help, and decides what they mean.
 
+    dev verify runs the tasks in [verify].checks of dev.toml, and --full also runs those in
+    [verify].additional. Only --full selects the full set, even in CI. It rejects an empty checks
+    list or an invalid reference in either list before starting a command. With --plan it prints
+    the steps and starts none; --json prints that plan as JSON and needs --plan.
+
     Everything after -- goes to the task unchanged. Every command accepts --help.
 
     With --plan, the call of a task prints the commands that it would run, and starts none of them.
@@ -51,6 +57,8 @@ pub fn general(docs: str) -> str {
 
     Examples:
       dev list
+      dev verify
+      dev verify --full --plan
       dev test
       dev test --project server
       dev test --changed --base main
@@ -107,6 +115,34 @@ pub fn status() -> str {
     Usage: dev status [--json]
 
     Example: dev status --json
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn verify() -> str {
+    """
+    Run the tasks in [verify].checks of dev.toml, and with --full those in [verify].additional too.
+
+    checks is required and nonempty. It holds the tasks that dev verify runs. additional holds the
+    tasks that only --full adds; without it, the two calls are equivalent. Both lists take the same
+    entries as needs of a root task, such as a task name or { task = "test", variant = "e2e" }.
+    Only --full selects the full set, even in CI.
+
+    dev verify rejects an invalid reference in either list before starting a command. It resolves
+    the selected tasks together, so each shared prerequisite runs once, and a failed task fails
+    verification and prevents its dependents from starting.
+
+    Usage: dev verify [--full] [--plan] [--json]
+
+      --full   Also run the tasks in [verify].additional
+      --plan   Print the steps that verification would run, and start none of them
+      --json   Print the plan as JSON; needs --plan
+
+    Examples:
+      dev verify
+      dev verify --full
+      dev verify --plan
+      dev verify --full --plan --json
     """
 }
 
