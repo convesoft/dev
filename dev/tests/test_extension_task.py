@@ -267,7 +267,7 @@ extension = "hold"
         tools = root / "tools"
         self.record(tools, "hello", log)
         self.record(tools, "hello", log, reply)
-        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+        env = {**os.environ, "PATH": f"{tools}:/usr/bin:/bin"}
         ran = self.call(*command, cwd=root, env=env, input=stdin)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         entries = self.calls(log)
@@ -388,7 +388,7 @@ weight = "long_running"
         main = base / "ext-inputs-skip-main"
         self.record(main, "hello", actual_log)
         self.record(main, "hello", helper_log, POPULATED)
-        env = {**os.environ, "PATH": f"{main}:{os.environ['PATH']}"}
+        env = {**os.environ, "PATH": f"{main}:/usr/bin:/bin"}
 
         preview = self.call("pack", "--plan", cwd=root, env=env)
         self.assertEqual((preview.returncode, preview.stderr), (0, ""))
@@ -417,7 +417,7 @@ weight = "long_running"
         late = base / "ext-inputs-skip-late"
         self.record(old, "hello", actual_log)
         self.record(late, "hello", helper_log, POPULATED)
-        legacy_env = {**os.environ, "PATH": f"{old}:{late}:{os.environ['PATH']}"}
+        legacy_env = {**os.environ, "PATH": f"{old}:{late}:/usr/bin:/bin"}
         legacy = self.call("legacy", cwd=root, env=legacy_env, input="")
         self.assertEqual((legacy.returncode, legacy.stderr), (0, ""))
         self.assertEqual(self.calls(helper_log), [])
@@ -506,7 +506,7 @@ extension = "hello"
         root = self.make_repo("describe-cancel", 'format = 1\n[task.pack]\nextension = "demo"\n')
         tools = root / "tools"
         env = queue_environment(root / "queue", "slots = 1\n")
-        env["PATH"] = f"{tools}:{env['PATH']}"
+        env["PATH"] = f"{tools}:/usr/bin:/bin"
         self.make_ext(tools, "demo", "#!/bin/sh\necho ran >> calls\n")
         helper = self.make_ext(tools, "demo.inputs-v1", "#!/bin/sh\necho ready > started\nexec sleep 12\n")
         with subprocess.Popen([self.dev, "pack"], cwd=root, env=env, stderr=subprocess.PIPE, text=True) as proc:

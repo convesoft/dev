@@ -26,3 +26,5 @@ On a shared prerequisite, `dev all --plan --json` made zero calls. `dev all` ran
 An unknown probe argument could start work on an old extension. A separate PATH search could select a different installation. The chosen helper sits beside the resolved executable. The runner validates the description and leaves reuse to dev-36ykbq.
 
 Review found that a missing interpreter can make the system try a later installation. Converting the executable path to UTF-8 also lost helpers in some directories. Three regression tests failed on 7fa5f03. The runner now skips helpers for distinct executable paths and preserves raw path bytes, including repeated entries. On 7423e0f, `PATH="/usr/bin:$PATH" dev checks` passed all 752 tests. Both Mara comparisons against f25ecd6 were complete. The shared prerequisite and five-second timeout counts stayed the same.
+
+The reviewer reproduced four test failures with unrelated dev-hello and dev-demo installations on PATH at 5024ff7. With the fixture search paths isolated, `dev checks` passed all 752 tests even with both names on the caller's PATH. No production code changed in this follow-up.
