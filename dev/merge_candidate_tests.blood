@@ -216,3 +216,58 @@ test "build refuses unreviewed history, non-IDs and conflicts without leaving wo
         assert !(std.sys.Fs.exists(conflict_dir)?)
     }
 }
+
+// @mara verifies REQ-MERGE-CANDIDATE
+test "build and remove refuse foreign worktrees and directories and repeated cleanup succeeds" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("merge-candidate-safety")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
+        let repo = std.path.join(root, "repo")
+        new_repo(repo)?
+        let base = commit_file(repo, "base.txt", "base\n", "base")?
+        let _ = run_git(repo, ["checkout", "-qb", "reviewed"])?
+        let reviewed = commit_file(repo, "reviewed.txt", "reviewed\n", "reviewed")?
+        let _ = run_git(repo, ["checkout", "-q", "main"])?
+
+        let linked = std.path.join(root, "linked")
+        let _ = run_git(repo, ["worktree", "add", "--quiet", "--detach", linked.clone(), base.clone()])?
+        let linked_head = run_git(linked, ["rev-parse", "HEAD"])?
+        std.sys.write_text(std.path.join(linked, "base.txt"), "dirty\n")?
+        let with_linked = run_git(repo, ["worktree", "list", "--porcelain"])?
+
+        let build_linked = build_message(repo, linked, base, [reviewed.clone()])
+        assert build_linked != "accepted" && !build_linked.is_empty()
+        let remove_linked = match (try remove(repo, linked)) {
+            .Ok(_) => "accepted",
+            .Err(e) => e.message.clone(),
+        }
+        assert remove_linked != "accepted" && !remove_linked.is_empty()
+        assert std.sys.Fs.read_text(std.path.join(linked, "base.txt"))? == "dirty\n"
+        assert run_git(linked, ["status", "--porcelain"])? == "M base.txt"
+        assert run_git(linked, ["rev-parse", "HEAD"])? == linked_head
+        assert run_git(repo, ["worktree", "list", "--porcelain"])? == with_linked
+
+        let ordinary = std.path.join(root, "ordinary")
+        std.sys.Fs.make_dir_all(ordinary)?
+        std.sys.write_text(std.path.join(ordinary, "sentinel.txt"), "keep\n")?
+        let build_ordinary = build_message(repo, ordinary, base, [reviewed.clone()])
+        assert build_ordinary != "accepted" && !build_ordinary.is_empty()
+        let remove_ordinary = match (try remove(repo, ordinary)) {
+            .Ok(_) => "accepted",
+            .Err(e) => e.message.clone(),
+        }
+        assert remove_ordinary != "accepted" && !remove_ordinary.is_empty()
+        assert std.sys.Fs.read_text(std.path.join(ordinary, "sentinel.txt"))? == "keep\n"
+        assert run_git(repo, ["worktree", "list", "--porcelain"])? == with_linked
+
+        let dir = std.path.join(root, "candidate")
+        let candidate = build(repo, dir, base, [reviewed.clone()])?
+        assert candidate.is_some()
+        remove(repo, dir)?
+        assert !(std.sys.Fs.exists(dir)?)
+        remove(repo, dir)?
+        assert !(std.sys.Fs.exists(dir)?)
+        assert run_git(repo, ["worktree", "list", "--porcelain"])? == with_linked
+    }
+}
