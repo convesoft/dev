@@ -1,0 +1,251 @@
+/// Merges reviewed commits into one commit, in a worktree of its own.
+namespace dev.merge_candidate
+
+/// The merge commit that the worktree has checked out.
+pub struct Candidate { pub commit: str }
+
+/// There is no candidate, or its worktree is still there. `message` says why.
+pub struct Refused { pub message: str }
+
+/// A reviewed commit, and its only parent, which the base contains.
+struct Submission { commit: str, parent: str }
+
+/// Why the worktree is locked. It marks the worktrees that `remove` may delete, and the lock keeps
+/// `git worktree prune` away from them.
+const REASON: str = "dev merge candidate"
+
+/// Neither hooks nor settings of the repository may do more than the merge or leave a part of the
+/// files out, and no process may go on in the background.
+const OPTIONS: [str; 9] = [
+    "advice.graftFileDeprecated=false", "core.hooksPath=/dev/null", "core.fsmonitor=false", "core.sparseCheckout=false", "gc.auto=0",
+    "maintenance.auto=false", "rerere.enabled=false", "submodule.recurse=false", "submodule.active=.",
+]
+
+/// What `git` prints. It looks for the repository in `dir` and above, but not above `dir` if `own`.
+/// A worktree that lost its `.git` must not lead to a checkout around it.
+fn ask(dir: str, own: bool, words: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let all: Vec<str> = []
+    for option in OPTIONS {
+        all.push("-c")
+        all.push(option.clone())
+    }
+    for word in words { all.push(word.clone()) }
+    let extra: Vec<(str, str)> = [
+        ("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS", ""), ("LC_ALL", "C"),
+    ]
+    if own { extra.push(("GIT_CEILING_DIRECTORIES", std.path.parent(dir) ?? "/")) }
+    dev.checkout.answer_with(dir, all, extra)?.out
+}
+
+/// The same as text without the spaces around it.
+fn line(dir: str, own: bool, words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    std.text.from_utf8_lossy(ask(dir, own, words)?).trim()
+}
+
+/// Fails unless `id` is the full ID of a commit in `repo`.
+fn check_commit(repo: str, id: str) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let full = id.len() == 40 || id.len() == 64
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { full = false }
+    }
+    if !full { fail dev.checkout.Refused { message: "$id is not a full commit ID" } }
+    // A tag object has a full ID too, but leads to another one.
+    let found = line(repo, false, ["rev-parse", "--verify", "--end-of-options", "$id^{commit}"]) catch {
+        dev.checkout.Refused { message } => fail dev.checkout.Refused { message: "cannot find the commit $id: $message" },
+    }
+    if found != id { fail dev.checkout.Refused { message: "$id is not the full ID of a commit" } }
+}
+
+/// The submissions that `base` does not contain, each once.
+fn pending(repo: str, base: str, submissions: Vec<str>) -> Vec<Submission> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    check_commit(repo, base)?
+    let out: Vec<Submission> = []
+    let seen: Vec<str> = []
+    for id in submissions {
+        check_commit(repo, id)?
+        if seen.contains(id) { continue }
+        seen.push(id.clone())
+        // Each line has a commit that the base lacks, and its parents. Two lines are enough to refuse.
+        let lines = line(repo, false, ["rev-list", "--parents", "--max-count=2", id.clone(), "^$base", "--"])?.lines()
+        if lines.is_empty() { continue }
+        if lines.len() > 1 {
+            let other = lines[1].split(" ")[0].clone()
+            fail dev.checkout.Refused { message: "the submission $id also brings the commit $other, which the base $base does not contain" }
+        }
+        let ids = lines[0].split(" ")
+        if ids.len() != 2 { fail dev.checkout.Refused { message: "the submission $id must have one parent, but it has ${ids.len() - 1}" } }
+        out.push(Submission { commit: id.clone(), parent: ids[1].clone() })
+    }
+    out
+}
+
+/// The path of `dir` as Git lists it, which has no links above the last name.
+fn place(dir: str) -> str needs { std.sys.Fs } fails { dev.checkout.Refused } {
+    if !dir.starts_with("/") || dir == "/" || std.path.normalize(dir) != dir {
+        fail dev.checkout.Refused { message: "the path of a merge candidate must be absolute and without . or .. or a slash at the end: $dir" }
+    }
+    let parent = std.path.parent(dir) ?? "/"
+    let name = std.path.relative(parent, dir)
+    // Without the directory above it, the worktree is gone, but Git can still list it.
+    std.path.join(std.sys.Fs.resolve(parent) ?? parent, name)
+}
+
+/// Why the worktree at `dir` is locked, or an empty text if it is not. `None` if Git lists none there.
+fn lock_of(repo: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let here = false
+    let found: Option<str> = .None
+    for raw in dev.checkout.fields(ask(repo, false, ["worktree", "list", "--porcelain", "-z"])?) {
+        let field = std.text.from_utf8_lossy(raw)
+        if field.starts_with("worktree ") {
+            here = raw == std.bytes.of_str("worktree $dir")
+            if here { found = .Some("") }
+        } else if here && field.starts_with("locked ") {
+            found = .Some(field["locked ".len()..field.len()].clone())
+        }
+    }
+    found
+}
+
+/// The paths without a merged version in the index of the worktree.
+fn conflicts(dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let out: Vec<str> = []
+    for raw in dev.checkout.fields(ask(dir, true, ["ls-files", "--unmerged", "-z"])?) {
+        let entry = std.text.from_utf8_lossy(raw)
+        let at = entry.find("\t") catch { NotFound { .. } => continue }
+        let path = entry[at + 1..entry.len()].clone()
+        // One path has an entry for each side.
+        if !out.contains(path) { out.push(path) }
+    }
+    out
+}
+
+/// Checks out the submodules at the revisions that the worktree records. It never runs
+/// `submodule init`, because that writes into the configuration that all worktrees share.
+fn check_out_submodules(repo: str, dir: str) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let link = std.bytes.of_str("160000 ")
+    let any = false
+    for entry in dev.checkout.fields(ask(dir, true, ["ls-files", "--stage", "-z"])?) {
+        if entry.len() > link.len() && entry.slice(0, link.len()) == link { any = true }
+    }
+    if !any { return }
+    let words = dev.history.options(repo)
+    // The shared configuration can switch a submodule off. Without names, `status` below says what is wrong.
+    let names = ask(dir, true, ["config", "--file", ".gitmodules", "--name-only", "-z", "--get-regexp", "^submodule\\..*\\.path$"]) catch { dev.checkout.Refused { .. } => [] }
+    for raw in dev.checkout.fields(names) {
+        let key = std.text.from_utf8_lossy(raw)
+        words.push("-c")
+        words.push("${key[0..key.len() - ".path".len()]}.active=true")
+    }
+    let update = words.clone()
+    for word in ["submodule", "--quiet", "update", "--checkout", "--recursive"] { update.push(word.clone()) }
+    let _ = ask(dir, true, update)?
+    for word in ["submodule", "status", "--recursive"] { words.push(word.clone()) }
+    for state in std.text.from_utf8_lossy(ask(dir, true, words)?).lines() {
+        // Git starts the line with another character if the revision is not the recorded one.
+        if !state.starts_with(" ") { fail dev.checkout.Refused { message: "cannot check out the recorded revision of a submodule: $state" } }
+    }
+}
+
+/// Merges `submissions` in the new worktree at `dir`, and checks the result out there.
+fn assemble(repo: str, dir: str, base: str, submissions: Vec<Submission>) -> str needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let _ = ask(repo, false, ["worktree", "add", "--quiet", "--detach", "--no-checkout", "--lock", "--reason", REASON.clone(), "--", dir.clone(), base.clone()])?
+    // The index is enough to merge. Files come at the end, so none can look changed before that.
+    let _ = ask(dir, true, ["read-tree", base.clone()])?
+    let parents: Vec<str> = ["-p", base.clone()]
+    for submission in submissions {
+        // The only parent is the merge base, so applying the change is the same as merging the commit.
+        // Git's own octopus merge neither follows renames nor names every conflict.
+        let _ = ask(dir, true, ["cherry-pick", "--no-commit", "--strategy=ort", submission.commit.clone()]) catch {
+            dev.checkout.Refused { message } => {
+                let paths = conflicts(dir)?
+                if paths.is_empty() { fail dev.checkout.Refused { message: "cannot merge ${submission.commit}: $message" } }
+                fail dev.checkout.Refused { message: "${submission.commit} conflicts with the base or an earlier submission in ${std.text.join(paths, ", ")}" }
+            },
+        }
+        parents.push("-p")
+        parents.push(submission.commit.clone())
+    }
+    let noun = if submissions.len() == 1 { "commit" } else { "commits" }
+    let words: Vec<str> = ["commit-tree", line(dir, true, ["write-tree"])?, "-m", "chore: merge ${submissions.len()} reviewed $noun"]
+    for word in parents { words.push(word.clone()) }
+    let commit = line(dir, true, words)?
+    let _ = ask(dir, true, ["reset", "--quiet", "--hard", commit.clone()])?
+    check_out_submodules(repo, dir)?
+    commit
+}
+
+/// Removes the worktree at `dir` with everything in it, if Git lists it as a merge candidate.
+fn discard(repo: str, dir: str) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    // Twice, because the worktree is locked.
+    if lock_of(repo, dir)? == .Some(REASON) { let _ = ask(repo, false, ["worktree", "remove", "--force", "--force", "--", dir.clone()])? }
+}
+
+/// Removes what a failed `build` left at `dir`, which it created itself.
+fn clean(repo: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let why: Option<str> = .None
+    discard(repo, dir) catch { dev.checkout.Refused { message } => { why = .Some(message) } }
+    try {
+        // Git can fail before it knows the worktree.
+        if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+    } catch { std.sys.IoError { path, kind } => { why = .Some("$path: $kind") } }
+    why
+}
+
+/// Builds one merge commit in a new detached worktree at `dir`, an absolute path where nothing exists.
+/// Its parents are `base` and then those of `submissions` that `base` lacks, in their order. All are
+/// full commit IDs. `None` if nothing is left to merge, and then there is no worktree. The caller
+/// removes the worktree with `remove`. After a failure, `build` has removed it.
+// @mara implements REQ-MERGE-CANDIDATE
+pub fn build(repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<Candidate> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    try {
+        let at = place(dir)?
+        let left = pending(repo, base, submissions)?
+        if left.is_empty() { return .None }
+        // This fails if anything is there, so all that is removed later is from this call.
+        std.sys.Fs.create_dir(at)?
+        let listed = lock_of(repo, at) catch {
+            dev.checkout.Refused { message } => {
+                std.sys.Fs.remove_tree(at)?
+                fail dev.checkout.Refused { message }
+            },
+        }
+        if listed.is_some() {
+            std.sys.Fs.remove_tree(at)?
+            fail dev.checkout.Refused { message: "Git still lists a worktree at $at, which is gone" }
+        }
+        let commit = assemble(repo, at, base, left) catch {
+            dev.checkout.Refused { message } => {
+                if clean(repo, at) is .Some(why) { fail dev.checkout.Refused { message: "$message. Also, cannot remove the worktree $at: $why" } }
+                fail dev.checkout.Refused { message }
+            },
+        }
+        .Some(Candidate { commit })
+    } catch {
+        dev.checkout.Refused { message } => fail Refused { message: "cannot build the merge candidate: $message" },
+        std.sys.IoError { path, kind } => fail Refused { message: "cannot build the merge candidate: $path: $kind" },
+    }
+}
+
+/// Removes the worktree that `build` made at `dir`, also if its files are gone or changed. It refuses
+/// any other worktree or directory, and does nothing if there is neither.
+// @mara implements REQ-MERGE-CANDIDATE
+pub fn remove(repo: str, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    try {
+        let at = place(dir)?
+        match lock_of(repo, at)? {
+            .Some(reason) if reason == REASON => discard(repo, at)?,
+            .Some(_) => fail dev.checkout.Refused { message: "the worktree at $at is not a merge candidate" },
+            .None => if std.sys.Fs.exists(at)? { fail dev.checkout.Refused { message: "$at is not a worktree of $repo" } },
+        }
+    } catch {
+        dev.checkout.Refused { message } => fail Refused { message: "cannot remove the merge candidate: $message" },
+        std.sys.IoError { path, kind } => fail Refused { message: "cannot remove the merge candidate: $path: $kind" },
+    }
+}
