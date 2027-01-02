@@ -12,7 +12,8 @@ import time
 import unittest
 
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
-QUIET = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main")
+# Git would otherwise tidy up in the background after a commit, while a test compares files.
+QUIET = ("-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main")
 
 
 def git(*words, cwd="."):

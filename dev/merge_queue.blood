@@ -1,0 +1,249 @@
+/// The merge queue that all worktrees of a clone share. Like the queue for slots, it has no service.
+///
+/// - Each `dev merge` has one ticket, a file `SEQUENCE-PID` that it holds as `dev.queue` describes. The
+///   first line is the submission. Every other one is an event, which the publisher or the call itself
+///   adds under the lock of the queue.
+/// - The live ticket with the lowest number and no result belongs to the publisher. If that call ends, the
+///   next one is the lowest. A new ticket always gets a higher number than every live one.
+/// - A ticket is in a batch while the publisher that took it lives and has given no other answer. So a
+///   publisher that ends, however it does, frees its batch.
+namespace dev.merge_queue
+
+/// A commit to merge. `target` stands for the branch and its address, which can hold credentials.
+@derive(std.Eq, std.Show, std.Json)
+struct Submission { commit: str, checkout: str, branch: str, remote: str, target: str }
+
+@derive(std.Json)
+struct Event { kind: str, value: str }
+
+/// What became of a submission. `Published` names the merge commit, and `Failed` has the message for the user.
+@derive(std.Eq, std.Show)
+enum Answer { Published { id: str }, Contained, Failed { why: str } }
+
+/// The ticket of a live call. `taker` is the ticket of the call that took it into a batch, `candidates` are
+/// the merge commits that somebody tried to publish with it, and `is_alone` forbids a batch with others.
+@derive(std.Eq, std.Show)
+struct Entry { name: str, sequence: u64, pid: u64, submission: Submission, since: std.time.Timestamp, taker: Option<str>, candidates: Vec<str>, is_alone: bool, answer: Option<Answer> }
+
+/// One event is small, so a larger file is none of ours.
+const TICKET_MAX: u64 = 1_048_576
+
+/// The queue of the clone that `root` belongs to.
+fn directory(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { dev.queue.Unavailable } {
+    let base = dev.queue.runtime_dir("merge")?
+    try {
+        let common = std.sys.Fs.resolve(dev.checkout.path_of(root, "--git-common-dir")?)?
+        std.path.join(base, std.enc.hex_32(std.hash.blake3(std.bytes.of_str(common))))
+    } catch {
+        dev.checkout.Refused { message } => fail dev.queue.Unavailable { why: message },
+        std.Malformed { .. } => fail dev.queue.Unavailable { why: "the path of the Git directory is not valid UTF-8" },
+        std.sys.IoError { path, kind } => fail dev.queue.Unavailable { why: "$path: $kind" },
+    }
+}
+
+/// What the text of a ticket says, or `None` if it is none. A line that is not complete does not count.
+fn decode(text: str, name: str, sequence: u64, pid: u64, since: std.time.Timestamp) -> Option<Entry> {
+    let lines = text.split("\n")
+    // What follows the last line break is empty or not complete.
+    if lines.len() < 2 { return .None }
+    let first: Option<Submission> = try std.json.decode<Submission>(lines[0])
+    let .Some(submission) = first else { return .None }
+    let entry = Entry { name: name.clone(), sequence, pid, submission, since, taker: .None, candidates: [], is_alone: false, answer: .None }
+    for i in 1..lines.len() - 1 {
+        let read: Option<Event> = try std.json.decode<Event>(lines[i])
+        let .Some(event) = read else { continue }
+        match event.kind {
+            "taken" => entry.taker = .Some(event.value.clone()),
+            "candidate" => entry.candidates.push(event.value.clone()),
+            "alone" => {
+                entry.taker = .None
+                entry.is_alone = true
+            }
+            "published" => entry.answer = .Some(.Published { id: event.value.clone() }),
+            "contained" => entry.answer = .Some(.Contained),
+            "failed" => entry.answer = .Some(.Failed { why: event.value.clone() }),
+            _ => (),
+        }
+    }
+    .Some(entry)
+}
+
+/// The same for the open `file`.
+fn read_ticket(file: std.os.Fd, name: str, sequence: u64, pid: u64) -> Entry needs { std.sys.Fs } fails { std.sys.IoError } {
+    let content = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, TICKET_MAX, mut content)?
+    let text: str = std.text.from_utf8_slice(content.view_range(0, content.len())) ?? ""
+    let found = decode(text, name, sequence, pid, std.sys.Fs.stat_fd(file)?.modified)
+    let .Some(entry) = found else { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    entry
+}
+
+/// The tickets of live calls in a queue, in the order of arrival, and why one of them is missing, if one is.
+struct Scan { entries: Vec<Entry>, unreadable: Option<str> }
+
+/// The live tickets in `dir`. One that cannot be read could be the first, so nobody in the queue may ignore it.
+fn read(dir: str, sweep: bool) -> Vec<Entry> needs { std.sys.Fs } fails { dev.queue.Unavailable } {
+    let found = scan(dir, sweep)?
+    if found.unreadable is .Some(why) { fail dev.queue.Unavailable { why: why.clone() } }
+    found.entries
+}
+
+/// Reads the tickets in `dir`. With `sweep`, which needs the lock of the queue, it deletes those of dead calls.
+fn scan(dir: str, sweep: bool) -> Scan needs { std.sys.Fs } fails { dev.queue.Unavailable } {
+    let out: Vec<Entry> = []
+    let unreadable: Option<str> = .None
+    let items = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Scan { entries: [], unreadable: .None },
+        std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $dir: $kind" },
+    }
+    for item in items {
+        let path = std.path.join(dir, item.name)
+        let numbers = dev.queue.numbers_of(item.name)
+        let .Some((sequence, pid)) = numbers else {
+            if sweep && item.name.starts_with(".new-") { dev.queue.remove(path) }
+            continue
+        }
+        try {
+            let file = std.sys.Fs.open(path, .ReadNonBlock)?
+            defer { std.sys.Fs.close_quiet(move file) }
+            if dev.queue.is_held(file)? { out.push(read_ticket(file, item.name, sequence, pid)?) } else if sweep { dev.queue.remove(path) }
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            std.sys.IoError { kind, .. } => { unreadable = .Some("cannot read $path: $kind") }
+        }
+    }
+    out.sort_by { a, b => a.sequence.cmp(b.sequence) }
+    // A call that is gone holds nobody.
+    let names = [entry.name.clone() for entry in out]
+    for i in 0..out.len() { if out[i].taker is .Some(taker) && !names.contains(taker) { out[i].taker = .None } }
+    Scan { entries: out, unreadable }
+}
+
+fn find(entries: Vec<Entry>, name: str) -> Option<Entry> {
+    for entry in entries { if entry.name == name { return .Some(entry.clone()) } }
+    .None
+}
+
+/// Those without a result. The first one publishes.
+fn open(entries: Vec<Entry>) -> Vec<Entry> { entries.filter { entry => entry.answer.is_none() } }
+
+/// The entries that the publisher `own` can take with its own, if the remote lacks them.
+fn partners(entries: Vec<Entry>, own: Entry) -> Vec<Entry> {
+    if own.is_alone { return [] }
+    open(entries).filter { entry => entry.name != own.name && !entry.is_alone && entry.submission.target == own.submission.target }
+}
+
+/// Adds `submission` at the end of the queue in `dir`.
+// @mara implements REQ-MERGE-QUEUE
+fn join(dir: str, submission: Submission) -> dev.queue.Ticket needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let last: u64 = 0
+    for entry in read(dir, true)? { last = std.num.max(last, entry.sequence) }
+    let sequence = dev.queue.number_after(last)
+    dev.queue.create_held(dir, "$sequence-${dev.process.Libc.getpid()}", sequence, "${std.json.encode(submission)}\n") catch {
+        std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot write to $dir: $kind" },
+    }
+}
+
+/// Adds an event to the ticket `name`. The caller holds the lock. It starts a line of its own, in case that
+/// an earlier one is not complete. A ticket that is gone needs none.
+fn add(dir: str, name: str, event: Event) needs { std.sys.Fs } fails { dev.queue.Unavailable } {
+    let path = std.path.join(dir, name)
+    try {
+        // Unlike `.Append`, this creates no file.
+        let file = std.sys.Fs.open(path, .ReadWrite) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return,
+            _ => ?,
+        }
+        defer { std.sys.Fs.close_quiet(move file) }
+        let line = std.bytes.of_str("\n${std.json.encode(event)}\n")
+        let count = std.sys.Fs.write_at(file, std.sys.Fs.stat_fd(file)?.len, line)?
+        if count != line.len() { fail dev.queue.Unavailable { why: "cannot write all of $path" } }
+    } catch {
+        std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot write $path: $kind" },
+        _ => ?,
+    }
+}
+
+/// Adds the same event to all of `names`.
+fn tell(dir: str, names: Vec<str>, event: Event) needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    for name in names { add(dir, name, event)? }
+}
+
+/// The event that gives a submission `answer`.
+fn event_of(answer: Answer) -> Event {
+    match answer {
+        .Published { id } => Event { kind: "published", value: id.clone() },
+        .Contained => Event { kind: "contained", value: "" },
+        .Failed { why } => Event { kind: "failed", value: why.clone() },
+    }
+}
+
+/// The ticket `name` if it is its turn to publish. A look without the lock can mix two moments: the publisher
+/// can write an answer and leave in between.
+// @mara implements REQ-MERGE-RECOVERY
+fn turn(dir: str, name: str) -> Option<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let waiting = open(read(dir, true)?)
+    if !waiting.is_empty() && waiting[0].name == name { .Some(waiting[0].clone()) } else { .None }
+}
+
+/// Takes those of `names` that still wait into the batch of `own`, and returns the batch in order.
+// @mara implements REQ-MERGE-QUEUE
+fn take(dir: str, own: str, names: Vec<str>) -> Vec<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let batch: Vec<Entry> = []
+    let entries = read(dir, true)?
+    // Somebody can delete files. Without its own commit, the batch would say nothing about it.
+    if find(entries, own).is_none() { fail lost(dir, own) }
+    for entry in entries {
+        if entry.name != own && !names.contains(entry.name) { continue }
+        add(dir, entry.name, Event { kind: "taken", value: own.clone() })?
+        batch.push(entry.clone())
+    }
+    batch
+}
+
+/// Takes `ticket` out of the queue, and returns what it said at the end.
+// @mara implements REQ-MERGE-RECOVERY
+fn leave(dir: str, move ticket: dev.queue.Ticket) -> Option<Entry> needs { std.sys.Fs, dev.process.Libc } {
+    let name = ticket.name.clone()
+    // Under the lock, no publisher can take the commit after this look. The ticket goes in any case.
+    let mutex = dev.queue.lock(dir) catch {
+        dev.queue.Unavailable { .. } => {
+            ticket.release()
+            return .None
+        },
+    }
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    // It also deletes the ticket of a killed call, because this can be the last one.
+    let entries: Vec<Entry> = read(dir, true) ?? []
+    ticket.release()
+    find(entries, name)
+}
+
+fn lost(dir: str, name: str) -> dev.queue.Unavailable { dev.queue.Unavailable { why: "the ticket $name in $dir disappeared" } }
+
+/// The entries of every clone on this machine that have no result yet, and why some are missing. It takes no lock.
+// @mara implements REQ-STATUS
+fn all() -> (Vec<Entry>, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { dev.queue.Unavailable } {
+    let base = dev.queue.runtime_dir("merge")?
+    let out: Vec<Entry> = []
+    let problems: Vec<str> = []
+    let items = std.sys.Fs.list(base) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return ([], []),
+        std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $base: $kind" },
+    }
+    for item in items {
+        // The queue of one clone must not hide those of the others.
+        let found = scan(std.path.join(base, item.name), false) catch { dev.queue.Unavailable { why } => Scan { entries: [], unreadable: .Some(why) } }
+        if found.unreadable is .Some(why) { problems.push(why.clone()) }
+        for entry in open(found.entries) { out.push(entry.clone()) }
+    }
+    (out, problems)
+}

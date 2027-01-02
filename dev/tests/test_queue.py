@@ -152,7 +152,7 @@ class Queue(DevTest):
         """Starts `command`, or the task `held`. In the files `started` and `ended`, it is `name`."""
         command = command or (self.dev, "held")
         environment = {**self.environment, "NAME": name}
-        process = subprocess.Popen(command, env=environment, start_new_session=True, stderr=subprocess.PIPE, text=True, **options)
+        process = subprocess.Popen(command, env=environment, start_new_session=True, text=True, **{"stderr": subprocess.PIPE, **options})
         self.addCleanup(process.communicate)
         self.addCleanup(self.stop, process.pid)
         return process
@@ -196,10 +196,15 @@ class Queue(DevTest):
         self.until_started("first")
         second = self.begin("second")
         self.until_queued(2)
-        third = self.begin("third")
+        said = pathlib.Path(self.root, "said")
+        with said.open("w") as file:
+            third = self.begin("third", stderr=file)
         self.until_queued(3)
         alone = self.begin("alone", self.dev, "measure")
         self.until_queued(4)
+        # A waiting call looks at the queue only now and then, and could miss a state that ends at once.
+        behind = "dev: waiting for a slot, position 3 in the queue, behind an exclusive command"
+        self.until(lambda: behind in said.read_text().splitlines(), "the third call does not say its new place")
         self.assertEqual(self.tickets(), ["R S", "W S", "W S", "W X"])
         self.finish(first, "first")
         self.until_started("first", "alone")
@@ -210,9 +215,7 @@ class Queue(DevTest):
         self.finish(third, "third")
         self.assertEqual(self.tickets(), [])
         self.assertEqual(scoped(alone.stderr.read()), "dev: exclusive: waiting for 1 running command to finish\n")
-        said = third.stderr.read().splitlines()
-        self.assertEqual(said[0], "dev: waiting for a slot, position 2 in the queue")
-        self.assertIn("dev: waiting for a slot, position 3 in the queue, behind an exclusive command", said)
+        self.assertEqual(said.read_text().splitlines()[0], "dev: waiting for a slot, position 2 in the queue")
 
     # @mara verifies REQ-QUEUE-ORDER
     # @mara verifies REQ-MACHINE-LIMITS
@@ -570,6 +573,7 @@ class Queue(DevTest):
             "slots": 1,
             "running": [{"pid": first.pid, **job, "checkout": self.root}],
             "waiting": [{"pid": waiting.pid, **job, "checkout": str(other)}],
+            "merges": [],
         }
         self.assertEqual(shown, expected)
         text = self.run_dev("status").stdout

@@ -1,0 +1,61 @@
+namespace dev.merge_queue
+
+fn submission(target: str) -> Submission { Submission { commit: "c", checkout: "/repo", branch: "main", remote: "origin", target: target.clone() } }
+
+fn ticket(sequence: u64, target: str, events: str) -> Entry fails { std.sys.IoError } {
+    let found = decode("${std.json.encode(submission(target))}\n$events", "$sequence-1", sequence, 1, std.time.Timestamp { ns: 0 })
+    let .Some(entry) = found else { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    entry
+}
+
+// @mara verifies REQ-MERGE-RECOVERY
+test "a line that is not complete does not count and hides no later one" {
+    let torn = ticket(1, "t", "\n{\"kind\":\"published\",\"value\":\"abc\"}")?
+    assert torn.answer == .None
+    let later = ticket(1, "t", "\n{\"kind\":\"publ\n{\"kind\":\"published\",\"value\":\"abc\"}\n")?
+    assert later.answer == .Some(.Published { id: "abc" })
+    assert decode("{", "1-1", 1, 1, std.time.Timestamp { ns: 0 }) == .None
+}
+
+// @mara verifies REQ-MERGE-QUEUE
+test "a batch has only open tickets for the same branch that need not be alone" {
+    let own = ticket(1, "t", "")?
+    let alone = ticket(3, "t", "{\"kind\":\"taken\",\"value\":\"1-1\"}\n{\"kind\":\"alone\",\"value\":\"\"}\n")?
+    assert alone.taker == .None
+    let all: Vec<Entry> = [own.clone(), ticket(2, "other", "")?, alone.clone(), ticket(4, "t", "{\"kind\":\"contained\",\"value\":\"\"}\n")?, ticket(5, "t", "")?]
+    assert [entry.sequence for entry in partners(all, own)] == [5]
+    assert partners(all, alone).is_empty()
+}
+
+// @mara verifies REQ-MERGE-RECOVERY
+test "a turn comes with what the publisher wrote before it left" {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("merge-queue")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.path.join(temp.path(), "queue")
+        let first = join(dir, submission("t"))?
+        let second = join(dir, submission("t")) catch {
+            dev.queue.Unavailable { why } => {
+                first.release()
+                fail dev.queue.Unavailable { why }
+            },
+        }
+        // The tickets have to go before an assertion can end the test.
+        let (one, two) = (first.name.clone(), second.name.clone())
+        let early: Option<Option<Entry>> = try turn(dir, two)
+        let batch: Vec<Entry> = take(dir, one, [two.clone()]) ?? []
+        for (kind, value) in [("candidate", "abc"), ("alone", "")] { tell(dir, [two.clone()], Event { kind: kind.clone(), value: value.clone() }) ?? () }
+        let _ = leave(dir, first)
+        let now: Option<Option<Entry>> = try turn(dir, two)
+        tell(dir, [two.clone()], event_of(.Failed { why: "no" })) ?? ()
+        let after: Option<Option<Entry>> = try turn(dir, two)
+        let last = leave(dir, second)
+        assert early == .Some(.None)
+        assert batch.len() == 2
+        assert now is .Some(.Some(entry)) && entry.is_alone && entry.candidates == ["abc"] && entry.taker.is_none()
+        // With an answer, it is nobody's turn.
+        assert after == .Some(.None)
+        assert last is .Some(entry) && entry.answer == .Some(.Failed { why: "no" })
+        assert read(dir, false)?.is_empty()
+    }
+}

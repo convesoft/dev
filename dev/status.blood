@@ -1,4 +1,4 @@
-/// Shows the queue of the machine, as text and as JSON.
+/// Shows the queue of the machine and its merge queues, as text and as JSON.
 namespace dev.status
 
 /// A command that runs or waits. `seconds` counts since it began to do so. `mode` is `shared`,
@@ -6,18 +6,42 @@ namespace dev.status
 @derive(std.Json)
 struct Job { checkout: str, task: str, command: str, mode: str, seconds: u64, pid: u64 }
 
+/// A commit in the merge queue of a clone. `state` is `waiting` or `checking`, and `publisher` is the process
+/// that checks it.
+@derive(std.Json)
+struct Merge { checkout: str, commit: str, branch: str, remote: str, state: str, seconds: u64, pid: u64, publisher: Option<u64> }
+
 /// `slots` is `None` without a valid settings file.
 @derive(std.Json)
-struct Queue { slots: Option<u64>, running: Vec<Job>, waiting: Vec<Job> }
+struct Queue { slots: Option<u64>, running: Vec<Job>, waiting: Vec<Job>, merges: Vec<Merge> }
+
+fn seconds_since(since: std.time.Timestamp, now: std.time.Timestamp) -> u64 {
+    let age = now.ns - since.ns
+    if age > 0 { (age / 1_000_000_000).to_u64() } else { 0 }
+}
+
+fn merge_of(entry: dev.merge_queue.Entry, entries: Vec<dev.merge_queue.Entry>, now: std.time.Timestamp) -> Merge {
+    let publisher: Option<u64> = .None
+    if entry.taker is .Some(taker) && dev.merge_queue.find(entries, taker) is .Some(found) { publisher = .Some(found.pid) }
+    Merge {
+        checkout: entry.submission.checkout.clone(),
+        commit: entry.submission.commit.clone(),
+        branch: entry.submission.branch.clone(),
+        remote: entry.submission.remote.clone(),
+        state: if publisher.is_some() { "checking" } else { "waiting" },
+        seconds: seconds_since(entry.since, now),
+        pid: entry.pid,
+        publisher,
+    }
+}
 
 fn job_of(entry: dev.queue.Entry, now: std.time.Timestamp) -> Job {
-    let age = now.ns - entry.since.ns
     Job {
         checkout: entry.work.checkout.clone(),
         task: entry.work.task.clone(),
         command: entry.work.command.clone(),
         mode: if entry.state is .Overtime { "overtime" } else if entry.exclusive { "exclusive" } else { "shared" },
-        seconds: if age > 0 { (age / 1_000_000_000).to_u64() } else { 0 },
+        seconds: seconds_since(entry.since, now),
         pid: entry.pid,
     }
 }
@@ -55,10 +79,17 @@ fn text_of(queue: Queue) -> str {
             lines.push("    $mode, for ${age_of(job.seconds)}, process ${job.pid}, in ${plain(job.checkout)}")
         }
     }
+    if !queue.merges.is_empty() { lines.push("merges:") }
+    for merge in queue.merges {
+        let by = if merge.publisher is .Some(pid) && pid != merge.pid { " by process $pid" } else { "" }
+        lines.push("  ${merge.commit} to ${plain(merge.branch)} of ${plain(merge.remote)}")
+        lines.push("    ${merge.state}$by, for ${age_of(merge.seconds)}, process ${merge.pid}, in ${plain(merge.checkout)}")
+    }
     std.text.join(lines, "\n")
 }
 
-/// The commands that run and wait, the waiting ones in the order in which they start. It takes no lock
+/// The commands that run and wait, the waiting ones in the order in which they start, and the commits in
+/// merge queues. It takes no lock
 /// that a call could wait for.
 // @mara implements REQ-STATUS
 pub fn show(json: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { dev.queue.Unavailable } {
@@ -71,7 +102,7 @@ pub fn show(json: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, s
         }
     } catch { dev.config.Invalid { message } => std.sys.Stdio.eprintln("dev: $message") }
     let dir = dev.queue.directory()?
-    let queue = Queue { slots, running: [], waiting: [] }
+    let queue = Queue { slots, running: [], waiting: [], merges: [] }
     let found = dev.queue.scan(dir, false) catch {
         // Nothing was queued since the machine started.
         std.sys.IoError { kind: .NotFound, .. } => dev.queue.Scan { entries: [], last: 0, unreadable: .None }
@@ -81,5 +112,8 @@ pub fn show(json: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, s
     let now = std.sys.Clock.wall()
     for entry in found.entries { if !(entry.state is .Waiting) { queue.running.push(job_of(entry, now)) } }
     for entry in dev.queue.waiting(found.entries) { queue.waiting.push(job_of(entry, now)) }
+    let (merges, problems) = dev.merge_queue.all()?
+    for why in problems { std.sys.Stdio.eprintln("dev: $why") }
+    for entry in merges { queue.merges.push(merge_of(entry, merges, now)) }
     if json { std.json.encode(queue) } else { text_of(queue) }
 }

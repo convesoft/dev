@@ -72,6 +72,46 @@ The update goes to the address that `dev` fetched from, whatever Git's `insteadO
 
 A signal ends the merge and every program that it started. `dev` first runs `dev cleanup` in the candidate, unless the signal came before setup and the checks, and removes the candidate. After a signal during the update, the outcome is unknown, and `dev` says so. If it cannot remove the candidate, it names the folder.
 
+---
+
+<a id="01MBBMDENANEXPK0VAQH4YDNCB"></a>
+
+### Merge the waiting commits of one clone together
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-MERGE-QUEUE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+| Derives from | [REQ-MERGE-PUBLISH](#01MBBGPXPR5FMNGVMTDXZ1QT9V) |
+
+All worktrees of one clone share one merge queue. Separate clones have separate queues. `dev merge` enters the commit that `HEAD` names at that moment, so the worktree can go on to other work.
+
+The call that came first publishes. It takes all commits that wait for the same branch at the same address, in the order of arrival, and checks and publishes them as one candidate. Later calls form the next batch. Each call in a batch prints the same published commit, and the messages of the checks appear only in the call that publishes. If the remote refuses the update or its outcome is unknown, each call says so and exits with 1.
+
+If a batch of several commits does not merge or does not pass, each of them is then checked alone, in order. So one bad commit stops no other, and its own call shows why. No branch or file of a caller changes.
+
+A waiting call holds no slot of the machine. `dev merge` therefore refuses to start inside a command that holds one, such as `dev exec dev merge`, or inside a check of its own queue. The queue is in `$DEV_RUNTIME_DIR/merge`, or in `$XDG_RUNTIME_DIR/dev/merge` without that variable. Without either, `dev merge` fails. It also fails, and publishes nothing for its caller, if a file of the queue is lost before the batch is made or cannot be read.
+
+---
+
+<a id="01MBBMDENBNC4QM1TGWCW3CC2S"></a>
+
+### Lose no commit when a merge call ends early
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-MERGE-RECOVERY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NO-BYPASS](product.mara.md#01MAT5N01PBV48A545AA8XH14W) |
+| Derives from | [REQ-MERGE-QUEUE](#01MBBMDENANEXPK0VAQH4YDNCB) |
+
+However a waiting call ends, its commit leaves the queue. A commit that is already in a batch stays in it, so the batch goes on. The call then says that the commit may still be published.
+
+If the publishing call ends early, the next call takes over. It first asks the remote. If the branch contains its commit, nothing runs again, and it prints the commit that the earlier call published. Otherwise it starts a new batch. It also removes the candidates that killed calls left behind. After the last call, no process of `dev` remains. Only a call that was killed cannot stop its programs: its checks may run to their end, and an update that it already sent may still arrive. The remote takes that update only if the branch has not moved, so it never undoes another one.
+
 ## Decisions
 
 ---
@@ -87,3 +127,17 @@ A signal ends the merge and every program that it started. `dev` first runs `dev
 | Justifies | [REQ-MERGE-PUBLISH](#01MBBGPXPR5FMNGVMTDXZ1QT9V) |
 
 `dev merge` trusts its caller about the review, and the remote about who may push. Rejected: asking GitHub for a review, because `dev` works with every Git remote. Rejected: merging wherever `[verify]` exists, because one wrong word would then publish to a shared branch.
+
+---
+
+<a id="01MBBMDENBHFJ7MHDYFW6AQ6NG"></a>
+
+### Let the first waiting call publish
+
+| Type | Decision |
+| --- | --- |
+| ID | ADR-MERGE-FIRST-PUBLISHES |
+| Status | Accepted |
+| Justifies | [REQ-MERGE-QUEUE](#01MBBMDENANEXPK0VAQH4YDNCB) |
+
+The first call in the queue does the work for all, and the kernel removes its place however it ends. So there is always one publisher, and nobody has to choose a new one. Rejected: a service that publishes, because of [ADR-NO-DAEMON](decisions.mara.md#01MAT5N01P50WRY7Z6RS67ECQZ). Rejected: a queue in the Git directory, because `dev status` could not find those of other clones.
