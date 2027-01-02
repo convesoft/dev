@@ -164,7 +164,7 @@ A deterministic task may opt into reuse through an extension that identifies all
 
 For a described task, match the project, task, variant, arguments, working directory relative to the repository, platform, extension and helper programs, tool identities, and the effective values of named environment variables. An unset variable differs from an empty one. Keep argument boundaries and test filters intact.
 
-Match the contents and modes of declared files and consumed prerequisite outputs. Include names, additions, removals and ignored files in directory trees. Include the checked-out revision and working files of submodules. Skip Git's administrative files. A missing input, symbolic link in the inputs, unsupported file type or read error prevents reuse. The paths of two linked checkouts can differ. The order imposed by `needs` alone adds no inputs.
+Match the contents and modes of declared files and consumed prerequisite outputs. Include names, additions, removals and ignored files in directory trees. Include the checked-out revision and working files of submodules. Skip Git's administrative files. A missing input, symbolic link in the inputs, unsupported file type or read error prevents reuse. The paths and top-level directory modes of two linked checkouts can differ. A working directory outside the checkout or reached through a symlink prevents reuse. Match both the invoked and resolved program locations. The order imposed by `needs` alone adds no inputs.
 
 ---
 

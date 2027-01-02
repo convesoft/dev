@@ -82,6 +82,16 @@ class CacheStoreTest(CacheTest):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
 
+    def wait_for_task(self, proc, control):
+        deadline = time.monotonic() + START_TIMEOUT
+        while not (control / "started").exists():
+            if proc.poll() is not None:
+                _, err = proc.communicate(timeout=STOP_TIMEOUT)
+                self.fail(f"dev exited before the task started: {err}")
+            if time.monotonic() >= deadline:
+                self.fail("the task did not start before the deadline")
+            time.sleep(0.02)
+
     def cleanup_process(self, proc):
         if proc is None:
             return
@@ -159,14 +169,7 @@ class CacheStoreTest(CacheTest):
         self.task(HOLD_TASK)
         proc = self.start_check()
         try:
-            deadline = time.monotonic() + START_TIMEOUT
-            while not (control / "started").exists():
-                if proc.poll() is not None:
-                    _, err = proc.communicate(timeout=STOP_TIMEOUT)
-                    self.fail(f"dev exited before the task started: {err}")
-                if time.monotonic() >= deadline:
-                    self.fail("the task did not start before the deadline")
-                time.sleep(0.02)
+            self.wait_for_task(proc, control)
             self.assertEqual(self.published_records(), [])
             proc.send_signal(signal.SIGTERM)
             _, err = proc.communicate(timeout=START_TIMEOUT)
@@ -330,24 +333,26 @@ class CacheStoreTest(CacheTest):
             f'with open({str(described)!r}, "a") as f:\n    f.write("described\\n")\n'
             'print(open(os.environ["REPLY"]).read())\n',
         )
-        self.task('\nimport time\ntime.sleep(0.02)\n')
-        self.env["PYTHONDONTWRITEBYTECODE"] = "1"
-
-        # The request fits in the limit and the helper describes the check, but the
-        # complete pass record is larger than the limit and cannot be written.
-        limit = 180
-
-        def cap_files():
-            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-
-        first = subprocess.run(
-            [self.dev, "check"], cwd=self.repo, env=self.env,
-            capture_output=True, text=True,
-            preexec_fn=cap_files, timeout=RUN_TIMEOUT,
-        )
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("running", first.stderr)
-        self.assertNotIn("ignoring an invalid input description", first.stderr)
+        # Set the limit after description. The request names the checkout twice
+        # and can itself exceed 180 bytes when the temporary path is long.
+        control = self.base / "control"
+        control.mkdir()
+        (control / "hold").touch()
+        self.env["CONTROL"] = str(control)
+        self.task(HOLD_TASK)
+        proc = self.start_check()
+        try:
+            self.wait_for_task(proc, control)
+            resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (180, 180))
+            (control / "hold").unlink()
+            _, err = proc.communicate(timeout=RUN_TIMEOUT)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertIn("running", err)
+            self.assertNotIn("ignoring an invalid input description", err)
+        finally:
+            self.cleanup_process(proc)
+            (control / "hold").unlink(missing_ok=True)
+            self.cleanup_pid(control / "started")
         self.assertEqual(described.read_text().splitlines(), ["described"])
         self.assertEqual(self.runs(), 1)
         self.assertEqual(self.published_records(), [])

@@ -36,18 +36,24 @@ fn platform(mut hash: std.hash.Blake3) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// Match the path as well as the contents. A checkout-local program may move with the checkout.
-fn program(mut hash: std.hash.Blake3, root: str, path: std.path.OsPath) -> bool needs { std.sys.Fs } {
-    let .Some(sum) = digest(path) else { return false }
-    let bytes = path.clone().into_bytes()
-    let prefix = std.bytes.of_str("$root/")
-    if bytes.len() > prefix.len() && bytes.view_range(0, prefix.len()) == prefix.view_of() {
+/// Keep the invocation path (a helper can be a symlink) and the resolved installation.
+/// Strip the checkout prefix only for a path known to be inside it.
+fn location(mut hash: std.hash.Blake3, root: str, path: str) {
+    if path.starts_with("$root/") {
         text(mut hash, "relative")
-        field(mut hash, bytes.view_range(prefix.len(), bytes.len()))
+        text(mut hash, path[root.len() + 1..path.len()])
     } else {
         text(mut hash, "absolute")
-        field(mut hash, bytes.view_of())
+        text(mut hash, path)
     }
+}
+
+fn program(mut hash: std.hash.Blake3, root: str, path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let .Ok(name) = (try path.clone().into_bytes().to_str()) else { return false }
+    let .Ok(file) = (try std.sys.Fs.resolve(name)) else { return false }
+    let .Some(sum) = digest(path) else { return false }
+    location(mut hash, root, name)
+    location(mut hash, root, file)
     text(mut hash, sum)
     true
 }
@@ -73,8 +79,10 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
     text(mut hash, "dev-pass-v1")
     if !platform(mut hash) { return .None }
     let root = step.root.clone()
-    if start.cwd != root && !start.cwd.starts_with("$root/") { return .None }
-    text(mut hash, start.cwd[root.len()..start.cwd.len()])
+    let .Ok(cwd) = (try std.sys.Fs.resolve(start.cwd)) else { return .None }
+    if cwd != root && !cwd.starts_with("$root/") { return .None }
+    if cwd != std.path.normalize(start.cwd) { return .None }
+    text(mut hash, cwd[root.len()..cwd.len()])
     text(mut hash, step.project ?? "")
     text(mut hash, step.task)
     text(mut hash, step.variant ?? "")

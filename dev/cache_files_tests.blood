@@ -41,7 +41,8 @@ test "linked checkouts match until a file, name, mode or directory differs" {
         git_in(one, ["add", "-A"])?
         git_in(one, ["commit", "-qm", "first"])?
         git_in(one, ["worktree", "add", "-q", "--detach", two.clone()])?
-        run_in(base, ["chmod", "755", "one", "two", "one/src", "two/src"])?
+        run_in(base, ["chmod", "755", "one", "one/src", "two/src"])?
+        run_in(base, ["chmod", "700", "two"])?
         run_in(base, ["chmod", "644", "one/src/a", "two/src/a", "one/.gitignore", "two/.gitignore"])?
 
         let first = tree_sum(one)

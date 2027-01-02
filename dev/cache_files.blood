@@ -80,7 +80,8 @@ fn add_revision(mut hash: std.hash.Blake3, path: str, rel: str) needs { std.sys.
 
 /// Adds everything in the directory `path` except the files of Git itself.
 fn add_dir(mut hash: std.hash.Blake3, path: str, rel: str, seen: std.sys.Stat) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Unreadable, std.sys.IoError, dev.checkout.Refused, std.Malformed } {
-    entry(mut hash, "directory", rel, seen)
+    // The worktree container can be private even when its contents match another checkout.
+    if rel != "." { entry(mut hash, "directory", rel, seen) }
     let listing = std.sys.Fs.list_lossless(path)?
     if !listing.invalid.is_empty() { fail Unreadable {} }
     let names = [item.name.clone() for item in listing.entries]

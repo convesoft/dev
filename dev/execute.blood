@@ -321,13 +321,15 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                 }
             }
             if described is .Some(inputs) && left == 0 {
-                match dev.cache.lookup(step, start, inputs) {
+                let result = dev.cache.lookup(step, start, inputs)
+                if dev.process.pause(signals, 0) is .Some(signal) {
+                    given.release()
+                    return (ended_by(dev.process.stopped_early(signal), false), .None)
+                }
+                match result {
                     .Bypass => {}
                     .Hit { origin } => {
                         given.release()
-                        if dev.process.pause(signals, 0) is .Some(signal) {
-                            return (ended_by(dev.process.stopped_early(signal), false), .None)
-                        }
                         report_cache(step, place, "reused pass from $origin")
                         continue
                     }
