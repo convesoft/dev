@@ -3,14 +3,14 @@ namespace dev.extension
 
 // @mara implements REQ-EXTENSION-INPUTS
 @derive(std.Json)
-struct Request {
-    version: u64,
-    root: str,
-    cwd: str,
-    project: Option<str>,
-    task: str,
-    variant: Option<str>,
-    argv: Vec<str>,
+pub struct Request {
+    pub version: u64,
+    pub root: str,
+    pub cwd: str,
+    pub project: Option<str>,
+    pub task: str,
+    pub variant: Option<str>,
+    pub argv: Vec<str>,
 }
 
 /// Everything the extension promises about one invocation.
@@ -28,7 +28,7 @@ pub struct Inputs {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct Reply { version: u64, inputs: Option<Inputs> }
+pub struct Reply { pub version: u64, pub inputs: Option<Inputs> }
 
 /// The helper did not provide a valid v1 response.
 @derive(Copy)

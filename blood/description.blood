@@ -1,0 +1,19 @@
+/// The invocations whose inputs dev-blood knows how to describe. The request keeps every flag.
+namespace blood
+
+@derive(std.Eq, std.Show)
+enum Action {
+    Build { entry: str, output: str, target: Option<str> },
+    Check,
+    Test,
+}
+
+/// Metadata from a tool in the task's directory and environment. Never invoke the task itself here.
+// @mara implements REQ-BLOOD-INPUTS
+fn probe(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let argv = [std.bytes.Bytes.from_vec(std.bytes.of_str(word)) for word in words]
+    let .Ok(ran) = (try std.sys.run_bytes_batch([std.sys.RawCommand.new(argv)], 1)) else { return .None }
+    if ran[0].spawn.is_some() || ran[0].status != (.Code { code: 0 }) { return .None }
+    let .Ok(text) = (try std.text.from_utf8(ran[0].stdout.clone())) else { return .None }
+    if text.trim().is_empty() { .None } else { .Some(text.trim()) }
+}
