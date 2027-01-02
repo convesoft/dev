@@ -141,12 +141,12 @@ A missing helper or a decline leaves the task unchanged. If the task directory i
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-BLOOD-TASK |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
 
-Install `dev-blood` on `PATH` and put `extension = "blood"` in a `build`, `check` or `test` task. For example, this task runs `blood build app.main --release -o dist/app` once.
+Build the extension from this repository with `blood build blood.main -o dev-blood`. Put `dev-blood` on `PATH` and set `extension = "blood"` in a `build`, `check` or `test` task. For example, this task runs `blood build app.main --release -o dist/app` once.
 
 ```toml
 [task.build]
@@ -165,16 +165,16 @@ The extension passes the task name and remaining arguments to `blood` on the tas
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-BLOOD-INPUTS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-INPUTS](#01MB9JHZTAZFHTCDWMVP6HBS46) |
 
-Link `dev-blood.inputs-v1` to `dev-blood` beside it. The helper can query versions and package metadata. It never runs a build, check or test.
+In the installation directory, run `ln -s dev-blood dev-blood.inputs-v1`. The helper can query versions and package metadata. It never runs a build, check or test.
 
-A build description covers the entry package and its transitive dependencies, including new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. Checks and tests cover the workspace. A test filter stays in the arguments, so a focused pass cannot cover the full suite.
+A build description covers the entry package and its transitive dependencies, including new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. All three commands cover every workspace member because Blood 0.0.28 can reject a build for a syntax error in an unrelated member. A test filter stays in the arguments, so a focused pass cannot cover the full suite.
 
-The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU`. The invocation already carries the flags. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
+The helper describes tasks run from the repository root. It needs literal workspace members whose directory names match the package names. The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU`. The invocation already carries the flags. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
 
 ## Decisions
 

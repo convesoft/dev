@@ -1,0 +1,40 @@
+/// The compiler command and its sibling metadata helper.
+namespace blood
+
+// @mara implements REQ-BLOOD-INPUTS
+fn describe() -> Option<dev.extension.Inputs> needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes(std.sys.Stdio.read_all_bytes(2_097_152)?)?
+    let request = doc.decode<dev.extension.Request>()?
+    let argv = request.argv
+    if request.version != 1 || request.root != request.cwd || request.cwd != std.sys.cwd()? { return .None }
+    if argv.len() < 2 || argv[0] != "dev-blood" || argv[1] != request.task { return .None }
+    let .Some(call) = action(argv.slice(1, argv.len())) else { return .None }
+    let .Some((tools, env)) = toolchain(call) else { return .None }
+    let outputs: Vec<str> = []
+    let name: Option<str> = .None
+    if call is .Build { entry, output, .. } {
+        name = .Some(entry.clone())
+        outputs.push(output.clone())
+    }
+    let .Some((files, trees, packages)) = sources(name) else { return .None }
+    for package in packages { tools.push(package.clone()) }
+    .Some(dev.extension.Inputs { files, trees, tools, env, consumes: [], outputs })
+}
+
+// @mara implements REQ-BLOOD-TASK
+// @mara implements REQ-BLOOD-INPUTS
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys, dev.process.Libc } {
+        let .Some(raw) = std.os.argv0_bytes() else { return 2 }
+        if dev.shell.file_name(std.text.from_utf8_lossy(raw.view_of())) != "dev-blood.inputs-v1" {
+            return execute(std.os.args_bytes())
+        }
+        let inputs = describe() catch {
+            std.sys.IoError { .. } => .None
+            std.json.Bad { .. } => .None
+        }
+        let reply = std.json.encode(dev.extension.Reply { version: 1, inputs })
+        std.sys.Stdio.write_out("$reply\n") catch { std.sys.IoError { .. } => return 1 }
+        0
+    }
+}

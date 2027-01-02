@@ -120,11 +120,17 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
     stat.kind == .File
 }
 
-/// The files, trees and tool identities behind a build of `entry`, from the workspace root.
+/// The files, trees and tool identities behind a task, from the workspace root.
 /// `None` when any part is uncertain.
 // @mara implements REQ-BLOOD-INPUTS
-fn sources(entry: str) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
-    let .Some(first) = owner(entry) else { return .None }
+fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    let waiting: Vec<Package> = []
+    let seen = Set.new<str>()
+    if entry is .Some(name) {
+        let .Some(first) = owner(name) else { return .None }
+        let _ = seen.insert(first.name.clone())
+        waiting.push(first)
+    }
     let files: Vec<str> = []
     for name in ["package.blood", "package.lock", "workspace.blood"] {
         if is_file(name) {
@@ -133,7 +139,7 @@ fn sources(entry: str) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys
     }
     let workspace = files.contains("workspace.blood")
     if workspace {
-        // Blood reads the manifest of every member before it builds any of them.
+        // Blood parses even unrelated members. A syntax error in one breaks the whole build.
         let text: Option<str> = try std.sys.Fs.read_text("workspace.blood")
         let .Some(text) = text else { return .None }
         let .Some(paths) = members(text) else { return .None }
@@ -141,14 +147,18 @@ fn sources(entry: str) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys
             let manifest = if path == "." { "package.blood" } else { "$path/package.blood" }
             if !is_file(manifest) { return .None }
             if !files.contains(manifest) { files.push(manifest) }
+            if waiting.len() > 0 && waiting[0].source.path == .Some(path.clone()) { continue }
+            let .Ok(name) = (try std.path.file_name(path)) else { return .None }
+            if !seen.insert(name.clone()) { return .None }
+            let .Some(package) = package_named(name) else { return .None }
+            if package.source.kind != "workspace" || package.source.path != .Some(path.clone()) { return .None }
+            waiting.push(package)
         }
     }
 
     let trees: Vec<str> = []
     let tools: Vec<str> = []
-    let seen = Set.new<str>()
-    let _ = seen.insert(first.name.clone())
-    let waiting: Vec<Package> = [first]
+    if waiting.is_empty() { return .None }
     while waiting.len() > 0 {
         let .Ok(package) = (try waiting.pop()) else { return .None }
         if package.source.kind == "workspace" {

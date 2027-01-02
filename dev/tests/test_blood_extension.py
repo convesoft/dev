@@ -357,10 +357,41 @@ class BloodExtensionTest(DevTest):
                 self.assertEqual(self.actions(log), [])
 
         log.unlink(missing_ok=True)
+        subprocess.run([self.real_blood, "test"], cwd=root, env=env, check=True, capture_output=True)
         ran = self.call("test", "--", "--failed", cwd=root, env=env)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertNotIn("ignoring", ran.stderr)
         self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("test", ["--failed"])])
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_new_source_in_an_unrelated_member_can_break_a_build(self):
+        root, tools, log, env = self.fixture()
+        workspace = root / "workspace.blood"
+        write(workspace, workspace.read_text().replace('"lib"]', '"lib", "other"]'))
+        write(root / "other/package.blood", LIB_PACKAGE.replace('"lib"', '"other"'))
+        write(root / "other/ok.blood", "namespace other\npub fn value() -> u8 { 1 }\n")
+        args = ["build", "app.main", "-o", "dist/app"]
+        request = self.request(root, "build", ["dev-blood", *args])
+        inputs = self.described(*self.helper(root, tools, env, request))
+        self.assertTrue(self.covered(inputs, "other/new.blood"))
+        self.assertTrue(self.covered(inputs, "lib/lib.blood"))
+        self.assertEqual(self.actions(log), [])
+        subprocess.run([self.real_blood, *args], cwd=root, env=env, capture_output=True, check=True)
+        write(root / "other/new.blood", "namespace other\npub fn broken(\n")
+        broken = subprocess.run([self.real_blood, *args], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotEqual(broken.returncode, 0)
+        self.assertIn("new.blood", broken.stdout + broken.stderr)
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_helper_declines_missing_toolchain_and_unresolved_package(self):
+        root, tools, log, env = self.fixture()
+        request = self.request(root, "build", ["dev-blood", "build", "app.main", "-o", "dist/app"])
+        reply, _ = self.helper(root, tools, {**env, "BLOOD_CC": "missing-cc-for-test"}, request)
+        self.assertIsNone(reply["inputs"])
+        (root / "lib/package.blood").unlink()
+        reply, _ = self.helper(root, tools, env, request)
+        self.assertIsNone(reply["inputs"])
+        self.assertEqual(self.actions(log), [])
 
     # @mara verifies REQ-BLOOD-TASK
     def test_unsupported_task_is_rejected_and_compiler_failure_status_is_preserved(self):
