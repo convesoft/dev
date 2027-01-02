@@ -15,3 +15,103 @@ fn field(mut hash: std.hash.Blake3, bytes: [u8]) {
 }
 
 fn text(mut hash: std.hash.Blake3, value: str) { field(mut hash, std.bytes.of_str(value)) }
+
+/// Only the caller can opt in. The environment supplied by a task is too late.
+// @mara implements REQ-CACHE-PASS
+fn trusted() -> bool needs { std.sys.Env } {
+    if (std.sys.Env.var("DEV_CACHE") ?? "") != "1" { return false }
+    for name in ["CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITLAB_CI"] {
+        if std.sys.Env.var_bytes(name).is_some() { return false }
+    }
+    true
+}
+
+/// Linux identifies word size, endianness and machine architecture in the first 20 ELF bytes.
+fn platform(mut hash: std.hash.Blake3) -> bool needs { std.sys.Fs } {
+    let .Ok(file) = (try std.sys.Fs.open("/proc/self/exe", .Read)) else { return false }
+    defer { std.sys.Fs.close_quiet(move file) }
+    let header = std.bytes.Bytes.new()
+    if (std.sys.Fs.read_at(file, 0, 20, mut header) ?? 0) != 20 { return false }
+    field(mut hash, header.view_of())
+    true
+}
+
+/// Match the path as well as the contents. A checkout-local program may move with the checkout.
+fn program(mut hash: std.hash.Blake3, root: str, path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let .Some(sum) = digest(path) else { return false }
+    let bytes = path.clone().into_bytes()
+    let prefix = std.bytes.of_str("$root/")
+    if bytes.len() > prefix.len() && bytes.view_range(0, prefix.len()) == prefix.view_of() {
+        text(mut hash, "relative")
+        field(mut hash, bytes.view_range(prefix.len(), bytes.len()))
+    } else {
+        text(mut hash, "absolute")
+        field(mut hash, bytes.view_of())
+    }
+    text(mut hash, sum)
+    true
+}
+
+/// A missing variable contributes an empty field. Even an empty value includes the name and '='.
+fn environment(mut hash: std.hash.Blake3, names: Vec<str>, env: Vec<std.bytes.Bytes>) {
+    let sorted = names.clone()
+    sorted.sort()
+    text(mut hash, std.json.encode(sorted))
+    for name in sorted {
+        for entry in env {
+            if dev.process.starts_with(entry, name) {
+                field(mut hash, entry.view_of())
+                break
+            }
+        } else { text(mut hash, "") }
+    }
+}
+
+// @mara implements REQ-CACHE-KEY
+fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+    let hash = std.hash.Blake3.new()
+    text(mut hash, "dev-pass-v1")
+    if !platform(mut hash) { return .None }
+    let root = step.root.clone()
+    if start.cwd != root && !start.cwd.starts_with("$root/") { return .None }
+    text(mut hash, start.cwd[root.len()..start.cwd.len()])
+    text(mut hash, step.project ?? "")
+    text(mut hash, step.task)
+    text(mut hash, step.variant ?? "")
+    text(mut hash, std.json.encode(start.argv))
+    let .Some(exe) = dev.execute.locate(start.argv[0], start.cwd, dev.execute.search_path(start.path)) else { return .None }
+    let .Some(helper) = dev.extension.helper_for(start) else { return .None }
+    if !program(mut hash, root, exe) || !program(mut hash, root, std.path.OsPath.from_owned_bytes(move helper)) { return .None }
+    text(mut hash, std.json.encode(inputs.tools))
+    environment(mut hash, inputs.env, start.env)
+    if !files(mut hash, root, inputs) { return .None }
+    .Some(std.enc.hex_32(hash.finish()))
+}
+
+/// A miss carries what we need to check the inputs again after the command returns.
+struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, began: u64 }
+enum Lookup { Bypass, Hit { origin: str }, Miss { pending: Pending } }
+
+// @mara implements REQ-CACHE-PASS
+fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+    if step.task is "clean" | "publish" { return .Bypass }
+    if !inputs.outputs.is_empty() || !trusted() { return .Bypass }
+    let .Ok(origin) = (try dev.history.head(step.root)) else { return .Bypass }
+    let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
+    let .Some(common) = directory else { return .Bypass }
+    if !common.starts_with("/") { return .Bypass }
+    let .Some(id) = key(step, start, inputs) else { return .Bypass }
+    if read_pass(common, id) is .Some(pass) { return .Hit { origin: pass.origin.clone() } }
+    .Miss { pending: Pending { common, key: id, origin, inputs: inputs.clone(), began: std.perf.now_ns() } }
+}
+
+// @mara implements REQ-CACHE-PASS
+fn remember(signals: dev.process.Signals, pending: Pending, step: dev.plan.Step, start: dev.process.Start) -> Option<i32> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+    let duration_ns = std.perf.now_ns() - pending.began
+    let current = key(step, start, pending.inputs)
+    if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
+    if current == .Some(pending.key.clone()) {
+        store_pass(pending.common, Pass { version: 1, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns })
+    }
+    dev.process.pause(signals, 0)
+}

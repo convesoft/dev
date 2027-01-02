@@ -254,3 +254,61 @@ class CacheReuseTest(CacheTest):
         self.assertNotIn("reused pass", second.stderr)
         self.assertEqual(self.pass_files(), [])
         self.assertEqual((self.repo / "out/result").read_text(), "built")
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_group_reuses_both_checks_only_after_their_shared_prerequisite_succeeds(self):
+        (self.repo / "dev.toml").write_text("""format = 1
+[task.prep]
+run = "prepare"
+weight = "light"
+[task.check]
+extension = "fixture"
+weight = "light"
+needs = ["prep"]
+[task.lint]
+extension = "fixture"
+weight = "light"
+needs = ["prep"]
+[verify]
+checks = ["check", "lint"]
+""")
+        self.script(self.tools / "prepare", """import os, sys
+with open(os.environ["PREPS"], "a") as out:
+    out.write("prepared\\n")
+sys.exit(int(os.environ["PREP_STATUS"]))
+""")
+        preps = self.base / "preps"
+
+        def verify(status):
+            return self.call("verify", cwd=self.repo, env=self.env_with(PREPS=str(preps), PREP_STATUS=str(status)))
+
+        first = verify(0)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assertEqual(len(self.pass_files()), 2)
+        failed = verify(1)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("reused pass", failed.stderr)
+        self.assertEqual(self.runs(), 2)
+        reused = verify(0)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        self.assertEqual(reused.stderr.count("reused pass"), 2, reused.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assertEqual(preps.read_text().splitlines(), ["prepared"] * 3)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_setup_cleanup_and_publication_always_run(self):
+        for task in ("setup", "clean", "cleanup", "publish"):
+            with self.subTest(task=task):
+                if task in ("setup", "cleanup"):
+                    config = '[setup]\nrun = "dev-fixture setup"\ncleanup = "dev-fixture cleanup"\n'
+                else:
+                    config = f'[task.{task}]\nextension = "fixture"\nweight = "light"\n'
+                (self.repo / "dev.toml").write_text("format = 1\n" + config)
+                before = self.runs()
+                for _ in range(2):
+                    ran = self.call(task, cwd=self.repo, env=self.env)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertNotIn("reused pass", ran.stderr)
+                self.assertEqual(self.runs(), before + 2)
+                self.assertEqual(self.pass_files(), [])

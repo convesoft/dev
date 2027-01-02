@@ -157,7 +157,7 @@ A deterministic task may opt into reuse through an extension that identifies all
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-CACHE-KEY |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
@@ -175,14 +175,14 @@ Match the contents and modes of declared files and consumed prerequisite outputs
 | Type | Requirement |
 | --- | --- |
 | ID | REQ-CACHE-PASS |
-| Status | Draft |
+| Status | Accepted |
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
 
 Set `DEV_CACHE=1` in the calling environment to reuse passes in a trusted local checkout. Task settings cannot enable reuse. CI and GitHub pull request runs neither read nor write these passes. Run untrusted code in a separate clone with no access to the trusted user's files. This local cache assumes that worktrees sharing a Git directory trust one another.
 
-After prerequisites succeed, a task with a complete description and no promised outputs can reuse a matching pass. Report `running` or `reused pass` on standard error for eligible checks. A hit satisfies dependents without rerunning the command. Tasks with promised files still run.
+After prerequisites succeed, a task with a complete description and no promised outputs can reuse a matching pass. Report `running` or `reused pass` on standard error for eligible checks. A hit satisfies dependents without rerunning the command. Tasks with promised files still run. So do `setup`, `clean`, `cleanup`, `publish`, long-running tasks and release operations. Extensions must decline other commands with side effects.
 
 Store only successful, uninterrupted checks whose inputs still match after execution. Each record in the shared Git directory carries a fingerprint, the originating commit and the duration. Never store raw environment values or task output. Readers must see only complete records, even with concurrent writers. If the record is missing, corrupt or inaccessible, run the task. Cache failures never change its exit status.
 
