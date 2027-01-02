@@ -28,6 +28,6 @@ The proposed design holds. The planner puts the commands of the direct prerequis
 
 - Helpers of `dev-blood` that do not know the field ignore it. An older `dev` does not send it, and then every package counts. The protocol is not released yet, so no other helper can depend on the old form.
 - A check of one file, from another directory, through a group or by another program does not count.
-- `dev checks` passed 885 tests on Linux x86-64. test_blood_reuse builds with the real compiler: an edit in an unrelated package builds nothing with the whole check, and one program without it or with a check of one file. `dev verify --plan` said the same before each run.
+- `dev checks` passed 886 tests on Linux x86-64. test_blood_reuse builds with the real compiler: an edit in an unrelated package builds nothing with the whole check, and one program without it or with a check of one file. `dev verify --plan` said the same before each run.
 
 Recommendation on projects in `npm/` and `cargo/`: they fit better than variants, but not yet. The helper describes only tasks at the repository root, the builds of all projects would start side by side, and `needs` cannot pass the target. dev-mngja5 holds that work. The user decides.
