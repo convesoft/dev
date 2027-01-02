@@ -26,3 +26,15 @@ Propose REQ-MERGE-FAILURE under REQ-MERGE-BATCH and REQ-MERGE-PUBLISH.
 - Work count: two commits that fail together take 3 candidate runs. Four with one bad commit take 5. A failed setup runs once.
 - Ruled out: checking each commit alone (N more runs for a batch of N), and a test for conflicts before the batch is made (`build` finds them anyway).
 - Also from the second review of #139: `git` no longer gets `DEV_MERGE_BATCH`, and a path with `..` in it is ignored.
+
+## Review 1 and ARM64
+
+Review of 5d590ca found five faults, all fixed with tests, except that the fourth has none:
+
+- A runtime folder with `//` or `/.` in its path stopped commits from joining. Only a last part `..` or `.` is refused now.
+- Two splits could give the same group name if somebody submitted a commit again, so a late commit could join a half. The name has the ticket of the publisher now.
+- If the candidate had no place, for example on a full disk, each waiting call tried again. The batch ends once now.
+- An error of Git or the disk while `dev` reads the candidate split the batch. It ends the batch now. No test: it needs a fault between two calls of Git.
+- After the branch moved, a failed setup told a call whose commit was merged meanwhile that nothing was published. That call finds out itself now.
+
+ARM64: 29 of 30 runs of the merge suites passed. The failure was a race in the new setup test, shown with a slow setup and fixed.

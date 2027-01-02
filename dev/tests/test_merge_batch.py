@@ -1,4 +1,5 @@
 """Checks which commits join a batch of `dev merge` while its checks wait for a slot."""
+import fcntl
 import json
 import pathlib
 import signal
@@ -149,6 +150,22 @@ class MergeBatchTest(QueuedMergeTest):
         self.assertEqual(self.heavies()[:3], ["busy", "heavy", "later"])
 
     # @mara verifies REQ-MERGE-BATCH
+    def test_commits_join_wherever_the_runtime_folder_is(self):
+        # As from "$TMPDIR/runtime" with a slash at the end of TMPDIR.
+        for name, path in (("slashes", f"{self.base}//runtime"), ("dot", f"{self.base}/runtime/."), ("slash", f"{self.base}/runtime/")):
+            with self.subTest(path):
+                self.env["DEV_RUNTIME_DIR"] = path
+                before = len(self.lines("checked"))
+                (self.control / "free").touch()
+                self.hold(f"busy-{name}")
+                call, = self.queued(self.worker(f"a-{name}"))
+                self.until_waiting(before + 1)
+                other, = self.queued(self.worker(f"b-{name}"))
+                self.until_waiting(before + 2)
+                self.let_go(f"busy-{name}")
+                self.assertEqual(self.end(call)[0], self.end(other)[0])
+
+    # @mara verifies REQ-MERGE-BATCH
     # @mara verifies REQ-NO-QUEUE
     def test_without_slots_commits_join_until_the_heavy_check_starts(self):
         pathlib.Path(self.env["XDG_CONFIG_HOME"], "dev/config.toml").unlink()
@@ -270,6 +287,18 @@ class MergeBatchTest(QueuedMergeTest):
                 ran = self.call("exec", "sh", "-c", "echo ran", cwd=self.base, env={**self.env, "DEV_MERGE_BATCH": str(path)})
                 self.assertEqual((ran.returncode, ran.stdout), (0, "ran\n"))
                 self.assertFalse(path.parent.exists())
+
+    # @mara verifies REQ-MERGE-BATCH
+    def test_a_ticket_outside_the_merge_queues_is_not_used(self):
+        folder = self.base / "runtime"
+        (folder / "merge").mkdir(parents=True)
+        ticket = folder / "1-1"
+        text = json.dumps({name: "x" for name in ("commit", "checkout", "branch", "remote", "target")}) + "\n"
+        ticket.write_text(text)
+        with ticket.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            ran = self.call("exec", "sh", "-c", "echo ran", cwd=self.base, env={**self.env, "DEV_MERGE_BATCH": f"{folder}/merge/../1-1"})
+        self.assertEqual((ran.returncode, ran.stdout, ticket.read_text()), (0, "ran\n", text))
 
     # @mara verifies REQ-MERGE-BATCH
     def test_a_reused_heavy_check_lets_commits_join_and_runs_no_more(self):

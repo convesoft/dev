@@ -106,3 +106,24 @@ test "a new batch lets go of a commit that it leaves out" {
         assert one.len() == 2 && one[1].taker.is_none() && one[0].size == 1
     }
 }
+
+// @mara verifies REQ-MERGE-FAILURE
+test "two splits with the same commit give different groups" {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("merge-queue")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.path.join(temp.path(), "queue")
+        let commits: Vec<str> = ["c", "d"]
+        let groups: Vec<str> = []
+        for _ in 0..2 {
+            let held = join(dir, submission("t"))?
+            let name = held.name.clone()
+            let batch: Vec<Entry> = take(dir, name, [], 0) ?? []
+            split(dir, batch, commits) ?? ()
+            let now: Option<Entry> = turn(dir, name) ?? .None
+            if now is .Some(entry) { groups.push(entry.group.clone()) }
+            held.release()
+        }
+        assert groups.len() == 2 && !groups[0].is_empty() && groups[0] != groups[1]
+    }
+}

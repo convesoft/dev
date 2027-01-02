@@ -118,7 +118,10 @@ fn check(signals: dev.process.Signals, dir: str, ticket: str, commit: str, remot
         found
     } catch {
         dev.config.Invalid { message } => return refused(message),
-        dev.checkout.Unknown { message } => return refused(message),
+        dev.checkout.Unknown { message } => {
+            say("cannot read the merge candidate: $message")
+            return .Some(.Status { status: 2 })
+        }
         Refused { message } => return refused(message),
     }
     if plan { return call(signals, dir, ticket, ["verify", "--plan"]) }
@@ -198,13 +201,19 @@ fn is_held(lock: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { kind, .. } => kind != .NotFound }
 }
 
+/// Without a place, no candidate can be made, whatever its commits are.
+fn unplaced(message: str) -> End needs { std.sys.Stdio } {
+    say(message)
+    .Status { status: 2 }
+}
+
 /// Builds and checks one candidate from `commits` on `base`, and publishes it unless this is a `plan`.
 /// `batch` are the tickets in `queue` that it belongs to. They learn its ID before the update.
 // @mara implements REQ-MERGE-PLAN
 // @mara implements REQ-MERGE-PUBLISH
-fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, base: str, commits: Vec<str>, plan: bool, queue: str, batch: Vec<str>) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.process.Stopped } {
-    let dir = folder()?
-    let held = hold(dir)?
+fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, base: str, commits: Vec<str>, plan: bool, queue: str, batch: Vec<str>) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.process.Stopped } {
+    let dir = folder() catch { Refused { message } => return unplaced(message) }
+    let held = hold(dir) catch { Refused { message } => return unplaced(message) }
     defer { held.release() }
     let built = dev.merge_candidate.build(.Some(signals.clone()), remote.root, dir, base, commits) catch {
         dev.merge_candidate.Refused { message } => {
@@ -324,7 +333,12 @@ fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: st
                 batch = []
             }
             .Status { .. } => {
-                let others = names_beside(batch, name)
+                // After a move, the branch can contain one of them. That call finds out itself.
+                let others: Vec<str> = []
+                for entry in batch {
+                    let is_merged = dev.merge_remote.contains(signals, remote, base, entry.submission.commit) catch { dev.merge_remote.Failed { .. } => false, _ => ? }
+                    if entry.name != name && !is_merged { others.push(entry.name.clone()) }
+                }
                 let why = "process ${dev.process.Libc.getpid()} in ${remote.root} could not prepare the merge candidate for this commit, and shows why. Nothing was published. Run dev merge again when that is fixed"
                 if !others.is_empty() { dev.merge_queue.tell(queue, others, dev.merge_queue.event_of(.Failed { why }))? }
                 return end

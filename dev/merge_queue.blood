@@ -210,8 +210,9 @@ fn split(dir: str, batch: Vec<Entry>, commits: Vec<str>) needs { std.sys.Fs, dev
     defer { std.sys.Fs.close_quiet(move mutex) }
     for entry in batch {
         let is_first = first.contains(entry.submission.commit)
-        // The size makes the name differ from that of the group before.
-        let group = if is_first { "${first[0]}/$half" } else { "${commits[half]}/${commits.len() - half}" }
+        // A publisher never splits two batches of the same size, because each half is smaller. So no other
+        // split gives the same name, also if somebody submits one of these commits again.
+        let group = "${batch[0].name}/${commits.len()}/${if is_first { "first" } else { "last" }}"
         add(dir, entry.name, Event { kind: "group", value: group })?
     }
 }
@@ -274,7 +275,7 @@ fn batch() -> Option<(str, str)> needs { std.sys.Env } {
     let dir = std.path.parent(path) ?? ""
     let base = dev.queue.runtime_dir("merge") ?? ""
     // An old or a wrong value must lead to no other file.
-    if base.is_empty() || std.path.normalize(path) != path || (std.path.parent(dir) ?? "") != base { return .None }
+    if base.is_empty() || (std.path.parent(dir) ?? "") != base || dir.ends_with("/..") || dir.ends_with("/.") { return .None }
     let name = std.path.relative(dir, path)
     if dev.queue.numbers_of(name).is_none() { return .None }
     .Some((dir, name))

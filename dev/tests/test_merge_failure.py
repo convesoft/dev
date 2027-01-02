@@ -129,6 +129,43 @@ class MergeFailureTest(QueuedMergeTest):
         self.assert_idle()
 
     # @mara verifies REQ-MERGE-FAILURE
+    def test_a_candidate_without_a_place_ends_the_batch_once(self):
+        calls = self.queued(self.worker("lead"), *(self.worker(name) for name in "ab"))
+        places = self.state / "dev/merge"
+        # The next `git fetch` is after the sweep and before the candidate of the second batch.
+        self.once("fetch", f'mv "{places}" "{places}-old"; : >"{places}"\n')
+        self.go(*range(1, 12))
+        self.end(calls[0])
+        errs = [self.end(call, status)[1] for call, status in zip(calls[1:], (2, 1))]
+        places.unlink()
+        places.with_name("merge-old").rename(places)
+        self.assertIn("cannot place the merge candidate", errs[0])
+        self.assertIn("could not prepare the merge candidate for this commit", errs[1])
+        self.assertEqual(self.checks(), 0)
+
+    # @mara verifies REQ-MERGE-FAILURE
+    def test_a_failed_setup_does_not_speak_for_a_commit_that_is_merged(self):
+        self.configure(CONFIG + f'\n[setup]\nrun = "sh {self.control}/setup"\n')
+        git("switch", "-q", "main", cwd=self.repo)
+        setup = self.control / "setup"
+        setup.write_text("")
+        self.first = commit("chore: setup", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        paths = [self.worker(name) for name in "ab"]
+        lead, first, second = self.queued(self.worker("lead"), *paths)
+        self.go(1)
+        self.end(lead)
+        self.until_checks(2)
+        other = self.head(paths[1])
+        git("fetch", "-q", "origin", cwd=self.repo)
+        merged = git("commit-tree", f"{other}^{{tree}}", "-p", self.tip(), "-p", other, "-m", "merge", cwd=self.repo)
+        git("push", "-q", "origin", f"{merged}:main", cwd=self.repo)
+        setup.write_text("exit 9\n")
+        self.go(2)
+        self.end(first, 9)
+        self.assertIn("already merged", self.end(second)[0])
+
+    # @mara verifies REQ-MERGE-FAILURE
     # @mara verifies REQ-MERGE-PUBLISH
     def test_a_removed_function_and_its_new_caller_do_not_meet(self):
         git("switch", "-q", "main", cwd=self.repo)
