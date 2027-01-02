@@ -334,11 +334,12 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
     # @mara verifies REQ-MERGE-PUBLISH
     # @mara verifies REQ-SIGNALS
     def test_a_signal_during_the_checks_ends_the_merge(self):
-        # A shell that waits for `sleep` would catch Ctrl-C itself, and could miss that it has to end.
-        self.during("exec sleep 30\n")
+        # A shell that waits for a program catches Ctrl-C itself, and goes on if the program just ended. So the
+        # signal comes only after the last one, `git` in the check.
+        self.during(f'echo ready >>"{self.control}/ready"\nexec sleep 30\n')
         for sent, status in ((signal.SIGINT, -signal.SIGINT), (signal.SIGTERM, 128 + signal.SIGTERM)):
             with self.subTest(sent.name):
-                self.assertEqual(self.interrupt(sent, "checked")[0], status)
+                self.assertEqual(self.interrupt(sent, "ready")[0], status)
                 self.assertNotIn("push", self.lines("calls"))
 
     # @mara verifies REQ-MERGE-PUBLISH

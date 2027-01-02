@@ -7,8 +7,10 @@ const BUSY: u8 = 75
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
 /// directory of the caller, `PWD` stays, because it can name that directory through a link.
 /// When `strip_git` is true, variables that Git sets for one repository (`dev.checkout.CALLER`) are
-/// dropped unless `declared` sets them.
+/// dropped unless `declared` sets them. So is always the batch of a merge: only the `dev verify` of the
+/// publisher speaks for it, and a `dev` that a task calls has to do its own work.
 // @mara implements REQ-TASK-ENV
+// @mara implements REQ-MERGE-BATCH
 // @mara implements REQ-RELEASE-MERGED
 pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: bool) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
@@ -18,6 +20,7 @@ pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: 
     for entry in dev.process.inherited() {
         let replaced = false
         for name in own.keys_view() { if dev.process.starts_with(entry, name) { replaced = true } }
+        if dev.process.starts_with(entry, dev.merge_queue.BATCH) { replaced = true }
         if !replaced && strip_git {
             for name in dev.checkout.CALLER { if dev.process.starts_with(entry, name) { replaced = true } }
         }
@@ -123,6 +126,20 @@ struct NotStarted { ended: Ended }
 
 fn at_once() -> Share { Share { ticket: .None, env: [], is_queued: false, scope: .None } }
 
+/// How a step ends whose merge needs a new candidate.
+fn restarted(place: Option<dev.output.Place>) -> Ended needs { std.sys.Stdio, dev.process.Libc } {
+    dev.queue.note(place, "the commits of this merge changed, so this starts again with them")
+    Ended { status: dev.merge_queue.REOPENED, stopped_by: .None, reached: false, missed: .None, interrupted: false }
+}
+
+/// Whether a command of `step` with the share `given` must not start, because its merge needs a new candidate.
+/// If it may start and can take a slot, no more commits join after this.
+// @mara implements REQ-MERGE-BATCH
+fn must_restart(step: dev.plan.Step, given: Share) -> bool needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    if step.weight is .Light | .LongRunning { return false }
+    dev.merge_queue.must_restart(if given.ticket is .Some(ticket) { .Some(ticket.place()) } else { .None }, true)
+}
+
 /// Whether the system can start `argv` for `step` with the PATH `path`. Otherwise it does not wait for
 /// a slot, and `dev` reports it as always.
 fn can_start(step: dev.plan.Step, argv: Vec<str>, path: Option<str>) -> bool needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
@@ -166,6 +183,7 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
             } catch {
                 dev.queue.Denied.Busy => why = "the machine is busy"
                 dev.queue.Denied.Unavailable { why: problem } => why = problem.clone()
+                dev.queue.Denied.Restarted => fail NotStarted { ended: restarted(place) }
                 dev.queue.Denied.Interrupted { signal } => fail NotStarted { ended: ended_by(dev.process.stopped_early(signal), false) }
             }
         }
@@ -371,6 +389,10 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                         continue
                     }
                     .Miss { why, pending: run } => {
+                        if must_restart(step, given) {
+                            given.release()
+                            return (restarted(place), .None)
+                        }
                         pending = run
                         announced = true
                         if report_cache(signals, step, place, "running, because $why") is .Some(signal) {
@@ -380,6 +402,10 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                     }
                 }
             }
+        }
+        if must_restart(step, given) {
+            given.release()
+            return (restarted(place), .None)
         }
         if first && !announced { if place is .Some(own) { own.say("started") } }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)

@@ -7,11 +7,19 @@
 ///   next one is the lowest. A new ticket always gets a higher number than every live one.
 /// - A ticket is in a batch while the publisher that took it lives and has given no other answer. So a
 ///   publisher that ends, however it does, frees its batch.
+/// - A batch is open until the first command that needs a slot starts. The `dev verify` of the publisher finds
+///   its ticket through `BATCH`. It closes the batch there, or asks for a new candidate and ends.
 namespace dev.merge_queue
 
 /// A commit to merge. `target` stands for the branch and its address, which can hold credentials.
 @derive(std.Eq, std.Show, std.Json)
 struct Submission { commit: str, checkout: str, branch: str, remote: str, target: str }
+
+/// Names the ticket of the publisher for the `dev verify` of its batch.
+const BATCH: str = "DEV_MERGE_BATCH"
+
+/// The status of a step that made room for a larger or smaller batch. Nobody relies on it: the ticket says so too.
+const REOPENED: u8 = 76
 
 @derive(std.Json)
 struct Event { kind: str, value: str }
@@ -22,8 +30,11 @@ enum Answer { Published { id: str }, Contained, Failed { why: str } }
 
 /// The ticket of a live call. `taker` is the ticket of the call that took it into a batch, `candidates` are
 /// the merge commits that somebody tried to publish with it, and `is_alone` forbids a batch with others.
+/// The ticket of a publisher also describes its batch: how many tickets it has (`size`), the last one that had
+/// arrived then (`seen`), and whether it `is_closed`, or `is_reopened` and so needs a new candidate. `place` is
+/// the number in the queue for slots that the batch gave up.
 @derive(std.Eq, std.Show)
-struct Entry { name: str, sequence: u64, pid: u64, submission: Submission, since: std.time.Timestamp, taker: Option<str>, candidates: Vec<str>, is_alone: bool, answer: Option<Answer> }
+struct Entry { name: str, sequence: u64, pid: u64, submission: Submission, since: std.time.Timestamp, taker: Option<str>, candidates: Vec<str>, is_alone: bool, answer: Option<Answer>, size: u64, seen: u64, is_closed: bool, is_reopened: bool, place: Option<u64> }
 
 /// One event is small, so a larger file is none of ours.
 const TICKET_MAX: u64 = 1_048_576
@@ -48,16 +59,33 @@ fn decode(text: str, name: str, sequence: u64, pid: u64, since: std.time.Timesta
     if lines.len() < 2 { return .None }
     let first: Option<Submission> = try std.json.decode<Submission>(lines[0])
     let .Some(submission) = first else { return .None }
-    let entry = Entry { name: name.clone(), sequence, pid, submission, since, taker: .None, candidates: [], is_alone: false, answer: .None }
+    let entry = Entry { name: name.clone(), sequence, pid, submission, since, taker: .None, candidates: [], is_alone: false, answer: .None, size: 0, seen: 0, is_closed: false, is_reopened: false, place: .None }
     for i in 1..lines.len() - 1 {
         let read: Option<Event> = try std.json.decode<Event>(lines[i])
         let .Some(event) = read else { continue }
         match event.kind {
-            "taken" => entry.taker = .Some(event.value.clone()),
+            "taken" => entry.taker = if event.value.is_empty() { .None } else { .Some(event.value.clone()) },
             "candidate" => entry.candidates.push(event.value.clone()),
             "alone" => {
                 entry.taker = .None
                 entry.is_alone = true
+            }
+            "batch" => {
+                let parts = event.value.split(" ")
+                if parts.len() != 2 { continue }
+                entry.size = std.num.parse_u64(parts[0]) ?? 0
+                entry.seen = std.num.parse_u64(parts[1]) ?? 0
+                entry.is_closed = false
+                entry.is_reopened = false
+            }
+            "closed" => {
+                entry.is_closed = true
+                entry.place = .None
+            }
+            "reopened" => {
+                entry.is_reopened = true
+                let number: Option<u64> = try std.num.parse_u64(event.value)
+                if number is .Some(place) { entry.place = .Some(std.num.min(place, entry.place ?? place)) }
             }
             "published" => entry.answer = .Some(.Published { id: event.value.clone() }),
             "contained" => entry.answer = .Some(.Contained),
@@ -192,9 +220,10 @@ fn turn(dir: str, name: str) -> Option<Entry> needs { std.sys.Fs, dev.process.Li
     if !waiting.is_empty() && waiting[0].name == name { .Some(waiting[0].clone()) } else { .None }
 }
 
-/// Takes those of `names` that still wait into the batch of `own`, and returns the batch in order.
+/// Takes those of `names` that still wait into a new open batch of `own`, and returns it in order. `seen` is the
+/// last ticket that `own` looked at.
 // @mara implements REQ-MERGE-QUEUE
-fn take(dir: str, own: str, names: Vec<str>) -> Vec<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+fn take(dir: str, own: str, names: Vec<str>, seen: u64) -> Vec<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
     let mutex = dev.queue.lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     let batch: Vec<Entry> = []
@@ -202,11 +231,85 @@ fn take(dir: str, own: str, names: Vec<str>) -> Vec<Entry> needs { std.sys.Fs, d
     // Somebody can delete files. Without its own commit, the batch would say nothing about it.
     if find(entries, own).is_none() { fail lost(dir, own) }
     for entry in entries {
-        if entry.name != own && !names.contains(entry.name) { continue }
+        if entry.name != own && !names.contains(entry.name) {
+            // One of the batch before can be merged by now.
+            if entry.taker is .Some(taker) && taker == own { add(dir, entry.name, Event { kind: "taken", value: "" })? }
+            continue
+        }
         add(dir, entry.name, Event { kind: "taken", value: own.clone() })?
         batch.push(entry.clone())
     }
+    add(dir, own, Event { kind: "batch", value: "${batch.len()} $seen" })?
     batch
+}
+
+/// Whether the open batch of `own` lacks a commit that arrived, or has one whose call ended.
+fn is_changed(entries: Vec<Entry>, own: Entry) -> bool {
+    if own.is_closed { return false }
+    if own.is_reopened { return true }
+    for entry in partners(entries, own) { if entry.sequence > own.seen { return true } }
+    let left: u64 = 0
+    for entry in open(entries) { if entry.taker is .Some(taker) && taker == own.name { left += 1 } }
+    left < own.size
+}
+
+/// The queue and the ticket of the publisher for which this process checks, if it does.
+fn batch() -> Option<(str, str)> needs { std.sys.Env } {
+    let path = std.sys.Env.var_non_empty(BATCH) ?? ""
+    let dir = std.path.parent(path) ?? ""
+    let base = dev.queue.runtime_dir("merge") ?? ""
+    // An old or a wrong value must lead to no other file.
+    if base.is_empty() || (std.path.parent(dir) ?? "") != base { return .None }
+    let name = std.path.relative(dir, path)
+    if dev.queue.numbers_of(name).is_none() { return .None }
+    .Some((dir, name))
+}
+
+/// Whether a command that needs a slot has to end, because the batch needs a new candidate. If not and the
+/// command `starts`, this closes the batch. `place` is its number in the queue for slots. Outside a merge, and
+/// if the queue cannot be used, the command goes on.
+// @mara implements REQ-MERGE-BATCH
+fn must_restart(place: Option<u64>, starts: bool) -> bool needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let found = batch()
+    let .Some((dir, name)) = found else { return false }
+    // Most looks find nothing new and need no lock.
+    let seen: Vec<Entry> = read(dir, false) ?? []
+    let first = find(seen, name)
+    let .Some(before) = first else { return false }
+    if !starts && !is_changed(seen, before) { return false }
+    try {
+        let mutex = dev.queue.lock(dir)?
+        defer { std.sys.Fs.close_quiet(move mutex) }
+        let entries = read(dir, false)?
+        let now = find(entries, name)
+        let .Some(own) = now else { return false }
+        if is_changed(entries, own) {
+            add(dir, name, Event { kind: "reopened", value: if place is .Some(number) { "$number" } else { "" } })?
+            return true
+        }
+        if starts && !own.is_closed { add(dir, name, Event { kind: "closed", value: "" })? }
+        false
+    } catch { dev.queue.Unavailable { .. } => false }
+}
+
+/// The ticket of the publisher for which this process checks, if it does.
+fn publisher() -> Option<Entry> needs { std.sys.Env, std.sys.Fs } {
+    let found = batch()
+    let .Some((dir, name)) = found else { return .None }
+    find(read(dir, false) ?? [], name)
+}
+
+/// The place in the queue for slots that an earlier candidate of this open batch had.
+// @mara implements REQ-MERGE-BATCH
+fn earlier_place() -> Option<u64> needs { std.sys.Env, std.sys.Fs } {
+    let own = publisher()
+    if own is .Some(entry) { entry.place } else { .None }
+}
+
+/// Whether this process checks for a batch that needs a new candidate.
+fn is_restarting() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let own = publisher()
+    own is .Some(entry) && entry.is_reopened
 }
 
 /// Takes `ticket` out of the queue, and returns what it said at the end.

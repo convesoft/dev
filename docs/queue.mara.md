@@ -134,7 +134,7 @@ Each command of a queued task takes its own slot. `dev` holds no slot between tw
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 
-At most the configured number of shared slots is in use. A waiting exclusive task blocks new shared grants and starts only after every running queued task finishes. Within each weight, `dev` grants slots in arrival order. When several slots become free at once, shared tasks that may all start can do so up to 100 ms apart in any order, and an exclusive task that arrives in between goes before those that have not started. An exclusive task does not start while `dev` cannot read an entry of the queue that may belong to a running command.
+At most the configured number of shared slots is in use. A waiting exclusive task blocks new shared grants and starts only after every running queued task finishes. Within each weight, `dev` grants slots in arrival order. A merge that [builds again with more commits](merge.mara.md) keeps its place. When several slots become free at once, shared tasks that may all start can do so up to 100 ms apart in any order, and an exclusive task that arrives in between goes before those that have not started. An exclusive task does not start while `dev` cannot read an entry of the queue that may belong to a running command.
 
 ---
 

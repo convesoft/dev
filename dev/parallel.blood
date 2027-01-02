@@ -465,10 +465,10 @@ pub fn run(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> u8 needs 
     report.status
 }
 
-fn result_of(state: State) -> str {
+fn result_of(state: State) -> str needs { std.sys.Env, std.sys.Fs } {
     match state {
         .Passed => "passed",
-        .Failed { status } => "failed with status $status",
+        .Failed { status } => if status == dev.merge_queue.REOPENED && dev.merge_queue.is_restarting() { "starts again" } else { "failed with status $status" },
         _ => "skipped",
     }
 }
