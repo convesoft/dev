@@ -4,33 +4,47 @@ namespace dev.merge
 /// The call cannot start. `message` says why.
 pub struct Refused { pub message: str }
 
-@derive(Copy)
-/// How one attempt ended. `Again` means that the branch moved before the update.
-enum End { Status { status: u8 }, Again, Signal { signal: i32, is_interrupt: bool } }
+/// How a merge or one attempt at it ended. `Again` means that the branch moved before the update. After
+/// `Rejected`, the candidate cannot be merged, or a check failed. An `Answer` holds for every commit in it.
+enum End { Answer { answer: dev.merge_queue.Answer }, Status { status: u8 }, Rejected { status: u8 }, Again, Signal { signal: i32, is_interrupt: bool } }
+
+/// Names the ticket of the merge that runs a command, for the calls below that command.
+const TICKET: str = "DEV_MERGE"
+
+/// Time between two looks at the merge queue.
+const POLL_NS: u64 = 100_000_000
 
 /// A branch that moves this often needs a queue.
 const ATTEMPTS: u64 = 5
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dev: $text") }
 
-/// Prints the result of a merge that is complete.
-fn tell(text: str) -> End needs { std.sys.Stdio } {
+/// Prints what became of `commit`, and returns the exit status.
+fn tell(answer: dev.merge_queue.Answer, remote: dev.merge_remote.Remote, commit: str) -> u8 needs { std.sys.Stdio } {
+    let text = match answer {
+        .Published { id } => "published $id to ${remote.branch} of ${remote.name}",
+        .Contained => "already merged: $commit is in ${remote.branch} of ${remote.name}",
+        .Failed { why } => {
+            say(why)
+            return 1
+        }
+    }
     std.sys.Stdio.write_out("$text\n") catch {
         std.sys.IoError { kind, .. } => {
             say("$text. Cannot write the output: $kind")
-            return .Status { status: 1 }
+            return 1
         }
     }
-    .Status { status: 0 }
+    0
 }
 
 /// Runs this `dev` with `words` in the candidate at `dir`, as a person would. `None` if it succeeded.
-/// It has its own slots in the queue, messages and restored files, all of the same kind as elsewhere.
-fn call(signals: dev.process.Signals, dir: str, words: [str]) -> Option<End> needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+/// `ticket` is the one of this merge, if it has one. It has its own slots in the queue, messages and restored files, all of the same kind as elsewhere.
+fn call(signals: dev.process.Signals, dir: str, ticket: str, words: [str]) -> Option<End> needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
     let argv: Vec<str> = ["/proc/self/exe"]
     for word in words { argv.push(word.clone()) }
     let told = dev.scope.Told.nothing()
-    let start = dev.process.Start { argv, env: dev.execute.environment_for([], dir, true), path: .None, cwd: dir.clone() }
+    let start = dev.process.Start { argv, env: dev.execute.environment_for([dev.config.Variable { name: TICKET.clone(), value: ticket.clone() }], dir, true), path: .None, cwd: dir.clone() }
     let outcome = dev.process.run(signals, start, true, .None, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => {
             say("cannot start dev in the merge candidate (error $errno)")
@@ -89,21 +103,21 @@ fn check_verification(ws: dev.projects.Workspace) fails { Refused } {
 /// Prepares and checks the candidate at `dir`. `None` if it passed.
 // @mara implements REQ-MERGE-PLAN
 // @mara implements REQ-MERGE-PUBLISH
-fn check(signals: dev.process.Signals, dir: str, commit: str, branch: str, plan: bool) -> Option<End> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+fn check(signals: dev.process.Signals, dir: str, ticket: str, commit: str, remote: dev.merge_remote.Remote, plan: bool) -> Option<End> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
     // The combined configuration decides, and it can differ from that of the submission.
     let ws = try {
         let found = dev.projects.load(dir)?
         check_verification(found)?
         let root_config = found.root_config
-        let still = root_config is .Some(config) && config.merge == .Some(dev.config.Merge { branch: branch.clone() })
-        if !still { fail Refused { message: "its dev.toml does not have [merge] with branch = \"$branch\", so somebody turned this off or changed the branch" } }
+        let still = root_config is .Some(config) && config.merge == .Some(dev.config.Merge { branch: remote.branch.clone() })
+        if !still { fail Refused { message: "its dev.toml does not have [merge] with branch = \"${remote.branch}\", so somebody turned this off or changed the branch" } }
         found
     } catch {
         dev.config.Invalid { message } => return refused(message),
         dev.checkout.Unknown { message } => return refused(message),
         Refused { message } => return refused(message),
     }
-    if plan { return call(signals, dir, ["verify", "--plan"]) }
+    if plan { return call(signals, dir, ticket, ["verify", "--plan"]) }
     let has_setup = false
     let has_cleanup = false
     for (_, config) in dev.projects.configs(ws, true) {
@@ -114,15 +128,15 @@ fn check(signals: dev.process.Signals, dir: str, commit: str, branch: str, plan:
     }
     // Before setup, there is nothing to clean up.
     if dev.process.arrived(signals) is .Some(got) { return .Some(.Signal { signal: got.signal, is_interrupt: dev.process.is_interrupt(got.signal) }) }
-    let end: Option<End> = if has_setup { call(signals, dir, ["setup"]) } else { .None }
-    if end.is_none() { end = call(signals, dir, ["verify"]) }
+    let end: Option<End> = if has_setup { call(signals, dir, ticket, ["setup"]) } else { .None }
+    if end.is_none() { end = call(signals, dir, ticket, ["verify"]) }
     if end.is_none() && !dev.merge_candidate.is_unchanged(dir, commit) {
         say("a check changed a tracked file or the commit in the merge candidate, so what passed is not what would be published")
         end = .Some(.Status { status: 1 })
     }
     if has_cleanup {
         // Also after a failure or a signal, because setup can have started something outside the checkout.
-        if call(signals, dir, ["cleanup"]) is .Some(failed) {
+        if call(signals, dir, ticket, ["cleanup"]) is .Some(failed) {
             say("dev cleanup failed for the merge candidate at $dir")
             if failed is .Signal { .. } { end = .Some(failed) }
         }
@@ -135,26 +149,71 @@ fn refused(message: str) -> Option<End> needs { std.sys.Stdio } {
     .Some(.Status { status: 2 })
 }
 
-/// Builds, checks and publishes one candidate on the newest commit of the branch.
+/// Marks `dir` as used by this process, so that no other one removes the candidate there.
+// @mara implements REQ-MERGE-RECOVERY
+fn hold(dir: str) -> dev.queue.Ticket needs { std.sys.Fs, dev.process.Libc } fails { Refused } {
+    let parent = std.path.parent(dir) ?? "/"
+    dev.queue.create_held(parent, "${std.path.relative(parent, dir)}.lock", 0, "") catch {
+        std.sys.IoError { path, kind } => fail Refused { message: "cannot place the merge candidate: $path: $kind" },
+    }
+}
+
+/// Removes the candidates of this repository whose calls are gone.
+// @mara implements REQ-MERGE-RECOVERY
+fn sweep(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused } {
+    let found: Vec<str> = dev.merge_candidate.listed(root) catch {
+        dev.checkout.Refused { message } => {
+            say("cannot look for old merge candidates: $message")
+            return
+        },
+    }
+    for dir in found {
+        if is_held("$dir.lock") { continue }
+        dev.merge_candidate.remove(root, dir) catch { dev.merge_candidate.Refused { message } => say(message) }
+    }
+    // A call can also end before or after its candidate exists. Those of other repositories stay.
+    let parent = std.path.parent(folder()?) ?? "/"
+    for item in std.sys.Fs.list(parent) ?? [] {
+        if !item.name.ends_with(".lock") { continue }
+        let lock = std.path.join(parent, item.name)
+        let is_there = std.sys.Fs.exists(lock[0..lock.len() - ".lock".len()]) ?? true
+        if !is_there && !is_held(lock) { dev.queue.remove(lock) }
+    }
+}
+
+/// Whether a live call holds the file `lock`. One that cannot be read may be held.
+fn is_held(lock: str) -> bool needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open(lock, .ReadNonBlock)?
+        defer { std.sys.Fs.close_quiet(move file) }
+        dev.queue.is_held(file)?
+    } catch { std.sys.IoError { kind, .. } => kind != .NotFound }
+}
+
+/// Builds and checks one candidate from `commits` on `base`, and publishes it unless this is a `plan`.
+/// `batch` are the tickets in `queue` that it belongs to. They learn its ID before the update.
 // @mara implements REQ-MERGE-PLAN
 // @mara implements REQ-MERGE-PUBLISH
-fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, commit: str, plan: bool) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped } {
-    let base = dev.merge_remote.tip(signals, remote)?
-    dev.merge_remote.fetch(signals, remote)?
+fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, base: str, commits: Vec<str>, plan: bool, queue: str, batch: Vec<str>) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.process.Stopped } {
     let dir = folder()?
-    let built = dev.merge_candidate.build(.Some(signals.clone()), remote.root, dir, base, [commit.clone()]) catch {
+    let held = hold(dir)?
+    defer { held.release() }
+    let built = dev.merge_candidate.build(.Some(signals.clone()), remote.root, dir, base, commits) catch {
         dev.merge_candidate.Refused { message } => {
             say(message)
-            return .Status { status: 1 }
+            return .Rejected { status: 1 }
         },
         _ => ?,
     }
-    let .Some(candidate) = built else { return tell("already merged: $commit is in ${remote.branch} of ${remote.name}") }
-    say("${if plan { "a merge would check" } else { "checking" }} $commit with ${remote.branch} of ${remote.name} at $base")
-    let ended = check(signals, dir, candidate.commit, remote.branch, plan)
+    let .Some(candidate) = built else { return .Answer { answer: .Contained } }
+    say("${if plan { "a merge would check" } else { "checking" }} ${std.text.join(commits, ", ")} with ${remote.branch} of ${remote.name} at $base")
+    let ticket = if batch.is_empty() { "" } else { std.path.join(queue, batch[0]) }
+    let ended = check(signals, dir, ticket, candidate.commit, remote, plan)
     dev.merge_candidate.remove(remote.root, dir) catch { dev.merge_candidate.Refused { message } => say(message) }
-    if ended is .Some(end) { return end }
+    if ended is .Some(end) { return if end is .Status { status } { .Rejected { status } } else { end } }
     if plan { return .Status { status: 0 } }
+    // Without this note, a call that takes over knows only that the branch contains its commit.
+    dev.merge_queue.tell(queue, batch, dev.merge_queue.Event { kind: "candidate", value: candidate.commit.clone() }) catch { dev.queue.Unavailable { why } => say("$why") }
     if dev.process.arrived(signals) is .Some(got) { fail dev.process.Stopped { signal: got.signal } }
     let fate = dev.merge_remote.publish(signals, remote, base, candidate.commit) catch {
         dev.process.Stopped { signal } => {
@@ -163,18 +222,152 @@ fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, commit
         },
     }
     match fate {
-        .Published => {
-            tell("published ${candidate.commit} to ${remote.branch} of ${remote.name}")
-        }
+        .Published => .Answer { answer: .Published { id: candidate.commit.clone() } },
         .Moved => .Again,
-        .Refused { why } => {
-            say("${remote.name} refused to update ${remote.branch}: $why")
-            .Status { status: 1 }
+        .Refused { why } => .Answer { answer: .Failed { why: "${remote.name} refused to update ${remote.branch}: $why" } },
+        .Unknown { why } => .Answer { answer: .Failed { why: "cannot tell whether ${candidate.commit} is in ${remote.branch} of ${remote.name}. Run dev merge again to find out: $why" } },
+    }
+}
+
+/// The newest commit of the branch, which this repository then has.
+fn newest(signals: dev.process.Signals, remote: dev.merge_remote.Remote) -> str needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.merge_remote.Failed, dev.process.Stopped } {
+    let base = dev.merge_remote.tip(signals, remote)?
+    dev.merge_remote.fetch(signals, remote)?
+    base
+}
+
+fn moved(remote: dev.merge_remote.Remote) needs { std.sys.Stdio } { say("${remote.branch} of ${remote.name} moved, so the merge starts again") }
+
+/// Publishes for the queue in `queue`, where `own` is the first ticket: its commit, and those of others
+/// that wait for the same branch. Returns what became of its own.
+// @mara implements REQ-MERGE-QUEUE
+// @mara implements REQ-MERGE-RECOVERY
+fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, own: dev.merge_queue.Entry) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped, dev.queue.Unavailable } {
+    sweep(remote.root)?
+    let commit = own.submission.commit.clone()
+    let batch: Vec<str> = []
+    let commits: Vec<str> = []
+    let moves: u64 = 0
+    while moves < ATTEMPTS {
+        let base = newest(signals, remote)?
+        if batch.is_empty() {
+            // An earlier publisher can have ended after the update and before its answer.
+            if dev.merge_remote.contains(signals, remote, base, commit)? {
+                for id in own.candidates {
+                    let is_there = dev.merge_remote.contains(signals, remote, base, id) catch { dev.merge_remote.Failed { .. } => false, _ => ? }
+                    if is_there { return .Answer { answer: .Published { id: id.clone() } } }
+                }
+                return .Answer { answer: .Contained }
+            }
+            let names: Vec<str> = []
+            for other in dev.merge_queue.partners(dev.merge_queue.read(queue, false)?, own) {
+                // One that is merged, or that Git cannot find, learns this on its own turn.
+                let is_merged = dev.merge_remote.contains(signals, remote, base, other.submission.commit) catch { dev.merge_remote.Failed { .. } => true, _ => ? }
+                if !is_merged { names.push(other.name.clone()) }
+            }
+            for entry in dev.merge_queue.take(queue, own.name, names)? {
+                batch.push(entry.name.clone())
+                if !commits.contains(entry.submission.commit) { commits.push(entry.submission.commit.clone()) }
+            }
         }
-        .Unknown { why } => {
-            say("cannot tell whether ${candidate.commit} is in ${remote.branch} of ${remote.name}. Run dev merge again to find out: $why")
-            .Status { status: 1 }
+        let end = attempt(signals, remote, base, commits, false, queue, batch)?
+        let others = batch.filter { name => name != own.name }
+        match end {
+            .Again => {
+                moves += 1
+                moved(remote)
+            }
+            .Answer { answer } => {
+                if !others.is_empty() {
+                    dev.merge_queue.tell(queue, others, dev.merge_queue.event_of(answer)) catch { dev.queue.Unavailable { why } => say("cannot tell the other calls the result, so they ask the remote: $why") }
+                }
+                return end
+            }
+            .Rejected { status } => {
+                if commits.len() == 1 { return .Status { status } }
+                say("${commits.len()} commits do not merge or pass together, so each is checked alone")
+                dev.merge_queue.tell(queue, others, dev.merge_queue.Event { kind: "alone", value: "" })?
+                batch = [own.name.clone()]
+                commits = [commit.clone()]
+            }
+            _ => return end,
         }
+    }
+    .Again
+}
+
+/// What a call with the ticket `own` tells its user while it waits.
+fn place_of(entries: Vec<dev.merge_queue.Entry>, own: dev.merge_queue.Entry) -> str {
+    if own.taker is .Some(taker) && dev.merge_queue.find(entries, taker) is .Some(publisher) {
+        return "process ${publisher.pid} in ${publisher.submission.checkout} checks this commit now and shows the output"
+    }
+    let position: u64 = 1
+    for entry in dev.merge_queue.open(entries) { if entry.sequence < own.sequence { position += 1 } }
+    "waiting, position $position in the merge queue${if own.is_alone { ", to check this commit alone" } else { "" }}"
+}
+
+/// Waits until somebody has an answer for the ticket `name`, or until it is the first one and publishes.
+// @mara implements REQ-MERGE-QUEUE
+fn wait(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, name: str) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped, dev.queue.Unavailable } {
+    let shown = ""
+    loop {
+        let entries = dev.merge_queue.read(queue, false)?
+        let found = dev.merge_queue.find(entries, name)
+        let .Some(own) = found else { fail dev.queue.Unavailable { why: "the ticket $name in $queue disappeared" } }
+        if own.answer is .Some(answer) { return .Answer { answer: answer.clone() } }
+        if dev.merge_queue.open(entries)[0].name == name { return lead(signals, remote, queue, own)? }
+        let next = place_of(entries, own)
+        if next != shown { say(next) }
+        shown = next
+        if dev.process.pause(signals, POLL_NS) is .Some(signal) { fail dev.process.Stopped { signal } }
+    }
+}
+
+/// Merges `commit` through the queue of the clone.
+// @mara implements REQ-MERGE-QUEUE
+// @mara implements REQ-MERGE-RECOVERY
+fn submit(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, commit: str) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let ticket = dev.merge_queue.join(queue, dev.merge_queue.Submission { commit: commit.clone(), checkout: remote.root.clone(), branch: remote.branch.clone(), remote: remote.name.clone(), target: dev.merge_remote.target(remote) })?
+    let name = ticket.name.clone()
+    let end: End = wait(signals, remote, queue, name) catch {
+        dev.process.Stopped { signal } => .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) },
+        dev.merge_remote.Failed { message } => unreadable(remote, message),
+        dev.queue.Unavailable { why } => unusable(why),
+        Refused { message } => {
+            say(message)
+            .Status { status: 2 }
+        }
+    }
+    let last = dev.merge_queue.leave(queue, ticket)
+    if end is .Signal { .. } && last is .Some(own) {
+        // The answer came first.
+        if own.answer is .Some(answer) { return .Answer { answer: answer.clone() } }
+        if own.taker is .Some(taker) && taker != name { say("stopped, but another call already checks $commit, so it may still be published. Run dev merge again to find out") }
+    }
+    end
+}
+
+fn unreadable(remote: dev.merge_remote.Remote, message: str) -> End needs { std.sys.Stdio } {
+    say("cannot read ${remote.branch} of ${remote.name}: $message")
+    .Status { status: 1 }
+}
+
+fn unusable(why: str) -> End needs { std.sys.Stdio } {
+    say("cannot use the merge queue: $why")
+    .Status { status: 1 }
+}
+
+/// Fails inside a command that holds a slot or that a merge of this queue runs, because waiting there keeps
+/// others from going on.
+// @mara implements REQ-MERGE-QUEUE
+fn check_place(queue: str) needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    if dev.queue.holder().is_some() {
+        fail Refused { message: "dev merge takes slots for its checks itself, so it cannot run inside a command that holds one. Call it directly, or give its task weight = \"light\"" }
+    }
+    let above = std.sys.Env.var_non_empty(TICKET) ?? ""
+    if (std.path.parent(above) ?? "") != queue { return }
+    for entry in dev.merge_queue.read(queue, false) ?? [] {
+        if std.path.join(queue, entry.name) == above { fail Refused { message: "a check of dev merge cannot call dev merge for the same clone, because each would wait for the other" } }
     }
 }
 
@@ -194,35 +387,34 @@ pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, st
     let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     let commit = submission(ws.root)?
     let remote = dev.merge_remote.find(ws.root, merge.branch) catch { dev.merge_remote.Failed { message } => fail Refused { message: "cannot use the remote: $message" } }
+    let queue = if plan { "" } else { dev.merge_queue.directory(ws.root) catch { dev.queue.Unavailable { why } => fail Refused { message: "cannot use the merge queue: $why" } } }
+    if !plan { check_place(queue)? }
     let signals = dev.process.watch()?
-    let end: End = .Again
-    try {
-        for _ in 0..ATTEMPTS {
-            end = attempt(signals, remote, commit, plan)?
-            if !(end is .Again) { break }
-            say("${remote.branch} of ${remote.name} moved, so the merge starts again")
-        }
+    let end: End = try {
+        if plan { attempt(signals, remote, newest(signals, remote)?, [commit.clone()], true, "", [])? } else { submit(signals, remote, queue, commit)? }
     } catch {
-        dev.merge_remote.Failed { message } => {
-            say("cannot read ${remote.branch} of ${remote.name}: $message")
-            end = .Status { status: 1 }
-        },
-        dev.process.Stopped { signal } => { end = .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) } },
+        dev.merge_remote.Failed { message } => unreadable(remote, message),
+        dev.queue.Unavailable { why } => unusable(why),
+        dev.process.Stopped { signal } => .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) },
         _ => ?,
     }
-    // One that arrived while nothing could take it still counts, unless the merge is complete.
-    if end is .Status { status } && status != 0 && dev.process.arrived(signals) is .Some(got) {
-        end = .Signal { signal: got.signal, is_interrupt: dev.process.is_interrupt(got.signal) }
-    }
-    match end {
+    let status: u8 = match end {
+        .Answer { answer } => tell(answer, remote, commit),
         .Status { status } => status,
+        .Rejected { status } => status,
         .Again => {
             say("${remote.branch} of ${remote.name} moved $ATTEMPTS times during the checks, so nothing was published")
             1
         }
         .Signal { signal, is_interrupt } => {
             if is_interrupt { dev.process.interrupt(signals) }
-            128 + signal.to_u8()
+            return 128 + signal.to_u8()
         }
     }
+    // One that arrived while nothing could take it still counts, unless the merge is complete.
+    if status != 0 && dev.process.arrived(signals) is .Some(got) {
+        if dev.process.is_interrupt(got.signal) { dev.process.interrupt(signals) }
+        return 128 + got.signal.to_u8()
+    }
+    status
 }

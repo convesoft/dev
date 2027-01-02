@@ -71,6 +71,11 @@ fn find(root: str, branch: str) -> Remote needs { std.sys.Env, std.sys.Process, 
     }
 }
 
+/// Stands for the branch and its address without showing a login. Two submissions with the same one can be
+/// published together.
+// @mara implements REQ-MERGE-QUEUE
+fn target(remote: Remote) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str("${remote.branch}\n${remote.url}"))) }
+
 /// The commit that the branch has on the remote now.
 fn tip(signals: dev.process.Signals, remote: Remote) -> str needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
     let name = "refs/heads/${remote.branch}"

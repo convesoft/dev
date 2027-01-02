@@ -71,8 +71,11 @@ fn runs_beside(entries: Vec<Entry>, place: Option<dev.output.Place>) -> bool nee
 }
 
 /// The directory of the queue.
-pub fn directory() -> str needs { std.sys.Env } fails { Unavailable } {
-    for (name, below) in [("DEV_RUNTIME_DIR", "queue"), ("XDG_RUNTIME_DIR", "dev/queue")] {
+pub fn directory() -> str needs { std.sys.Env } fails { Unavailable } { runtime_dir("queue")? }
+
+/// Where the files `kind` of running calls are. They are gone after a restart.
+fn runtime_dir(kind: str) -> str needs { std.sys.Env } fails { Unavailable } {
+    for (name, below) in [("DEV_RUNTIME_DIR", kind.clone()), ("XDG_RUNTIME_DIR", "dev/$kind")] {
         let .Some(value) = std.sys.Env.var_bytes(name) else { continue }
         let base = value.to_str() catch { std.Malformed { .. } => fail Unavailable { why: "$name is not valid UTF-8" } }
         if !base.starts_with("/") { fail Unavailable { why: "$name is not an absolute path" } }
@@ -276,18 +279,21 @@ fn lock(dir: str) -> std.os.Fd needs { std.sys.Fs, dev.process.Libc } fails { Un
 }
 
 /// Creates a ticket. The caller holds the lock of the queue.
-// @mara implements REQ-SLOT-RELEASE
 fn create(dir: str, sequence: u64, state: State, exclusive: bool, work: Work) -> Ticket needs { std.sys.Fs, dev.process.Libc } fails { std.sys.IoError } {
-    let pid = dev.process.Libc.getpid()
-    let new = std.path.join(dir, ".new-$pid")
-    let name = "$sequence-$pid"
+    create_held(dir, "$sequence-${dev.process.Libc.getpid()}", sequence, encode(state, exclusive, work))?
+}
+
+/// Creates the file `name` in `dir`, which this process holds until `release`.
+// @mara implements REQ-SLOT-RELEASE
+fn create_held(dir: str, name: str, sequence: u64, content: str) -> Ticket needs { std.sys.Fs, dev.process.Libc } fails { std.sys.IoError } {
+    let new = std.path.join(dir, ".new-${dev.process.Libc.getpid()}")
     let path = std.path.join(dir, name)
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .ReadWriteCreateTrunc, 0o600)?
     try {
         // The umask can have taken away the right to read it, which every other call needs.
         std.sys.set_file_mode(file, 0o600)?
         std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
-        std.sys.Fs.write_all(file, std.bytes.of_str(encode(state, exclusive, work)))?
+        std.sys.Fs.write_all(file, std.bytes.of_str(content))?
         std.sys.Fs.rename(new, path)?
     } catch {
         std.sys.IoError { kind, path } => {
@@ -296,7 +302,7 @@ fn create(dir: str, sequence: u64, state: State, exclusive: bool, work: Work) ->
             fail std.sys.IoError { kind, path }
         }
     }
-    Ticket { name, sequence, path, file }
+    Ticket { name: name.clone(), sequence, path, file }
 }
 
 /// Leaves the queue, or frees the slot.

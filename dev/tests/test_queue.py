@@ -570,6 +570,7 @@ class Queue(DevTest):
             "slots": 1,
             "running": [{"pid": first.pid, **job, "checkout": self.root}],
             "waiting": [{"pid": waiting.pid, **job, "checkout": str(other)}],
+            "merges": [],
         }
         self.assertEqual(shown, expected)
         text = self.run_dev("status").stdout

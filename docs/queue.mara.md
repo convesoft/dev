@@ -303,7 +303,7 @@ For its suggestion and its warnings, `dev doctor` uses the memory of the machine
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-`dev status` shows the running and queued tasks of every checkout on the machine. Each has its checkout, task, command and weight, how long it runs or waits, and its process. `dev status --json` prints the same facts as JSON.
+`dev status` shows the running and queued tasks of every checkout on the machine. Each has its checkout, task, command and weight, how long it runs or waits, and its process. It also shows each commit in a [merge queue](merge.mara.md) of the machine, with its branch, whether it waits or is being checked, for how long, and the processes that submitted and check it. `dev status --json` prints the same facts as JSON.
 
 ---
 

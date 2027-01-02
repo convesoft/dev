@@ -106,6 +106,7 @@ pub fn exec() -> str {
 pub fn status() -> str {
     """
     Show the commands that run in the queue of this machine or wait for a slot, from every checkout.
+    Also show the commits that dev merge checks or that wait for it.
 
     Tasks of weight shared and exclusive and dev exec use this queue if the machine has a settings file,
     ~/.config/dev/config.toml. The waiting commands are in the order in which they start.
@@ -154,6 +155,9 @@ pub fn merge() -> str {
     dev builds a merge commit in a worktree of its own and runs dev setup and dev verify there. If all
     checks pass and the branch has not moved, it updates the branch on the remote to exactly that
     commit. If the branch has moved, it starts again. By calling it, you confirm that HEAD was reviewed.
+
+    Calls from all worktrees of a clone wait for one another. The first one checks and publishes all
+    commits that wait together. If that fails, each is checked alone. dev status shows them.
 
     HEAD must be one commit on top of the branch, and the working tree must be clean. dev.toml names the
     branch, and its [verify] section the checks:

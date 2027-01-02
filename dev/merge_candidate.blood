@@ -134,6 +134,19 @@ priv fn lock_of(repo: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys
     found
 }
 
+/// The worktrees of `repo` that `build` made and nobody removed yet.
+// @mara implements REQ-MERGE-RECOVERY
+pub fn listed(repo: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let out: Vec<str> = []
+    let at = ""
+    for raw in dev.checkout.fields(ask(repo, false, ["worktree", "list", "--porcelain", "-z"])?) {
+        let field = std.text.from_utf8_lossy(raw)
+        if field.starts_with("worktree ") { at = field["worktree ".len()..field.len()].clone() }
+        if field == "locked $REASON" { out.push(at.clone()) }
+    }
+    out
+}
+
 /// The paths without a merged version in the index of the worktree.
 priv fn conflicts(dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
     let out: Vec<str> = []
