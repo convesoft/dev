@@ -464,7 +464,6 @@ pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, st
         dev.merge_remote.Failed { message } => unreadable(remote, message),
         dev.queue.Unavailable { why } => unusable(why),
         dev.process.Stopped { signal } => .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) },
-        _ => ?,
     }
     let status: u8 = match end {
         .Answer { answer } => tell(answer, remote, commit),
