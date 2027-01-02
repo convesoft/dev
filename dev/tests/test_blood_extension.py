@@ -466,3 +466,23 @@ class BloodExtensionTest(DevTest):
         self.assertNotIn("ignoring", ran.stderr)
         self.assertTrue((root / "out/app").is_file())
         self.assertEqual(len(self.actions(log)), 1)
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_test_dependencies_need_a_lock_even_for_build_and_check(self):
+        root, tools, log, env = self.fixture()
+        package = root / "app/package.blood"
+        write(package, APP_PACKAGE.replace("    deps:", '    test_deps: [Dep { name: "semver", source: .Blood }]\n    deps:'))
+        commands = [["build", "app.main", "-o", "dist/app"], ["check"], ["test"]]
+        for words in commands:
+            request = self.request(root, words[0], ["dev-blood", *words, "--offline"])
+            reply, _ = self.helper(root, tools, env, request)
+            self.assertIsNone(reply["inputs"], words)
+            ran = subprocess.run([self.real_blood, *words, "--offline"], cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(ran.returncode, 0)
+            self.assertIn("semver", ran.stdout + ran.stderr)
+        shutil.copyfile(pathlib.Path(__file__).resolve().parents[2] / "package.lock", root / "package.lock")
+        for words in commands:
+            request = self.request(root, words[0], ["dev-blood", *words, "--offline"])
+            inputs = self.described(*self.helper(root, tools, env, request))
+            self.assertIn("blood package semver", " ".join(inputs["tools"]))
+        self.assertEqual(self.actions(log), [])
