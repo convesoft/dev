@@ -1,0 +1,38 @@
+namespace blood
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "members reads plain paths and refuses patterns and unknown forms" {
+    let listed = members("// members: [\"old\"]\nWorkspace {\n    members: [\n        \"dev\", // the program\n        \"./npm/\",\n    ]\n    toolchain: \"0.0.28\"\n}\n")
+    assert(listed == .Some(["dev", "npm"]))
+    assert(members("Workspace { members: [] }") == .Some([]))
+    for text in ["Workspace {}", "Workspace { members: [\"pkg/*\"] }", "Workspace { members: [\"../dev\"] }", "Workspace { members: [\"a\" + \"b\"] }", "Workspace { members: [\"a//b\"] }", "Workspace { members: [\"a\"", "Workspace { members: names }"] {
+        assert(members(text).is_none())
+    }
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "identity needs a commit and a hash" {
+    let commit = "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+    let hash = "blake3:9376a67fa4ddf15279e2fbe4e1d33119366b8a248887502738dc032f835781f7"
+    let package = Package { ok: true, name: "semver", version: .Some("0.1.0"), source: Source { kind: "git", path: .None, commit: .Some(commit.clone()), hash: .Some(hash.clone()) }, deps: [], allow_ffi: false, entry: .None, ffi_summary: .None }
+    assert(identity(package) == .Some("blood package semver 0.1.0 $commit $hash"))
+    package.source.hash = .Some("blake3:93")
+    assert(identity(package).is_none())
+    package.source.hash = .None
+    assert(identity(package).is_none())
+    package.source.hash = .Some(hash)
+    package.source.commit = .Some("main")
+    assert(identity(package).is_none())
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "a tree with a symbolic link is not plain" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/inner")?
+        std.sys.write_text("/p/inner/a.blood", "")?
+        assert(is_plain_tree("/p"))
+        std.sys.Fs.symlink("/elsewhere", "/p/inner/link")?
+        assert(!is_plain_tree("/p"))
+        assert(!is_plain_tree("/missing"))
+    }
+}
