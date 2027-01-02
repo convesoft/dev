@@ -14,6 +14,30 @@ struct Step {
     cwd: str,
     weight: Option<str>,
     after: Vec<u64>,
+    @std.Json(omit_empty)
+    cache: Option<Cache>,
+}
+
+/// What a run would do with a step now: `reuse`, `run` or `later`. `origin` is the commit of the run whose
+/// pass it would reuse, `why` the reason to run, and `after` the place of the step that decides.
+@derive(std.Json)
+struct Cache {
+    action: str,
+    @std.Json(omit_empty)
+    origin: Option<str>,
+    @std.Json(omit_empty)
+    why: Option<str>,
+    @std.Json(omit_empty)
+    after: Option<u64>,
+}
+
+fn cache_of(outlook: dev.cache.Outlook) -> Option<Cache> {
+    match outlook {
+        .Group => .None,
+        .Reuse { origin } => .Some(Cache { action: "reuse", origin: .Some(origin.clone()), why: .None, after: .None }),
+        .Run { why } => .Some(Cache { action: "run", origin: .None, why: .Some(why.clone()), after: .None }),
+        .Later { after } => .Some(Cache { action: "later", origin: .None, why: .None, after: .Some(after) }),
+    }
 }
 
 @derive(std.Json)
@@ -26,11 +50,14 @@ fn describe(step: dev.plan.Step) -> Step {
     let env: std.Map<str, str> = std.Map.new()
     for variable in step.env { env.insert(variable.name.clone(), variable.value.clone()) }
     let weight: Option<str> = if run.is_empty() { .None } else { .Some(dev.list.name_of(step.weight)) }
-    Step { project: step.project.clone(), task: step.task.clone(), variant: step.variant.clone(), run, env, cwd: step.cwd.clone(), weight, after: step.after.clone() }
+    Step { project: step.project.clone(), task: step.task.clone(), variant: step.variant.clone(), run, env, cwd: step.cwd.clone(), weight, after: step.after.clone(), cache: .None }
 }
 
 /// Several lines about the steps at `indices` of `steps`, resolving `needs` against `steps`.
-pub fn text_subset(steps: Vec<dev.plan.Step>, indices: Vec<u64>) -> str {
+pub fn text_subset(steps: Vec<dev.plan.Step>, indices: Vec<u64>) -> str { text_with(steps, indices, []) }
+
+/// The same, with the outlook for each step unless `outlooks` is empty.
+fn text_with(steps: Vec<dev.plan.Step>, indices: Vec<u64>, outlooks: Vec<dev.cache.Outlook>) -> str {
     let lines: Vec<str> = []
     for idx in indices {
         let shown = describe(steps[idx])
@@ -49,6 +76,13 @@ pub fn text_subset(steps: Vec<dev.plan.Step>, indices: Vec<u64>) -> str {
         }
         for words in shown.run { lines.push("  run: ${dev.call.to_shell(words)}") }
         lines.push("  weight: $weight")
+        if outlooks.is_empty() { continue }
+        match outlooks[idx] {
+            .Group => {}
+            .Reuse { origin } => lines.push("  cache: reuse the pass from $origin"),
+            .Run { why } => lines.push("  cache: run, because $why"),
+            .Later { after } => lines.push("  cache: decide after ${dev.config.step_label(steps[after].project, steps[after].task, steps[after].variant)}"),
+        }
     }
     if lines.is_empty() { "nothing to run" } else { std.text.join(lines, "\n") }
 }
@@ -66,5 +100,14 @@ pub fn text(steps: Vec<dev.plan.Step>) -> str {
 pub fn json(steps: Vec<dev.plan.Step>) -> str {
     let shown: Vec<Step> = []
     for step in steps { shown.push(describe(step)) }
+    std.json.encode(Steps { steps: shown })
+}
+
+/// The plan of `dev verify`, with what the cache would do for each step.
+// @mara implements REQ-VERIFY-PLAN
+pub fn verification(steps: Vec<dev.plan.Step>, outlooks: Vec<dev.cache.Outlook>, as_json: bool) -> str {
+    if !as_json { return text_with(steps, [i for i in 0..steps.len()], outlooks) }
+    let shown: Vec<Step> = []
+    for i in 0..steps.len() { shown.push(Step { cache: cache_of(outlooks[i]), ..describe(steps[i]) }) }
     std.json.encode(Steps { steps: shown })
 }

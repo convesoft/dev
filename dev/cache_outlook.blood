@@ -1,0 +1,78 @@
+/// Tells, without a change to anything, which steps of a plan would reuse a pass.
+namespace dev.cache
+
+const FRESH: str = "--fresh was given"
+
+/// What a run would do with a step now. `Later` depends on a prerequisite that runs or restores files
+/// first, because the inputs of the step can change then.
+pub enum Outlook { Group, Reuse { origin: str }, Run { why: str }, Later { after: u64 } }
+
+/// Whether `root` has every one of `outputs`, or a correct copy of it is stored. `.Some(true)` says that
+/// nothing has to be restored, and `.None` that the task has to run.
+fn in_place(common: str, root: str, outputs: Vec<Output>) -> Option<bool> needs { std.sys.Fs } {
+    let all = true
+    for output in outputs {
+        if !dev.extension.clear_output(root, output.path) { return .None }
+        if is_current(std.path.join(root, output.path), output) { continue }
+        all = false
+        let .Some(dir) = private_dir(common, OUTPUTS_DIR, false) else { return .None }
+        if digest(std.path.OsPath.from_str(std.path.join(dir, output.hash))) != .Some(output.hash.clone()) { return .None }
+    }
+    .Some(all)
+}
+
+/// What a run would do with `step` if nothing changed before it, and whether that leaves every file as it
+/// is. It asks the extension helper, as a run does.
+// @mara implements REQ-VERIFY-PLAN
+fn outlook(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.Start) -> (Outlook, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped } {
+    let described = dev.extension.describe(signals, step, start) catch {
+        dev.process.Stopped { signal } => fail dev.process.Stopped { signal },
+        dev.extension.InvalidDescription { .. } => return (.Run { why: "its extension gave an invalid input description" }, false),
+    }
+    let .Some(inputs) = described else { return (.Run { why: UNKNOWN }, false) }
+    let (common, id) = match locate_pass(step, start, inputs) {
+        .Off { why } => return (.Run { why: why.clone() }, false),
+        .Unknown { why } => return (.Run { why: why.clone() }, false),
+        .Known { common, key: found, .. } => (common.clone(), found.clone()),
+    }
+    let .Some(pass) = matching(common, id, inputs) else { return (.Run { why: NO_PASS }, false) }
+    let .Some(settled) = in_place(common, step.root, pass.outputs) else { return (.Run { why: NO_COPY }, false) }
+    (.Reuse { origin: pass.origin.clone() }, settled)
+}
+
+const UNKNOWN: str = "its inputs are not known"
+
+/// The outlook for each of `steps`, in the same order.
+// @mara implements REQ-VERIFY-PLAN
+// @mara implements REQ-VERIFY-FRESH
+pub fn outlooks(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> Vec<Outlook> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped } {
+    let found: Vec<Outlook> = []
+    // The step that can change files before or in each step, if there is one.
+    let changes: Vec<Option<u64>> = []
+    for i in 0..steps.len() {
+        if dev.process.pause(signals, 0) is .Some(signal) { fail dev.process.Stopped { signal } }
+        let step = steps[i]
+        let before: Option<u64> = .None
+        for place in step.after { if before.is_none() { before = changes[place] } }
+        if step.commands.is_empty() {
+            found.push(.Group)
+            changes.push(before)
+            continue
+        }
+        let start = dev.execute.start_of(step)
+        let (next, settled): (Outlook, bool) = if !step.describe || step.commands.len() != 1 || dev.extension.helper_for(start).is_none() {
+            (.Run { why: UNKNOWN }, false)
+        } else if excluded(step) is .Some(why) {
+            (.Run { why }, false)
+        } else if step.fresh {
+            (.Run { why: FRESH }, false)
+        } else if before is .Some(place) {
+            (.Later { after: place }, false)
+        } else {
+            outlook(signals, step, start)?
+        }
+        found.push(next)
+        changes.push(if settled { before } else { .Some(i) })
+    }
+    found
+}

@@ -236,6 +236,8 @@ needs = [{{ root = true, task = "prep" }}]
             ("positional", ("verify", "one")),
             ("positional after dashes", ("verify", "--", "one")),
             ("repeated flag", ("verify", "--full", "--full")),
+            ("repeated fresh", ("verify", "--fresh", "--fresh")),
+            ("fresh json without plan", ("verify", "--fresh", "--json")),
             ("variant switch", ("verify", "--variant", "x")),
         )
         for name, words in cases:
