@@ -78,12 +78,22 @@ fn read_ticket(file: std.os.Fd, name: str, sequence: u64, pid: u64) -> Entry nee
     entry
 }
 
-/// The tickets of live calls in `dir`, in the order of arrival. With `sweep`, which needs the lock of the
-/// queue, it deletes the others. One that cannot be read could be the first, so nobody may ignore it.
+/// The tickets of live calls in a queue, in the order of arrival, and why one of them is missing, if one is.
+struct Scan { entries: Vec<Entry>, unreadable: Option<str> }
+
+/// The live tickets in `dir`. One that cannot be read could be the first, so nobody in the queue may ignore it.
 fn read(dir: str, sweep: bool) -> Vec<Entry> needs { std.sys.Fs } fails { dev.queue.Unavailable } {
+    let found = scan(dir, sweep)?
+    if found.unreadable is .Some(why) { fail dev.queue.Unavailable { why: why.clone() } }
+    found.entries
+}
+
+/// Reads the tickets in `dir`. With `sweep`, which needs the lock of the queue, it deletes those of dead calls.
+fn scan(dir: str, sweep: bool) -> Scan needs { std.sys.Fs } fails { dev.queue.Unavailable } {
     let out: Vec<Entry> = []
+    let unreadable: Option<str> = .None
     let items = std.sys.Fs.list(dir) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return [],
+        std.sys.IoError { kind: .NotFound, .. } => return Scan { entries: [], unreadable: .None },
         std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $dir: $kind" },
     }
     for item in items {
@@ -99,14 +109,14 @@ fn read(dir: str, sweep: bool) -> Vec<Entry> needs { std.sys.Fs } fails { dev.qu
             if dev.queue.is_held(file)? { out.push(read_ticket(file, item.name, sequence, pid)?) } else if sweep { dev.queue.remove(path) }
         } catch {
             std.sys.IoError { kind: .NotFound, .. } => continue,
-            std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $path: $kind" },
+            std.sys.IoError { kind, .. } => { unreadable = .Some("cannot read $path: $kind") }
         }
     }
     out.sort_by { a, b => a.sequence.cmp(b.sequence) }
     // A call that is gone holds nobody.
     let names = [entry.name.clone() for entry in out]
     for i in 0..out.len() { if out[i].taker is .Some(taker) && !names.contains(taker) { out[i].taker = .None } }
-    out
+    Scan { entries: out, unreadable }
 }
 
 fn find(entries: Vec<Entry>, name: str) -> Option<Entry> {
@@ -172,13 +182,26 @@ fn event_of(answer: Answer) -> Event {
     }
 }
 
+/// The ticket `name` if it is its turn to publish. A look without the lock can mix two moments: the publisher
+/// can write an answer and leave in between.
+// @mara implements REQ-MERGE-RECOVERY
+fn turn(dir: str, name: str) -> Option<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    let waiting = open(read(dir, true)?)
+    if !waiting.is_empty() && waiting[0].name == name { .Some(waiting[0].clone()) } else { .None }
+}
+
 /// Takes those of `names` that still wait into the batch of `own`, and returns the batch in order.
 // @mara implements REQ-MERGE-QUEUE
 fn take(dir: str, own: str, names: Vec<str>) -> Vec<Entry> needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
     let mutex = dev.queue.lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     let batch: Vec<Entry> = []
-    for entry in read(dir, true)? {
+    let entries = read(dir, true)?
+    // Somebody can delete files. Without its own commit, the batch would say nothing about it.
+    if find(entries, own).is_none() { fail lost(dir, own) }
+    for entry in entries {
         if entry.name != own && !names.contains(entry.name) { continue }
         add(dir, entry.name, Event { kind: "taken", value: own.clone() })?
         batch.push(entry.clone())
@@ -204,15 +227,23 @@ fn leave(dir: str, move ticket: dev.queue.Ticket) -> Option<Entry> needs { std.s
     find(entries, name)
 }
 
-/// The entries of every clone on this machine that have no result yet. It takes no lock.
+fn lost(dir: str, name: str) -> dev.queue.Unavailable { dev.queue.Unavailable { why: "the ticket $name in $dir disappeared" } }
+
+/// The entries of every clone on this machine that have no result yet, and why some are missing. It takes no lock.
 // @mara implements REQ-STATUS
-fn all() -> Vec<Entry> needs { std.sys.Env, std.sys.Fs } fails { dev.queue.Unavailable } {
+fn all() -> (Vec<Entry>, Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { dev.queue.Unavailable } {
     let base = dev.queue.runtime_dir("merge")?
     let out: Vec<Entry> = []
+    let problems: Vec<str> = []
     let items = std.sys.Fs.list(base) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return [],
+        std.sys.IoError { kind: .NotFound, .. } => return ([], []),
         std.sys.IoError { kind, .. } => fail dev.queue.Unavailable { why: "cannot read $base: $kind" },
     }
-    for item in items { for entry in open(read(std.path.join(base, item.name), false)?) { out.push(entry.clone()) } }
-    out
+    for item in items {
+        // The queue of one clone must not hide those of the others.
+        let found = scan(std.path.join(base, item.name), false) catch { dev.queue.Unavailable { why } => Scan { entries: [], unreadable: .Some(why) } }
+        if found.unreadable is .Some(why) { problems.push(why.clone()) }
+        for entry in open(found.entries) { out.push(entry.clone()) }
+    }
+    (out, problems)
 }

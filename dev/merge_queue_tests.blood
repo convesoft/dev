@@ -26,3 +26,36 @@ test "a batch has only open tickets for the same branch that need not be alone" 
     assert [entry.sequence for entry in partners(all, own)] == [5]
     assert partners(all, alone).is_empty()
 }
+
+// @mara verifies REQ-MERGE-RECOVERY
+test "a turn comes with what the publisher wrote before it left" {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("merge-queue")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.path.join(temp.path(), "queue")
+        let first = join(dir, submission("t"))?
+        let second = join(dir, submission("t")) catch {
+            dev.queue.Unavailable { why } => {
+                first.release()
+                fail dev.queue.Unavailable { why }
+            },
+        }
+        // The tickets have to go before an assertion can end the test.
+        let (one, two) = (first.name.clone(), second.name.clone())
+        let early: Option<Option<Entry>> = try turn(dir, two)
+        let batch: Vec<Entry> = take(dir, one, [two.clone()]) ?? []
+        for (kind, value) in [("candidate", "abc"), ("alone", "")] { tell(dir, [two.clone()], Event { kind: kind.clone(), value: value.clone() }) ?? () }
+        let _ = leave(dir, first)
+        let now: Option<Option<Entry>> = try turn(dir, two)
+        tell(dir, [two.clone()], event_of(.Failed { why: "no" })) ?? ()
+        let after: Option<Option<Entry>> = try turn(dir, two)
+        let last = leave(dir, second)
+        assert early == .Some(.None)
+        assert batch.len() == 2
+        assert now is .Some(.Some(entry)) && entry.is_alone && entry.candidates == ["abc"] && entry.taker.is_none()
+        // With an answer, it is nobody's turn.
+        assert after == .Some(.None)
+        assert last is .Some(entry) && entry.answer == .Some(.Failed { why: "no" })
+        assert read(dir, false)?.is_empty()
+    }
+}

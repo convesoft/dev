@@ -26,3 +26,10 @@ Note from dev-c96h2g: a `dev merge` that is killed (SIGKILL, power loss) leaves 
 - A batch is everything that waits when the publisher starts. If a batch of several fails, each commit is checked alone in order. dev-54farv replaces that by splitting.
 - `dev checks` passed: 901 tests in the source, none not run, none without a pass. `test_merge_queue` has 13 tests with linked worktrees and a bare remote. Six calls at once led to 2 checks and 2 updates.
 - Ruled out: tickets in the Git directory (status could not find other clones), and a shared lock for the publisher (the first ticket already says who it is).
+
+## Review 1 and ARM64
+
+- Review of f3ab2c0 found: a deleted ticket file led to a false "already merged" or "published" (fixed: `take` fails without its own ticket; the new test fails without that guard), and a look without the lock could start a turn with an old copy of the ticket (fixed: `turn` reads it under the lock). Also fixed: one unreadable ticket hid all of `dev status`, and the user of an address with a password stayed in messages.
+- ARM64 CI failed once in `test_tasks_take_turns_and_a_measurement_goes_first`, because the state it expects can end within one look. The test now waits for the message. `main` failed once in `test_verify_cache` because of background maintenance of Git in the test repository, which the tests now turn off.
+- 20 runs on an Apple M1 showed a fault of `test_a_publisher_killed_around_the_update_costs_no_second_merge`: the previous case left a file that let the next check go on.
+- After the fixes: `dev checks` passed with 905 tests in the source, and 15 runs of both merge suites had no failure.

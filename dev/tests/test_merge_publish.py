@@ -299,7 +299,7 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
         ssh.write_text("#!/bin/sh\necho 'SECRET@example.invalid: Permission denied (publickey).' >&2\nexit 255\n")
         ssh.chmod(0o755)
         git("config", "core.sshCommand", str(ssh), cwd=self.repo)
-        for url in ("SECRET@example.invalid:org/repo.git", "ssh://SECRET@example.invalid/org/repo.git"):
+        for url in ("SECRET@example.invalid:org/repo.git", "ssh://SECRET@example.invalid/org/repo.git", "ssh://SECRET:word@example.invalid/org/repo.git"):
             with self.subTest(url):
                 git("config", "remote.origin.url", url, cwd=self.repo)
                 said = self.merge(status=1).stderr

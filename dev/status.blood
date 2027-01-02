@@ -112,7 +112,8 @@ pub fn show(json: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, s
     let now = std.sys.Clock.wall()
     for entry in found.entries { if !(entry.state is .Waiting) { queue.running.push(job_of(entry, now)) } }
     for entry in dev.queue.waiting(found.entries) { queue.waiting.push(job_of(entry, now)) }
-    let merges = dev.merge_queue.all()?
+    let (merges, problems) = dev.merge_queue.all()?
+    for why in problems { std.sys.Stdio.eprintln("dev: $why") }
     for entry in merges { queue.merges.push(merge_of(entry, merges, now)) }
     if json { std.json.encode(queue) } else { text_of(queue) }
 }

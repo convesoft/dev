@@ -313,9 +313,14 @@ fn wait(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: st
     loop {
         let entries = dev.merge_queue.read(queue, false)?
         let found = dev.merge_queue.find(entries, name)
-        let .Some(own) = found else { fail dev.queue.Unavailable { why: "the ticket $name in $queue disappeared" } }
+        let .Some(own) = found else { fail dev.merge_queue.lost(queue, name) }
         if own.answer is .Some(answer) { return .Answer { answer: answer.clone() } }
-        if dev.merge_queue.open(entries)[0].name == name { return lead(signals, remote, queue, own)? }
+        if dev.merge_queue.open(entries)[0].name == name {
+            let first = dev.merge_queue.turn(queue, name)?
+            if first is .Some(now) { return lead(signals, remote, queue, now)? }
+            // An answer or a lost ticket shows in the next look.
+            continue
+        }
         let next = place_of(entries, own)
         if next != shown { say(next) }
         shown = next

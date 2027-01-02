@@ -28,6 +28,7 @@ pwd >>"%(control)s/places"
 # Git as `dev` finds it. It notes every contact with the remote, and `control/push` can replace a push.
 GIT = """#!/bin/sh
 for word; do
+	case "$word" in fetch | cherry-pick) [ ! -e "%(control)s/at-$word" ] || . "%(control)s/at-$word" ;; esac
 	case "$word" in
 	push | fetch | cherry-pick) [ ! -e "%(control)s/slow-$word" ] || { "%(control)s/linger" & echo $! >"%(control)s/child"; wait; } ;;
 	esac

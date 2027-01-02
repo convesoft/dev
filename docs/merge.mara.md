@@ -92,7 +92,7 @@ The call that came first publishes. It takes all commits that wait for the same 
 
 If a batch of several commits does not merge or does not pass, each of them is then checked alone, in order. So one bad commit stops no other, and its own call shows why. No branch or file of a caller changes.
 
-A waiting call holds no slot of the machine. `dev merge` therefore refuses to start inside a command that holds one, such as `dev exec dev merge`, or inside a check of its own queue. The queue is in `$DEV_RUNTIME_DIR/merge`, or in `$XDG_RUNTIME_DIR/dev/merge` without that variable. Without either, `dev merge` fails.
+A waiting call holds no slot of the machine. `dev merge` therefore refuses to start inside a command that holds one, such as `dev exec dev merge`, or inside a check of its own queue. The queue is in `$DEV_RUNTIME_DIR/merge`, or in `$XDG_RUNTIME_DIR/dev/merge` without that variable. Without either, `dev merge` fails. It also fails, and publishes nothing for its caller, if a file of the queue is lost before the batch is made or cannot be read.
 
 ---
 

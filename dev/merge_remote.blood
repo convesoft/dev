@@ -46,10 +46,10 @@ fn told(signals: dev.process.Signals, remote: Remote, words: [str]) -> str needs
 /// `text` without the address of the remote and its login, or `otherwise` if it is empty.
 fn hidden(remote: Remote, text: str, otherwise: str) -> str {
     let shown = text.replace(remote.url, remote.name).replace(remote.alias, remote.name)
-    // ssh names only the user and the host, and a token can be the user.
+    // ssh names only the user and the host, and so does Git if there is a password. A token can be the user.
     let parts = remote.url.split("://")
     let login = parts[parts.len() - 1].split("/")[0].split("@")
-    if login.len() > 1 && !login[0].is_empty() { shown = shown.replace("${login[0]}@", "") }
+    if login.len() > 1 { for part in [login[0].clone(), login[0].split(":")[0].clone()] { if !part.is_empty() { shown = shown.replace("$part@", "") } } }
     shown = shown.trim()
     if shown.is_empty() { otherwise.clone() } else { shown }
 }
