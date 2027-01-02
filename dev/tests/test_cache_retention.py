@@ -155,7 +155,14 @@ class CacheRetentionTest(CacheTest):
                 self.ran(f"run {number}")
                 self.assert_gone(*odd)
                 self.assertLess(abs(time.time() - swept.stat().st_mtime), MINUTE)
-        huge = [self.fake(letter, 2 ** 62, 2 * DAY) for letter in "abcde"]
+        # The sum of these would overflow. ext4 refuses such a size, but also allows no file that could.
+        size = 2 ** 62
+        try:
+            with open(self.base / "probe", "wb") as probe:
+                probe.truncate(size)
+        except OSError:
+            size = 2 ** 43
+        huge = [self.fake(letter, size, 2 * DAY) for letter in "abcde"]
         self.ran("huge")
         for pair in huge:
             self.assert_gone(*pair)
