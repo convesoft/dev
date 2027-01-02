@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from support import DevTest, commit, git
+from support import DevTest, commit, git, path_without
 
 WORKSPACE = """Workspace {
     members: ["app", "lib"]
@@ -145,7 +145,7 @@ class BloodExtensionTest(DevTest):
         git("init", "-q", cwd=root)
         commit("fixture", cwd=root)
         os.chdir(root)
-        env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+        env = {**os.environ, "PATH": f"{tools}{os.pathsep}{path_without('dev-blood')}"}
         env = {name: value for name, value in env.items() if not name.startswith("BLOOD_")}
         return root, tools, log, env
 
@@ -425,7 +425,7 @@ test "reads a file outside every member" {
         self.assertTrue(self.covered(inputs, "lib/lib.blood"))
         self.assertEqual(self.actions(log), [])
         subprocess.run([self.real_blood, *args], cwd=root, env=env, capture_output=True, check=True)
-        narrow = self.described(*self.helper(root, tools, env, self.request(root, "build", ["dev-blood", *args, "--after-check"])))
+        narrow = self.described(*self.helper(root, tools, env, self.request(root, "build", ["dev-blood", "build", "--after-check", *args[1:]])))
         self.assertEqual(narrow["trees"], ["app", "lib"])
         self.assertEqual(narrow["files"], ["app/package.blood", "lib/package.blood", "package.lock", "workspace.blood"])
         self.assertEqual({**narrow, "files": [], "trees": []}, {**inputs, "files": [], "trees": []})
@@ -444,6 +444,21 @@ test "reads a file outside every member" {
         reply, _ = self.helper(root, tools, env, request)
         self.assertIsNone(reply["inputs"])
         self.assertEqual(self.actions(log), [])
+
+    # @mara verifies REQ-BLOOD-TASK
+    # @mara verifies REQ-BLOOD-REUSE
+    def test_only_the_flag_directly_after_build_stays_with_the_extension(self):
+        root, tools, log, env = self.fixture()
+        self.program(tools / "blood", f"#!{sys.executable}\nimport sys\nprint(sys.argv[1:])\n")
+        flag = "--after-check"
+        for words, passed in ((["build", flag, "app.main"], ["build", "app.main"]),
+                              (["build", flag, "app.main", flag], ["build", "app.main", flag]),
+                              (["build", "-o", flag, "app.main"], ["build", "-o", flag, "app.main"]),
+                              (["check", flag], ["check", flag]),
+                              (["test", flag], ["test", flag])):
+            with self.subTest(words):
+                ran = subprocess.run([tools / "dev-blood", *words], cwd=root, env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(ran.stdout, f"{passed}\n")
 
     # @mara verifies REQ-BLOOD-TASK
     def test_unsupported_task_is_rejected_and_compiler_failure_status_is_preserved(self):

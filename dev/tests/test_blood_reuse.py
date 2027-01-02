@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tomllib
 
-from support import DevTest, commit, git
+from support import DevTest, commit, git, path_without
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROGRAMS = {"dev": "dev", "npm": "dev-npm", "cargo": "dev-cargo"}
@@ -32,6 +32,21 @@ if "--target" in words:
     del words[at:at + 2]
     os.environ.pop("BLOOD_CPU", None)
 os.execv(%(blood)r, [%(blood)r, *words])
+"""
+
+TOOL = """#!/bin/sh
+case "$*" in
+--version) if [ -n "$%(variable)s" ]; then echo "$%(variable)s"; exit; fi ;;
+*-print-file-name=*)
+	words="$*"
+	name="${words##*-print-file-name=}"
+	[ ! -e "%(runtime)s/$name" ] || name="%(runtime)s/$name"
+	echo "$name"
+	exit
+	;;
+*-print-libgcc-file-name) echo none; exit ;;
+esac
+exec "%(real)s" "$@"
 """
 
 MAIN = """namespace {name}
@@ -98,6 +113,12 @@ class BloodReuseTest(DevTest):
         for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
             write(home / f".blood/toolchains/v{version}" / name, f"{name} of Blood\n")
             write(home / ".blood/toolchains/v9.9.9" / name, f"{name} of Blood\n")
+        # The linker and the C compiler answer as if their version or their runtime had changed.
+        self.runtime = base / "runtime"
+        write(self.runtime / "libgcc.a", "one")
+        for name, variable in (("clang", "FAKE_CLANG"), ("ld.lld", "FAKE_LINKER")):
+            write(self.tools / name, TOOL % {"real": shutil.which(name), "variable": variable, "runtime": self.runtime})
+            (self.tools / name).chmod(0o755)
         os.symlink(self.dev, self.tools / "dev")
         self.extension = [self.tools / "dev-blood", self.tools / "dev-blood.inputs-v1"]
         for link in self.extension:
@@ -108,7 +129,7 @@ class BloodReuseTest(DevTest):
         git("worktree", "add", "-q", "--detach", str(self.linked), cwd=self.repo)
         self.env = {name: value for name, value in os.environ.items()
                     if name not in ("CI", "DEV_CACHE") and not name.startswith(("BLOOD_", "GITHUB_", "GITLAB_", "GIT_"))}
-        self.env.update(HOME=str(home), PATH=f"{self.tools}{os.pathsep}{os.environ['PATH']}",
+        self.env.update(HOME=str(home), PATH=f"{self.tools}{os.pathsep}{path_without('dev-blood')}",
                         BLOOD_MUSL_SYSROOT=str(self.musl))
 
     def build(self, cwd=None, status=0, script=False, **env):
@@ -185,7 +206,13 @@ class BloodReuseTest(DevTest):
         fake.unlink()
         self.assertEqual(self.build(), [])
 
-        self.assertEqual(self.build(FAKE_VERSION="9.9.9"), everything)
+        for version in ({"FAKE_VERSION": "9.9.9"}, {"FAKE_CLANG": "99"}, {"FAKE_LINKER": "99"}):
+            with self.subTest(version):
+                self.assertEqual(self.build(**version), everything)
+                self.assertEqual(self.build(**version), [])
+        write(self.runtime / "libgcc.a", "two")
+        self.assertEqual(self.build(), everything)
+        self.assertEqual(self.build(), [])
         for name in ("libc.a", "crt1.o"):
             with self.subTest(name):
                 write(self.musl / f"usr/lib/{os.uname().machine}-linux-musl" / name, "two")

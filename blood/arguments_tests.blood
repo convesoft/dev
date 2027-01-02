@@ -83,8 +83,9 @@ test "action declines unsupported and incomplete flags" {
 }
 
 // @mara verifies REQ-BLOOD-REUSE
-test "a build says once that a check of the workspace passed" {
-    assert action(["build", "app.main", "-o", "dist/app", "--after-check"]) == .Some(.Build { entry: "app.main", output: "dist/app", target: .None, after_check: true })
+test "a build says first that a check of the workspace passed" {
+    assert action(["build", "--after-check", "app.main", "-o", "dist/app"]) == .Some(.Build { entry: "app.main", output: "dist/app", target: .None, after_check: true })
     assert action(["build", "--after-check", "app.main", "-o", "dist/app", "--after-check"]) is .None
+    assert action(["build", "app.main", "-o", "--after-check"]) is .None
     assert action(["check", "--after-check"]) is .None
 }

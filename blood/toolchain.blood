@@ -28,21 +28,72 @@ fn version_text(text: str) -> str {
     std.text.join(out, "\n")
 }
 
-/// The linker and the C library that go into a static program for `target`, such as
-/// x86_64-unknown-linux-musl. No version says which musl is installed, so this reads its files.
-/// `None` where they are not in the directory of Debian's musl-dev, because Blood then finds others.
+/// The versions of every linker that Blood can choose: one beside the C compiler, then one with the
+/// major version of Clang in its name, then the one on PATH. Which one it takes is its own affair.
+// @mara implements REQ-BLOOD-INPUTS
+fn linkers(cc_path: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(major) = probe([cc_path.clone(), "-dumpversion"]) else { return .None }
+    let versioned = "ld.lld-${major.split(".")[0]}"
+    let words: Vec<str> = [versioned.clone(), "ld.lld"]
+    for path in [cc_path.clone(), std.sys.Fs.resolve(cc_path) ?? cc_path.clone()] {
+        let .Ok(folder) = (try std.path.parent(path)) else { return .None }
+        words.push(std.path.join(folder, versioned))
+        words.push(std.path.join(folder, "ld.lld"))
+    }
+    let found: Vec<str> = []
+    for word in words {
+        let .Some(version) = probe([word.clone(), "--version"]) else { continue }
+        let leaf = std.path.file_name(word) ?? "ld.lld"
+        let place = if word.contains("/") { "beside the C compiler" } else { "on PATH" }
+        found.push("linker $leaf $place ${version_text(version)}")
+    }
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// The contents of the files that the C compiler adds to a static program: the runtime of GCC, or
+/// that of Clang. Blood looks for GCC below /usr.
+// @mara implements REQ-BLOOD-INPUTS
+fn runtime(cc_path: str, target: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let options: Vec<str> = [cc_path.clone(), "--target=$target", "--gcc-toolchain=/usr"]
+    let builtins = options.clone()
+    builtins.push("--rtlib=compiler-rt")
+    builtins.push("-print-libgcc-file-name")
+    let questions: Vec<Vec<str>> = [builtins]
+    for name in ["libgcc.a", "libgcc_eh.a", "crtbegin.o", "crtbeginT.o", "crtend.o", "clang_rt.crtbegin.o", "clang_rt.crtend.o"] {
+        let words = options.clone()
+        words.push("-print-file-name=$name")
+        questions.push(words)
+    }
+    let found: Vec<str> = []
+    let has_library = false
+    for words in questions {
+        // Clang repeats the bare name of a file that it does not find.
+        let .Some(path) = probe(words) else { return .None }
+        if !path.starts_with("/") || !is_file(path) { continue }
+        let .Some(sum) = dev.cache.digest(std.path.OsPath.from_str(path)) else { return .None }
+        let name = std.path.file_name(path) ?? "runtime"
+        if name.ends_with(".a") && name != "libgcc_eh.a" { has_library = true }
+        found.push("runtime $name $sum")
+    }
+    if has_library { .Some(found) } else { .None }
+}
+
+/// What goes into a static program for `target`, such as x86_64-unknown-linux-musl, apart from the
+/// code of Blood. No version says which musl is installed, so this reads its files. `None` where
+/// they are not in the directory of Debian's musl-dev, because Blood then finds others.
 // @mara implements REQ-BLOOD-INPUTS
 // @mara implements REQ-BLOOD-REUSE
-fn musl(target: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn static_parts(cc_path: str, target: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !target.ends_with("-linux-musl") { return .None }
-    let .Some(linker) = probe(["ld.lld", "--version"]) else { return .None }
+    let .Some(found) = linkers(cc_path) else { return .None }
+    let .Some(added) = runtime(cc_path, target) else { return .None }
+    for part in added { found.push(part.clone()) }
     let root = std.sys.Env.var_non_empty("BLOOD_MUSL_SYSROOT") ?? "/"
     let folder = std.path.join(root, "usr/lib/${target.split("-")[0]}-linux-musl")
     let .Ok(entries) = (try std.sys.Fs.list(folder)) else { return .None }
     let names = [entry.name.clone() for entry in entries]
     if !names.contains("libc.a") || !names.contains("crt1.o") { return .None }
     names.sort()
-    let found: Vec<str> = [linker]
     for name in names {
         if !name.ends_with(".a") && !name.ends_with(".o") { continue }
         let path = std.path.OsPath.from_str(std.path.join(folder, name))
@@ -86,7 +137,7 @@ fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, 
     if blood_id.is_empty() || cc_id.is_empty() { return .None }
     let tools: Vec<str> = [blood_id, cc_id, "target $target"]
     if target.contains("musl") {
-        let .Some(linked) = musl(target) else { return .None }
+        let .Some(linked) = static_parts(cc_path, target) else { return .None }
         for part in linked { tools.push(part.clone()) }
     }
     .Some((tools, env))

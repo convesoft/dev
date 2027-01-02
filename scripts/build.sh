@@ -2,7 +2,8 @@
 # Builds the programs of a release as DIRECTORY/dev, DIRECTORY/dev-npm and DIRECTORY/dev-cargo, with
 # their licences and those of what they contain. They are static, so they run on every Linux with the
 # kind of processor that this machine has: x86-64 or ARM64. This needs musl-dev and lld.
-# With `dev` and `dev-blood` on PATH, `dev` builds only the programs that a change affects.
+# With `dev`, `dev-blood` and its helper on PATH, `dev` builds only the programs that a change affects.
+# It keeps those in dist/programs of this checkout, also if DIRECTORY is elsewhere.
 # Usage: scripts/build.sh DIRECTORY
 set -euo pipefail
 PATH="$HOME/.blood/bin:$PATH"
@@ -22,7 +23,7 @@ CDPATH='' cd -- "$(dirname -- "$0")/.."
 
 # The extension is optional, so that a machine without it can build it and everything else.
 reuse=no
-if command -v dev >/dev/null && command -v dev-blood >/dev/null; then reuse=yes; fi
+if command -v dev >/dev/null && command -v dev-blood >/dev/null && command -v dev-blood.inputs-v1 >/dev/null; then reuse=yes; fi
 
 for name in dev dev-npm dev-cargo THIRD-PARTY-NOTICES.txt LICENSE-APACHE LICENSE-MIT; do
 	if [ -d "$directory/$name" ]; then
