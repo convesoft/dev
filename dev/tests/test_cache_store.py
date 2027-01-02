@@ -3,12 +3,14 @@ import json
 import os
 import pathlib
 import re
+import resource
 import signal
 import subprocess
+import tempfile
 import time
 
 from cache_support import CacheTest
-from support import alive
+from support import alive, commit, git
 
 # Two in-flight checks of the same key both reach the real task and wait for
 # each other at a bounded barrier outside the checkout.
@@ -305,3 +307,80 @@ class CacheStoreTest(CacheTest):
         self.assertEqual(self.runs(), 1)
         self.assertTrue(folder.is_file() and not folder.is_symlink())
         self.assertEqual(folder.read_bytes(), before)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_pass_record_size_limit_keeps_check_successful_and_retries(self):
+        short = tempfile.TemporaryDirectory(prefix="r", dir=tempfile.gettempdir())
+        self.addCleanup(short.cleanup)
+        repo = pathlib.Path(short.name)
+        (repo / "src").mkdir()
+        git("init", "-q", "--object-format=sha256", cwd=repo)
+        (repo / "src/input").write_text("one")
+        (repo / "dev.toml").write_text(
+            'format = 1\n[task.check]\nextension = "fixture"\nweight = "light"\n'
+        )
+        self.origin = commit("feat: fixture", cwd=repo)
+        self.assertEqual(len(self.origin), 64)
+        self.repo = repo
+
+        described = self.base / "described"
+        self.script(
+            self.helper,
+            'import os, sys\nsys.stdin.read()\n'
+            f'with open({str(described)!r}, "a") as f:\n    f.write("described\\n")\n'
+            'print(open(os.environ["REPLY"]).read())\n',
+        )
+        self.task('\nimport time\ntime.sleep(0.02)\n')
+        self.env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+        # The request fits in the limit and the helper describes the check, but the
+        # complete pass record is larger than the limit and cannot be written.
+        limit = 180
+
+        def cap_files():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        first = subprocess.run(
+            [self.dev, "check"], cwd=self.repo, env=self.env,
+            capture_output=True, text=True,
+            preexec_fn=cap_files, timeout=RUN_TIMEOUT,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("running", first.stderr)
+        self.assertNotIn("ignoring an invalid input description", first.stderr)
+        self.assertEqual(described.read_text().splitlines(), ["described"])
+        self.assertEqual(self.runs(), 1)
+        self.assertEqual(self.published_records(), [])
+
+        retry = self.check()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn("running", retry.stderr)
+        self.assertEqual(described.read_text().splitlines(), ["described", "described"])
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_full_stderr_file_does_not_stop_eligible_check(self):
+        full = self.base / "stderr-full"
+        payload = b"x" * 1024
+        full.write_bytes(payload)
+        limit = 1024
+
+        def cap_files():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        with open(full, "ab") as sink:
+            ran = subprocess.run(
+                [self.dev, "check"], cwd=self.repo, env=self.env,
+                stdout=subprocess.PIPE, stderr=sink,
+                preexec_fn=cap_files, timeout=RUN_TIMEOUT,
+            )
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertEqual(self.runs(), 1)
+        self.assertEqual(full.read_bytes(), payload)
+        self.assert_one_complete_record()
