@@ -90,7 +90,7 @@ All worktrees of one clone share one merge queue. Separate clones have separate 
 
 The call that came first publishes. It takes all commits that wait for the same branch at the same address, in the order of arrival, and checks and publishes them as one candidate. Each call in a batch prints the same published commit, and the messages of the checks appear only in the call that publishes. If the remote refuses the update or its outcome is unknown, each call says so and exits with 1.
 
-If a batch of several commits does not merge or does not pass, each of them is then checked alone, in order. So one bad commit stops no other, and its own call shows why. No branch or file of a caller changes.
+One bad commit stops no other, as [REQ-MERGE-FAILURE](#01MBBQHPJAMFEQNQPT1T7M09FK) says. No branch or file of a caller changes.
 
 A waiting call holds no slot of the machine. `dev merge` therefore refuses to start inside a command that holds one, such as `dev exec dev merge`, or inside a check of its own queue. The queue is in `$DEV_RUNTIME_DIR/merge`, or in `$XDG_RUNTIME_DIR/dev/merge` without that variable. Without either, `dev merge` fails. It also fails, and publishes nothing for its caller, if a file of the queue is lost before the batch is made or cannot be read.
 
@@ -111,6 +111,26 @@ A waiting call holds no slot of the machine. `dev merge` therefore refuses to st
 A batch is open until the first command of a `shared` or `exclusive` task in `dev verify` starts. A task whose pass is reused does not start one, and a `dev` that a task calls itself does not count. If a commit arrives while such a command waits for a slot or is about to start, `dev` builds the candidate again with that commit and repeats `dev setup` and `dev verify`. Results that still fit come from the cache. If a call in the batch ends before then, its commit leaves the batch in the same way. No command that runs is stopped for this.
 
 The new candidate keeps the place in the queue for slots, and holds no slot meanwhile. Once such a command starts, the batch is closed: later commits wait for the next batch, also when the branch moves or another command waits. If no task needs a slot, commits that arrive after the candidate was built wait too. `dev` never waits for more commits.
+
+---
+
+<a id="01MBBQHPJAMFEQNQPT1T7M09FK"></a>
+
+### Find the commit that fails and publish the others
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-MERGE-FAILURE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
+| Derives from | [REQ-MERGE-QUEUE](#01MBBMDENANEXPK0VAQH4YDNCB) |
+
+If a batch of several commits does not pass, `dev` splits it in two halves, in the order of arrival, and checks each half in the same way. A half that passes is published, and the next one is checked on top of it. A commit that fails alone is not published, and its own call shows the output of the checks. Commits that arrive later stay out of these halves.
+
+A commit that conflicts with an earlier one of its batch, or needs one that is not published yet, waits until the earlier ones have a result. The batch goes on without it. If it conflicts with the branch itself, its own call says so and names the files.
+
+If `dev setup` fails or the candidate cannot be made for another reason than a commit, nothing is split or repeated. Every call of the batch says so and fails, and nothing is published.
 
 ---
 

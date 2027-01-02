@@ -42,7 +42,7 @@ fn answer_with(dir: str, words: [str], extra: [(str, str)]) -> Answer needs { st
     for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
     let command = std.sys.RawCommand.new(argv)
     command.cwd = dir.clone()
-    let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC)
+    let env = std.sys.EnvPatch.new().unset_all(CALLER).unset_all(PATHSPEC).unset(dev.merge_queue.BATCH)
     // Strip every `GIT_TRACE*` environment variable (including `GIT_TRACE_REFS`, etc.) and disable
     // `[trace2]` config targets so tracing never pollutes Git's stderr.
     for entry in std.sys.Env.vars_bytes() {

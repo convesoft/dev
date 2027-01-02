@@ -55,7 +55,7 @@ class MergePublishTest(MergeTest):
         base = self.tip()
         for words in (["--plan"], []):
             with self.subTest(words):
-                self.assertIn("conflicts with the base or an earlier submission in new", self.merge(*words, status=1).stderr)
+                self.assertIn("conflicts with the base in new", self.merge(*words, status=1).stderr)
                 self.assertEqual(self.lines("checked"), [])
                 self.assert_nothing_published(base)
 

@@ -7,6 +7,9 @@ pub struct Candidate { pub commit: str }
 /// There is no candidate, or its worktree is still there. `message` says why.
 pub struct Refused { pub message: str }
 
+/// There is no candidate because of `commit`. The others can still merge without it.
+pub struct Unfit { pub commit: str, pub message: str }
+
 /// Why the worktree is locked. It marks the worktrees that `remove` may delete, and the lock keeps
 /// `git worktree prune` away from them.
 const REASON: str = "dev merge candidate"
@@ -85,7 +88,7 @@ priv fn check_commit(repo: str, id: str) needs { std.sys.Env, std.sys.Process } 
 }
 
 /// The submissions that `base` does not contain, each once.
-priv fn pending(repo: str, base: str, submissions: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+priv fn pending(repo: str, base: str, submissions: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused, Unfit } {
     check_commit(repo, base)?
     let out: Vec<str> = []
     let seen: Vec<str> = []
@@ -98,10 +101,10 @@ priv fn pending(repo: str, base: str, submissions: Vec<str>) -> Vec<str> needs {
         if lines.is_empty() { continue }
         if lines.len() > 1 {
             let other = lines[1].split(" ")[0].clone()
-            fail dev.checkout.Refused { message: "the submission $id also brings the commit $other, which the base $base does not contain" }
+            fail Unfit { commit: id.clone(), message: "the submission $id also brings the commit $other, which the base $base does not contain" }
         }
         let ids = lines[0].split(" ")
-        if ids.len() != 2 { fail dev.checkout.Refused { message: "the submission $id must have one parent, but it has ${ids.len() - 1}" } }
+        if ids.len() != 2 { fail Unfit { commit: id.clone(), message: "the submission $id must have one parent, but it has ${ids.len() - 1}" } }
         out.push(id.clone())
     }
     out
@@ -188,7 +191,7 @@ priv fn check_out_submodules(signals: Option<dev.process.Signals>, repo: str, di
 }
 
 /// Merges `submissions` in the new worktree at `dir`, and checks the result out there.
-priv fn assemble(signals: Option<dev.process.Signals>, repo: str, dir: str, base: str, submissions: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.checkout.Refused, dev.process.Stopped } {
+priv fn assemble(signals: Option<dev.process.Signals>, repo: str, dir: str, base: str, submissions: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.checkout.Refused, Unfit, dev.process.Stopped } {
     let _ = ask(repo, false, ["worktree", "add", "--quiet", "--detach", "--no-checkout", "--lock", "--reason", REASON.clone(), "--", dir.clone(), base.clone()])?
     // The index is enough to merge. Files come at the end, so none can look changed before that.
     let _ = ask(dir, true, ["read-tree", base.clone()])?
@@ -200,7 +203,8 @@ priv fn assemble(signals: Option<dev.process.Signals>, repo: str, dir: str, base
             dev.checkout.Refused { message } => {
                 let paths = conflicts(dir)?
                 if paths.is_empty() { fail dev.checkout.Refused { message: "cannot merge ${submission}: $message" } }
-                fail dev.checkout.Refused { message: "${submission} conflicts with the base or an earlier submission in ${std.text.join(paths, ", ")}" }
+                let what = if parents.len() == 2 { "the base" } else { "the base or an earlier submission" }
+                fail Unfit { commit: submission.clone(), message: "${submission} conflicts with $what in ${std.text.join(paths, ", ")}" }
             },
             _ => ?,
         }
@@ -239,7 +243,7 @@ priv fn clean(repo: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.F
 /// removes the worktree with `remove`. After a failure, `build` has removed it. If the caller watches
 /// `signals`, one of them ends the work.
 // @mara implements REQ-MERGE-CANDIDATE
-pub fn build(signals: Option<dev.process.Signals>, repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<Candidate> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.process.Stopped } {
+pub fn build(signals: Option<dev.process.Signals>, repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<Candidate> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, Unfit, dev.process.Stopped } {
     // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
     let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
@@ -263,6 +267,11 @@ pub fn build(signals: Option<dev.process.Signals>, repo: str, dir: str, base: st
             dev.checkout.Refused { message } => {
                 if clean(repo, at) is .Some(why) { fail dev.checkout.Refused { message: "$message. Also, cannot remove the worktree $at: $why" } }
                 fail dev.checkout.Refused { message }
+            },
+            Unfit { commit, message } => {
+                // What is left behind is no reason to go on without this commit.
+                if clean(repo, at) is .Some(why) { fail dev.checkout.Refused { message: "$message. Also, cannot remove the worktree $at: $why" } }
+                fail Unfit { commit, message }
             },
             dev.process.Stopped { signal } => {
                 if clean(repo, at) is .Some(why) { std.sys.Stdio.eprintln("dev: cannot remove the worktree $at: $why") }

@@ -31,6 +31,7 @@ pwd >>"%(control)s/places"
 
 # Git as `dev` finds it. It notes every contact with the remote, and `control/push` can replace a push.
 GIT = """#!/bin/sh
+[ -z "$DEV_MERGE_BATCH" ] || echo "$*" >>"%(control)s/told"
 for word; do
 	case "$word" in fetch | cherry-pick) [ ! -e "%(control)s/at-$word" ] || . "%(control)s/at-$word" ;; esac
 	case "$word" in
@@ -210,6 +211,8 @@ class QueuedMergeTest(MergeTest):
     def assert_idle(self):
         """Nothing is left of any call."""
         self.assertEqual(self.merges(), [])
+        # A hook of Git could call `dev`, which must not speak for the batch.
+        self.assertEqual(self.lines("told"), [])
         self.assertEqual([file.name for file in (self.base / "runtime/merge").glob("*/*")], ["lock"])
         self.assert_no_candidate()
         for entry in pathlib.Path("/proc").glob("[0-9]*"):

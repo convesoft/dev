@@ -30,6 +30,7 @@ fn build_message(repo: str, dir: str, base: str, submissions: Vec<str>) -> str n
     } catch {
         Refused { message } => message,
         dev.process.Stopped { signal } => "stopped by $signal",
+        Unfit { message, .. } => message,
     }
 }
 
