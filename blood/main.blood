@@ -18,7 +18,8 @@ fn describe() -> Option<dev.extension.Inputs> needs { std.sys.FsSys, std.sys.Fs,
     }
     let .Some((files, trees, packages)) = sources(name) else { return .None }
     for package in packages { tools.push(package.clone()) }
-    .Some(dev.extension.Inputs { files, trees, tools, env, consumes: [], outputs })
+    let inputs = dev.extension.Inputs { files, trees, tools, env, consumes: [], outputs }
+    if dev.extension.valid_paths(request.root, inputs) { .Some(inputs) } else { .None }
 }
 
 // @mara implements REQ-BLOOD-TASK

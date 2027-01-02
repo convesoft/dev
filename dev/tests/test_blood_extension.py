@@ -438,3 +438,31 @@ class BloodExtensionTest(DevTest):
             [(verb, args) for verb, args, _ in self.actions(log)],
             [("build", ["app.main", "-o", "dist/app"])],
         )
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_declines_unavailable_native_compiler_and_external_standard_library(self):
+        root, tools, log, env = self.fixture()
+        request = self.request(root, "test", ["dev-blood", "test"])
+        native = {**env, "BLOOD_TEST_CC": "clang", "BLOOD_CC": "missing-cc-for-test"}
+        reply, _ = self.helper(root, tools, native, request)
+        self.assertIsNone(reply["inputs"])
+        for task in ("check", "test"):
+            request = self.request(root, task, ["dev-blood", task])
+            reply, _ = self.helper(root, tools, {**env, "BLOOD_STD_STORE": "off"}, request)
+            self.assertIsNone(reply["inputs"])
+        self.assertEqual(self.actions(log), [])
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_linked_output_directory_declines_but_the_build_still_runs(self):
+        root, tools, log, env = self.fixture()
+        (root / "out").mkdir()
+        (root / "dist").symlink_to("out")
+        request = self.request(root, "build", ["dev-blood", "build", "app.main", "-o", "dist/app"])
+        reply, _ = self.helper(root, tools, env, request)
+        self.assertIsNone(reply["inputs"])
+        self.assertEqual(self.actions(log), [])
+        ran = self.call("build", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        self.assertTrue((root / "out/app").is_file())
+        self.assertEqual(len(self.actions(log)), 1)

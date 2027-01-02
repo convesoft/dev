@@ -39,13 +39,12 @@ fn version_text(text: str) -> str {
 // @mara implements REQ-BLOOD-INPUTS
 fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let explicit_target: Option<str> = .None
-    let compiler = "clang"
-    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC"]
+    // A caller-supplied standard library may change without a compiler version change.
+    if std.sys.Env.var_bytes("BLOOD_STD_STORE").is_some() { return .None }
+    let compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
+    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_STD_STORE"]
     match call {
-        .Build { target, .. } => {
-            explicit_target = target.clone()
-            compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
-        }
+        .Build { target, .. } => explicit_target = target.clone(),
         .Test => {
             for name in TEST_ENVIRONMENT { env.push(name.clone()) }
         }

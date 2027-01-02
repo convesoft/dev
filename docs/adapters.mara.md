@@ -172,9 +172,9 @@ The extension passes the task name and remaining arguments to `blood` on the tas
 
 In the installation directory, run `ln -s dev-blood dev-blood.inputs-v1`. The helper can query versions and package metadata. It never runs a build, check or test.
 
-A build description covers the entry package and its transitive dependencies, including new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. All three commands cover every workspace member because Blood 0.0.28 can reject a build for a syntax error in an unrelated member. A test filter stays in the arguments, so a focused pass cannot cover the full suite.
+A build description covers the entry package and its transitive dependencies, including test dependencies, new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. All three commands cover every workspace member because Blood 0.0.28 can reject a build for a syntax error in an unrelated member. A test filter stays in the arguments, so a focused pass cannot cover the full suite.
 
-The helper describes tasks run from the repository root. It needs literal workspace members whose directory names match the package names. The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU`. The invocation already carries the flags. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
+The helper describes tasks run from the repository root. It needs literal workspace members whose directory names match the package names. The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU` and `BLOOD_CC`. The invocation already carries the flags. An override of `BLOOD_STD_STORE` prevents reuse because the helper cannot identify the contents of a custom standard library. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
 
 ## Decisions
 
