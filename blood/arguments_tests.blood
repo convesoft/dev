@@ -1,0 +1,112 @@
+namespace blood
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action accepts build and check invocations with their exact fields" {
+    assert action(["build", "app.main", "--release", "-o", "dist/dev"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .None })
+    assert action(["build", "--dev", "app.main", "--offline", "-o", "dist/dev", "--target", "x86_64-unknown-linux-musl"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .Some("x86_64-unknown-linux-musl") })
+    assert action(["build", "-o", "dist/nested/dev", "--release", "--target", "aarch64-unknown-linux-musl", "cargo.main", "--offline"]) == .Some(.Build { entry: "cargo.main", output: "dist/nested/dev", target: .Some("aarch64-unknown-linux-musl") })
+    assert action(["check"]) == .Some(.Check)
+    assert action(["check", "blood/arguments.blood"]) == .Some(.Check)
+    assert action(["check", "--offline", "blood/arguments.blood"]) == .Some(.Check)
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action accepts test invocations and filters" {
+    assert action(["test"]) == .Some(.Test)
+    assert action(["test", "blood/arguments_tests.blood"]) == .Some(.Test)
+    assert action(["test", "blood/arguments_tests.blood", "dev/plan_tests.blood"]) == .Some(.Test)
+    assert action(["test", "-k", "two words"]) == .Some(.Test)
+    assert action(["test", "-k", "two words", "--exact"]) == .Some(.Test)
+    assert action(["test", "--release", "blood/arguments_tests.blood", "-k", "two words", "--exact"]) == .Some(.Test)
+    assert action(["test", "--dev", "--offline", "-k", "one", "-k", "two"]) == .Some(.Test)
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action declines other task names, including dev-blood" {
+    let empty: Vec<str> = []
+    assert action(empty) == .None
+    assert action(["dev-blood", "build", "app.main", "--release", "-o", "dist/dev"]) == .None
+    assert action(["blood", "build", "app.main", "--release", "-o", "dist/dev"]) == .None
+    assert action(["run", "app.main"]) == .None
+    assert action(["buildx", "app.main", "-o", "dist/dev"]) == .None
+    assert action(["Build", "app.main", "-o", "dist/dev"]) == .None
+    assert action(["--release"]) == .None
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action declines incomplete or malformed build invocations" {
+    assert action(["build"]) == .None
+    assert action(["build", "--release", "-o", "dist/dev"]) == .None
+    assert action(["build", "app", "--release", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "other.main", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--release"]) == .None
+    assert action(["build", "app.main", "-o"]) == .None
+    assert action(["build", "app.main", "-o", "--release"]) == .None
+    assert action(["build", "app.main", "-o", "dist/dev", "-o", "dist/other"]) == .None
+    assert action(["build", "app.main", "--target"]) == .None
+    assert action(["build", "app.main", "--target", "--release", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--target", "x86_64-unknown-linux-gnu", "--target", "aarch64-unknown-linux-gnu", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--release", "--release", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--dev", "--dev", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--dev", "--release", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--release", "--dev", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--offline", "--offline", "-o", "dist/dev"]) == .None
+    assert action(["build", ".main", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.", "-o", "dist/dev"]) == .None
+    assert action(["build", "app..main", "-o", "dist/dev"]) == .None
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action declines paths that escape the root or name .git" {
+    assert action(["build", "../app.main", "-o", "dist/dev"]) == .None
+    assert action(["build", ".git/app.main", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "-o", "/abs/dev"]) == .None
+    assert action(["build", "app.main", "-o", "../dev"]) == .None
+    assert action(["build", "app.main", "-o", "dist/../dev"]) == .None
+    assert action(["build", "app.main", "-o", "dist/./dev"]) == .None
+    assert action(["build", "app.main", "-o", ".git/hooks/pre-commit"]) == .None
+    assert action(["build", "app.main", "-o", "dist/"]) == .None
+    assert action(["check", "../file.blood"]) == .None
+    assert action(["check", "/abs/file.blood"]) == .None
+    assert action(["check", ".git/file.blood"]) == .None
+    assert action(["check", "."]) == .None
+    assert action(["test", "../tests.blood"]) == .None
+    assert action(["test", "/abs/tests.blood"]) == .None
+    assert action(["test", ".git/tests.blood"]) == .None
+    assert action(["test", "tests/"]) == .None
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "action declines unsupported and incomplete flags" {
+    assert action(["build", "app.main", "--emit", "exe", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--emit=exe", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--json", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--symbols", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--opt", "3", "-o", "dist/dev"]) == .None
+    assert action(["build", "app.main", "--release=1", "-o", "dist/dev"]) == .None
+    assert action(["check", "blood/arguments.blood", "blood/description.blood"]) == .None
+    assert action(["check", "--json"]) == .None
+    assert action(["check", "--release"]) == .None
+    assert action(["check", "--offline", "--offline"]) == .None
+    assert action(["test", "--update"]) == .None
+    assert action(["test", "--failed"]) == .None
+    assert action(["test", "--list"]) == .None
+    assert action(["test", "--json"]) == .None
+    assert action(["test", "--trace"]) == .None
+    assert action(["test", "--trace", "one"]) == .None
+    assert action(["test", "--report", "out.xml"]) == .None
+    assert action(["test", "--tag", "fast"]) == .None
+    assert action(["test", "--guard"]) == .None
+    assert action(["test", "--seed", "1"]) == .None
+    assert action(["test", "--slowest", "5"]) == .None
+    assert action(["test", "--all-reaching"]) == .None
+    assert action(["test", "-k"]) == .None
+    assert action(["test", "-k", "--exact"]) == .None
+    assert action(["test", "-k", ""]) == .None
+    assert action(["test", "--exact"]) == .None
+    assert action(["test", "-k", "one", "--exact", "--exact"]) == .None
+    assert action(["test", "--release", "--release"]) == .None
+    assert action(["test", "--dev", "--dev"]) == .None
+    assert action(["test", "--dev", "--release"]) == .None
+    assert action(["test", "--offline", "--offline"]) == .None
+}

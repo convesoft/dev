@@ -1,0 +1,168 @@
+/// Classifies the safe Blood task words that `dev-blood` can describe for reuse.
+namespace blood
+
+/// Whether `path` is a clean repository-relative path.
+priv fn argument_relative(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\0") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" { return false }
+    }
+    true
+}
+
+/// Whether `entry` is one dotted entry inside the repository.
+priv fn argument_entry(entry: str) -> bool {
+    if !argument_relative(entry) || !entry.contains(".") { return false }
+    for part in entry.split(".") {
+        if part.is_empty() { return false }
+    }
+    true
+}
+
+/// Whether `value` is a non-empty, single-word flag value.
+priv fn argument_word(value: str) -> bool {
+    if value.is_empty() || value.starts_with("-") { return false }
+    for c in value.chars() {
+        if c <= ' ' || c == 0x7f { return false }
+    }
+    true
+}
+
+/// Whether `value` is a non-empty test filter.
+priv fn argument_filter(value: str) -> bool {
+    !value.is_empty() && !value.starts_with("-")
+}
+
+priv fn argument_build(words: Vec<str>) -> Option<Action> {
+    let entry: Option<str> = .None
+    let output: Option<str> = .None
+    let target: Option<str> = .None
+    let has_dev = false
+    let has_release = false
+    let has_offline = false
+    let i: u64 = 1
+    while i < words.len() {
+        let word = words[i]
+        if word == "--dev" {
+            if has_dev || has_release { return .None }
+            has_dev = true
+            i += 1
+            continue
+        }
+        if word == "--release" {
+            if has_dev || has_release { return .None }
+            has_release = true
+            i += 1
+            continue
+        }
+        if word == "--offline" {
+            if has_offline { return .None }
+            has_offline = true
+            i += 1
+            continue
+        }
+        if word == "-o" {
+            if output.is_some() || i + 1 >= words.len() { return .None }
+            let value = words[i + 1]
+            if value.starts_with("-") || !argument_relative(value) { return .None }
+            output = .Some(value.clone())
+            i += 2
+            continue
+        }
+        if word == "--target" {
+            if target.is_some() || i + 1 >= words.len() { return .None }
+            let value = words[i + 1]
+            if !argument_word(value) { return .None }
+            target = .Some(value.clone())
+            i += 2
+            continue
+        }
+        if word.starts_with("-") { return .None }
+        if entry.is_some() || !argument_entry(word) { return .None }
+        entry = .Some(word.clone())
+        i += 1
+    }
+    let .Some(found) = entry else { return .None }
+    let .Some(out) = output else { return .None }
+    .Some(.Build { entry: found, output: out, target: target.clone() })
+}
+
+priv fn argument_check(words: Vec<str>) -> Option<Action> {
+    let file: Option<str> = .None
+    let has_offline = false
+    let i: u64 = 1
+    while i < words.len() {
+        let word = words[i]
+        if word == "--offline" {
+            if has_offline { return .None }
+            has_offline = true
+            i += 1
+            continue
+        }
+        if word.starts_with("-") { return .None }
+        if file.is_some() || !argument_relative(word) { return .None }
+        file = .Some(word.clone())
+        i += 1
+    }
+    .Some(.Check)
+}
+
+priv fn argument_test(words: Vec<str>) -> Option<Action> {
+    let has_dev = false
+    let has_release = false
+    let has_offline = false
+    let has_exact = false
+    let has_filter = false
+    let i: u64 = 1
+    while i < words.len() {
+        let word = words[i]
+        if word == "--dev" {
+            if has_dev || has_release { return .None }
+            has_dev = true
+            i += 1
+            continue
+        }
+        if word == "--release" {
+            if has_dev || has_release { return .None }
+            has_release = true
+            i += 1
+            continue
+        }
+        if word == "--offline" {
+            if has_offline { return .None }
+            has_offline = true
+            i += 1
+            continue
+        }
+        if word == "--exact" {
+            if has_exact { return .None }
+            has_exact = true
+            i += 1
+            continue
+        }
+        if word == "-k" {
+            if i + 1 >= words.len() { return .None }
+            let value = words[i + 1]
+            if !argument_filter(value) { return .None }
+            has_filter = true
+            i += 2
+            continue
+        }
+        if word.starts_with("-") { return .None }
+        if !argument_relative(word) { return .None }
+        i += 1
+    }
+    if has_exact && !has_filter { return .None }
+    .Some(.Test)
+}
+
+/// Classifies `words`, which start with `build`, `check` or `test` and exclude `dev-blood`.
+priv fn action(words: Vec<str>) -> Option<Action> {
+    if words.is_empty() { return .None }
+    match words[0] {
+        "build" => argument_build(words),
+        "check" => argument_check(words),
+        "test" => argument_test(words),
+        _ => .None,
+    }
+}
