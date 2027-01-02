@@ -22,6 +22,12 @@ def git(*words, cwd="."):
     return subprocess.run(["git", *QUIET, *words], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def path_without(program):
+    """The PATH without the folders that hold `program`, which the user can have installed."""
+    return os.pathsep.join(folder for folder in os.environ["PATH"].split(os.pathsep)
+                           if not os.path.lexists(os.path.join(folder, program)))
+
+
 def commit(message, cwd="."):
     git("add", "-A", cwd=cwd)
     git("commit", "-qm", message, cwd=cwd)

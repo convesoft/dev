@@ -28,13 +28,102 @@ fn version_text(text: str) -> str {
     std.text.join(out, "\n")
 }
 
+/// The command with which Clang would link, one word each. The C library is in `folder`. These are the
+/// flags of Blood 0.0.28 that decide which files Clang adds. `None` if Clang prints something else.
+// @mara implements REQ-BLOOD-INPUTS
+fn link_command(cc_path: str, target: str, folder: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Process } {
+    let words: Vec<str> = [cc_path.clone(), "-###", "-static", "-B$folder/", "-L$folder"]
+    if std.sys.Env.var_non_empty("BLOOD_MUSL_SYSROOT") is .Some(root) { words.push("--sysroot=$root") }
+    for word in ["--gcc-toolchain=/usr", "--target=$target", "-fuse-ld=lld", "-lm", "/dev/null", "-o", "/dev/null"] { words.push(word.clone()) }
+    let argv = [std.bytes.Bytes.from_vec(std.bytes.of_str(word)) for word in words]
+    let .Ok(ran) = (try std.sys.run_bytes_batch([std.sys.RawCommand.new(argv)], 1)) else { return .None }
+    if ran[0].spawn.is_some() || ran[0].status != (.Code { code: 0 }) { return .None }
+    let .Ok(text) = (try std.text.from_utf8(ran[0].stderr.clone())) else { return .None }
+    let command = ""
+    for line in text.lines() { if line.trim().starts_with("\"") { command = line.trim() } }
+    // Clang quotes every word. A backslash would escape a character inside one.
+    if command.is_empty() || command.contains("\\") { return .None }
+    let pieces = command.split("\"")
+    let found: Vec<str> = []
+    for i in 0..pieces.len() { if i % 2 == 1 { found.push(pieces[i].clone()) } }
+    .Some(found)
+}
+
+/// The objects and archives in `command`, a link of Clang, each with the digest of its contents. It
+/// looks for a library in the same order as the linker. `None` if it does not find one of them.
+// @mara implements REQ-BLOOD-INPUTS
+fn linked_files(command: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let folders: Vec<str> = []
+    for word in command { if word.starts_with("-L") { folders.push(word[2..word.len()].clone()) } }
+    let found: Vec<str> = []
+    for i in 1..command.len() {
+        let word = command[i]
+        if word == "/dev/null" { continue }
+        // Clang repeats the bare name of an object that it does not find.
+        if !word.starts_with("-") && !word.starts_with("/") && word.ends_with(".o") { return .None }
+        let paths: Vec<str> = []
+        if word.starts_with("/") {
+            paths.push(word.clone())
+        } else if word.starts_with("-l") {
+            let name = if word.starts_with("-l:") { word[3..word.len()].clone() } else { "lib${word[2..word.len()]}.a" }
+            for folder in folders { paths.push(std.path.join(folder, name)) }
+        } else {
+            continue
+        }
+        let part: Option<str> = .None
+        for path in paths {
+            let .Some(sum) = dev.cache.digest(std.path.OsPath.from_str(path)) else { continue }
+            part = .Some("linked ${std.path.file_name(path) ?? "file"} $sum")
+            break
+        }
+        let .Some(line) = part else { return .None }
+        if !found.contains(line) { found.push(line) }
+    }
+    .Some(found)
+}
+
+/// The versions of the linkers that Blood can choose: one beside the C compiler, one on PATH with
+/// the major version of Clang in its name, or `chosen`, which Clang takes by itself.
+// @mara implements REQ-BLOOD-INPUTS
+fn linkers(cc_path: str, chosen: str) -> Option<Vec<str>> needs { std.sys.Process } {
+    let .Some(version) = probe([cc_path.clone(), "-dumpversion"]) else { return .None }
+    let .Ok(folder) = (try std.path.parent(cc_path)) else { return .None }
+    let found: Vec<str> = []
+    for word in [chosen.clone(), std.path.join(folder, "ld.lld"), "ld.lld-${version.split(".")[0]}"] {
+        let .Some(text) = probe([word.clone(), "--version"]) else { continue }
+        let line = "linker ${version_text(text)}"
+        if !found.contains(line) { found.push(line) }
+    }
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// What goes into a static program for `target`, such as x86_64-unknown-linux-musl, apart from the
+/// code of Blood: the C library and the runtime of GCC or Clang. `None` where musl is not in the
+/// directory of Debian's musl-dev, because Blood then finds another one.
+// @mara implements REQ-BLOOD-INPUTS
+// @mara implements REQ-BLOOD-REUSE
+fn static_parts(cc_path: str, target: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Blood asks for LLD only if the C compiler has the name of Clang.
+    if !target.ends_with("-linux-musl") || !(std.path.file_name(cc_path) ?? "").starts_with("clang") { return .None }
+    let root = std.sys.Env.var_non_empty("BLOOD_MUSL_SYSROOT") ?? "/"
+    let folder = std.path.join(root, "usr/lib/${target.split("-")[0]}-linux-musl")
+    for name in ["libc.a", "crt1.o"] {
+        if !(std.sys.Fs.exists(std.path.join(folder, name)) ?? false) { return .None }
+    }
+    let .Some(command) = link_command(cc_path, target, folder) else { return .None }
+    let .Some(found) = linkers(cc_path, command[0]) else { return .None }
+    let .Some(files) = linked_files(command) else { return .None }
+    for file in files { found.push(file.clone()) }
+    .Some(found)
+}
+
 /// Identifies the Blood compiler, C compiler, target and relevant environment variable names for
 /// `call`, using version metadata only. Returns `None` when a required identity is unavailable.
 // @mara implements REQ-BLOOD-INPUTS
 fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let explicit_target: Option<str> = .None
     let compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
-    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS"]
+    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS", "BLOOD_MUSL_SYSROOT"]
     if call is .Build { target, .. } { explicit_target = target.clone() }
     // Unknown overrides may name external inputs such as a profile or a standard library.
     for variable in std.sys.Env.vars_bytes() {
@@ -60,5 +149,10 @@ fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, 
     let blood_id = version_text(without_path(blood_version, "blood", blood_path))
     let cc_id = version_text(without_path(cc_version, compiler, cc_path))
     if blood_id.is_empty() || cc_id.is_empty() { return .None }
-    .Some(([blood_id, cc_id, "target $target"], env))
+    let tools: Vec<str> = [blood_id, cc_id, "target $target"]
+    if target.contains("musl") {
+        let .Some(linked) = static_parts(cc_path, target) else { return .None }
+        for part in linked { tools.push(part.clone()) }
+    }
+    .Some((tools, env))
 }

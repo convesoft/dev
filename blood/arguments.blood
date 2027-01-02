@@ -1,6 +1,10 @@
 /// Classifies the safe Blood task words that `dev-blood` can describe for reuse.
 namespace blood
 
+/// The one flag of `dev-blood build` itself. It counts only as the first word after `build`, where it
+/// cannot be the value of another flag. Blood never gets it.
+const AFTER_CHECK: str = "--after-check"
+
 /// Whether `path` is a clean repository-relative path.
 priv fn argument_relative(path: str) -> bool {
     if path.is_empty() || path.starts_with("/") || path.contains("\0") { return false }
@@ -35,7 +39,8 @@ priv fn argument_build(words: Vec<str>) -> Option<Action> {
     let has_dev = false
     let has_release = false
     let has_offline = false
-    let i: u64 = 1
+    let after_check = words.len() > 1 && words[1] == AFTER_CHECK
+    let i: u64 = if after_check { 2 } else { 1 }
     while i < words.len() {
         let word = words[i]
         if word == "--dev" {
@@ -79,7 +84,7 @@ priv fn argument_build(words: Vec<str>) -> Option<Action> {
     }
     let .Some(found) = entry else { return .None }
     let .Some(out) = output else { return .None }
-    .Some(.Build { entry: found, output: out, target: target.clone() })
+    .Some(.Build { entry: found, output: out, target: target.clone(), after_check })
 }
 
 priv fn argument_check(words: Vec<str>) -> Option<Action> {

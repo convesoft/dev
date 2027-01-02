@@ -154,7 +154,7 @@ extension = "blood"
 args = ["app.main", "--release", "-o", "dist/app"]
 ```
 
-The extension passes the task name and remaining arguments to `blood` on the task's `PATH`. It preserves the working directory, environment, streams and exit status. Other task names fail before Blood starts.
+The extension passes the task name and remaining arguments to `blood` on the task's `PATH`, except for the flag `--after-check` of [REQ-BLOOD-REUSE](#01MBBDX9VWQXN9G75SD1SVZC7G). It preserves the working directory, environment, streams and exit status. Other task names fail before Blood starts.
 
 ---
 
@@ -172,9 +172,39 @@ The extension passes the task name and remaining arguments to `blood` on the tas
 
 In the installation directory, run `ln -s dev-blood dev-blood.inputs-v1`. The helper can query versions and package metadata. It never runs a build, check or test.
 
-A build description covers the entry package and its transitive dependencies, including test dependencies, new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. A check covers the same sources. Both commands cover every workspace member because Blood 0.0.28 can reject a build for a syntax error in an unrelated member. The helper declines every `test`. A test can read any file or variable of the machine, and Blood does not list them, so each call runs `blood test`.
+A build description covers the entry package and its transitive dependencies, including test dependencies, new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. A check covers the same sources. Both commands cover every workspace member because Blood 0.0.28 can reject a build for a syntax error in an unrelated member. Only `--after-check` of [REQ-BLOOD-REUSE](#01MBBDX9VWQXN9G75SD1SVZC7G) narrows that for a build. The helper declines every `test`. A test can read any file or variable of the machine, and Blood does not list them, so each call runs `blood test`.
 
-The helper describes tasks run from the repository root. It needs literal workspace members whose directory names match the package names. The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU` and `BLOOD_CC`. The invocation already carries the flags. The helper tracks `BLOOD_KEEP_SYMS`. It declines unknown `BLOOD_*` settings, including native target, profile and standard library overrides. A local `std/package.blood` also prevents reuse because Blood loads it even outside the workspace members. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
+The helper describes tasks run from the repository root. It needs literal workspace members whose directory names match the package names. The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU` and `BLOOD_CC`. The invocation already carries the flags. The helper tracks `BLOOD_KEEP_SYMS`. For a musl target, it asks Clang for its link command without linking. It names the contents of every object and archive in that command, which are those of musl and of the runtime of GCC or Clang, and the version of each `ld.lld` that Blood can choose. Musl must be in `usr/lib/CPU-linux-musl`, below `BLOOD_MUSL_SYSROOT` if that is set, and the C compiler must have a name that starts with `clang`. Otherwise, or if a file is missing, the helper declines. It declines unknown `BLOOD_*` settings, including native target, profile and standard library overrides. A local `std/package.blood` also prevents reuse because Blood loads it even outside the workspace members. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
+
+---
+
+<a id="01MBBDX9VWQXN9G75SD1SVZC7G"></a>
+
+### Build again only what a change affects
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-BLOOD-REUSE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-BLOOD-INPUTS](#01MBAZZB6CV1K5TS6ECQPKZH5M) |
+
+With `dev-blood build --after-check`, the description of a build covers only the entry package and its dependencies, with the workspace manifest and the lockfile. The flag comes directly after `build`, and Blood does not get it. It says that a check of the whole workspace passed first, so that a broken unrelated package still stops the call. Let the task need that check:
+
+```toml
+[task.check]
+extension = "blood"
+
+[task.build]
+extension = "blood"
+args = ["--after-check", "app.main", "--release", "-o", "dist/app"]
+needs = ["check"]
+```
+
+`dev` cannot tell whether the check is there. Without it, a call can reuse the program although an unrelated package has a syntax error. The program itself is right, because the code of other packages does not change it.
+
+In this repository, `dev build` uses this for `dev`, `dev-npm` and `dev-cargo`. An edit in `npm/` or `cargo/` alone builds one program. An edit in `dev/`, another compiler, target or C library builds all three. Without `dev-blood` and its helper on `PATH`, the script builds all three itself. Each call writes the licences and notices again.
 
 ## Decisions
 

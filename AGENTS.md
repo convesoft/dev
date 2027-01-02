@@ -24,6 +24,8 @@ In this repository, `dev` must be later than 0.4.0, because 0.4.0 refuses the ta
 
 `dev build` builds the static programs of a release, `dev`, `dev-npm` and `dev-cargo`, in `dist/`, for the processor of the machine, which also needs musl-dev and lld. `DEV=$PWD/dist/dev dev test` tests all three, as CI does.
 
+With `dev-blood` and `dev-blood.inputs-v1` on `PATH`, `dev build` reuses each program that no change affects. `REQ-BLOOD-TASK` and `REQ-BLOOD-INPUTS` say how to install them. They are optional, although `dev doctor` then names `dev-blood` as missing. A new program needs a variant of `build` in `dev.toml` and its name in `scripts/build.sh`.
+
 `test` replaces `reports/` on each run. `mara results read` reads `reports/blood.json` with `--reporter blood`, and `reports/program.xml` with `--reporter pytest` (JUnit, family `xunit1`). After a full run, `reports/cases.json` holds the cases of both under the candidate `this-run`.
 
 ## Verification

@@ -94,7 +94,7 @@ def main():
             subprocess.run(["blood", "build", "cargo.main", "-o", f"{binary}-cargo"], cwd=ROOT, check=True)
         tests_environment = environment(binary, f"{binary}-npm", f"{binary}-cargo", build)
 
-        if any(test.startswith("test_blood_extension.") for test in tests):
+        if any(test.startswith("test_blood_") for test in tests):
             extension = os.path.join(build, "dev-blood")
             subprocess.run(["blood", "build", "blood.main", "-o", extension], cwd=ROOT, check=True)
             os.symlink("dev-blood", extension + ".inputs-v1")
