@@ -231,7 +231,7 @@ fn variants_of(task: str, at: str, value: toml.Value) -> Vec<Variant> fails { In
 }
 
 /// Whether `name` is a command of `dev`, also of a later version.
-fn is_own_command(name: str) -> bool { name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" | "verify" | "exec" | "hook" }
+fn is_own_command(name: str) -> bool { name is "init" | "setup" | "cleanup" | "doctor" | "list" | "status" | "release" | "verify" | "merge" | "exec" | "hook" }
 
 fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     check_name("task", "[task]", name)?
@@ -240,6 +240,9 @@ fn task_of(name: str, value: toml.Value) -> Task fails { Invalid } {
     if is_own_command(name) {
         if name == "verify" {
             fail invalid(at, "has the name of a command of dev. Rename the task, update references to it and list its new name in [verify].checks.")
+        }
+        if name == "merge" {
+            fail invalid(at, "has the name of a command of dev. Rename the task and update references to it.")
         }
         fail invalid(at, "has the name of a command of dev. Rename the task.")
     }
@@ -527,6 +530,24 @@ fn verify_of(value: toml.Value) -> Verify fails { Invalid } {
     Verify { checks, additional }
 }
 
+/// The root `[merge]` section. Git checks the rest of the name, but these would mean more than one
+/// branch or another kind of name.
+// @mara implements REQ-MERGE-OPT-IN
+fn merge_of(value: toml.Value) -> Merge fails { Invalid } {
+    let .Table(entries) = value else { fail invalid("merge", "must be a table. Write [merge] and branch below it.") }
+    let branch: Option<str> = .None
+    for entry in entries {
+        if entry.key != "branch" { fail unknown_key("merge", entry.key, "branch") }
+        let name = text_of("merge.branch", entry.value)?
+        let bad = name.is_empty() || name.starts_with("-") || name.starts_with("refs/")
+        for c in name.chars() { bad = bad || c <= ' ' || c == 0x7f || c == ':' || c == '*' || c == '?' || c == '[' || c == '^' || c == '~' || c == '\\' }
+        if bad { fail invalid("merge.branch", "must be the name of one branch, such as \"main\".") }
+        branch = .Some(name.clone())
+    }
+    let .Some(branch) = branch else { fail invalid("merge", "has no branch. Add branch = \"main\", or remove [merge].") }
+    Merge { branch }
+}
+
 /// The entries of `[extension]`, one for each extension.
 fn extensions_of(value: toml.Value) -> Vec<toml.Entry> fails { Invalid } {
     let .Table(entries) = value else { fail invalid("extension", "must be a table. Write [extension.name].") }
@@ -635,7 +656,7 @@ fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
     let shared: Vec<Variable> = []
     let .Table(entries) = document else { return config }
     let is_root = scope is .Root
-    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, verify, extension" } else { "format, affected_by, env, task, setup, doctor, release, guard, extension" }
+    let known = if is_root { "format, exclude, env, task, setup, doctor, release, guard, verify, merge, extension" } else { "format, affected_by, env, task, setup, doctor, release, guard, extension" }
     for entry in entries {
         match entry.key {
             "format" => {}
@@ -656,6 +677,10 @@ fn parse_in(root: str, text: str, scope: Scope) -> Config fails { Invalid } {
             "release" => config.release = .Some(release_of(entry.value, is_root)?),
             "doctor" => config.programs = programs_of(entry.value)?,
             "guard" => config.refused = refused_of(entry.value)?,
+            "merge" => {
+                if !is_root { fail invalid("merge", "belongs only in the dev.toml at the root of the repository.") }
+                config.merge = .Some(merge_of(entry.value)?)
+            }
             "verify" => {
                 if !is_root { fail invalid("verify", "belongs only in the dev.toml at the root of the repository.") }
                 config.verify = .Some(verify_of(entry.value)?)

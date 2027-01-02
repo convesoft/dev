@@ -1,0 +1,53 @@
+/// Runs a Git command that can take long, so that a signal still ends it and everything it started.
+namespace dev.merge_git
+
+struct Answer { status: u8, out: Vec<u8>, said: str }
+
+/// Replaced commits and grafts would change what Git says about history, and nothing may ask for a
+/// password or open a window.
+const FIXED: [(str, str); 6] = [
+    ("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""),
+    ("SSH_ASKPASS", ""), ("LC_ALL", "C"),
+]
+
+/// What the environment of the caller could change about the answer.
+fn is_dropped(entry: std.bytes.Bytes) -> bool {
+    for name in dev.checkout.PATHSPEC { if dev.process.starts_with(entry, name) { return true } }
+    let trace = std.bytes.of_str("GIT_TRACE")
+    entry.len() >= trace.len() && entry.view_range(0, trace.len()) == trace.view_of()
+}
+
+/// Runs `git` with `words` in `dir` for at most `ns`, with the variables `extra`.
+// @mara implements REQ-SIGNALS
+fn run(signals: dev.process.Signals, dir: str, words: [str], extra: [(str, str)], ns: u64) -> Answer needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.checkout.Refused, dev.process.Stopped } {
+    let argv: Vec<str> = ["git"]
+    for word in words { argv.push(word.clone()) }
+    let declared: Vec<dev.config.Variable> = []
+    for (name, value) in FIXED { declared.push(dev.config.Variable { name: name.clone(), value: value.clone() }) }
+    for (name, value) in extra { declared.push(dev.config.Variable { name: name.clone(), value: value.clone() }) }
+    let env = dev.execute.environment_for(declared, dir, true).filter { entry => !is_dropped(entry) }
+    // The configuration can ask for these traces too.
+    for (name, value) in dev.checkout.NO_TRACE2 { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$name=$value"))) }
+    let told = dev.scope.Told.nothing()
+    try {
+        let out = dev.process.divert(1)?
+        let err = dev.process.divert(2) catch {
+            std.os.Errno { code } => {
+                let _: Vec<u8> = out.end() ?? []
+                fail std.os.Errno { code }
+            }
+        }
+        let ran = try dev.process.run(signals, dev.process.Start { argv, env, path: .None, cwd: dir.clone() }, false, .Some(ns), .None, mut told)
+        let said = err.end()?
+        let printed = out.end()?
+        let outcome = ran?
+        if outcome.stopped_by is .Some(signal) { fail dev.process.Stopped { signal } }
+        if outcome.is_late { fail dev.checkout.Refused { message: "git did not end within ${ns / 60_000_000_000} minutes" } }
+        Answer { status: dev.process.status_of(outcome), out: printed, said: std.text.from_utf8_lossy(said).trim() }
+    } catch {
+        dev.process.CannotStart { errno, .. } => fail dev.checkout.Refused { message: "cannot start git (error $errno)" },
+        std.os.Errno { code } => fail dev.checkout.Refused { message: "cannot run git (error $code)" },
+        std.sys.IoError { kind, .. } => fail dev.checkout.Refused { message: "cannot run git: $kind" },
+        _ => ?,
+    }
+}

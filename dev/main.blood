@@ -55,6 +55,7 @@ pub fn main() -> u8 {
                 .Help { topic: .Some("setup") } => show(dev.help.setup()),
                 .Help { topic: .Some("cleanup") } => show(dev.help.cleanup()),
                 .Help { topic: .Some("verify") } => show(dev.help.verify()),
+                .Help { topic: .Some("merge") } => show(dev.help.merge()),
                 .Help { topic: .Some("doctor") } => show(dev.help.doctor()),
                 .Help { topic: .Some("release") } => show(dev.help.release()),
                 .Help { topic: .Some("hook") } => show(dev.hook.help()),
@@ -207,6 +208,7 @@ pub fn main() -> u8 {
                     if plan { show(dev.preview.verification(steps, dev.execute.outlooks(steps)?, json)) }
                     else { dev.execute.run(steps)? }
                 },
+                .Merge { plan } => dev.merge.run(workspace()?, plan)?,
                 .Plan { call, json } => {
                     let steps = planned(call)?
                     show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) })
@@ -220,6 +222,7 @@ pub fn main() -> u8 {
             dev.plan.Refused { message } => report(message),
             dev.checkout.Unknown { message } => report(message),
             dev.changes.Unknown { message } => report(message),
+            dev.merge.Refused { message } => report(message),
             dev.version.Refused { message } => report(message),
             dev.history.Unknown { message } => report(message),
             dev.queue.Unavailable { why } => {

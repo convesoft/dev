@@ -87,12 +87,17 @@ pub struct Release {
 @derive(std.Eq, std.Show)
 pub struct Verify { pub checks: Vec<Need>, pub additional: Vec<Need> }
 
+/// The shared branch that `dev merge` publishes to.
+// @mara implements REQ-MERGE-OPT-IN
+@derive(std.Eq, std.Show)
+pub struct Merge { pub branch: str }
+
 /// `root` is the absolute path of the directory that holds `dev.toml`. `setup` and `release` are
 /// `None` without their sections. Tasks are in the order of the file. `env` of each task and of `setup` starts
 /// with the variables of the top-level `[env]`, which `env` holds alone. `programs` are those of
 /// `[doctor]`. `refused` holds the first words of the commands that `[guard]` lists.
 @derive(std.Eq, std.Show)
-pub struct Config { pub root: str, pub exclude: Vec<str>, pub affected_by: Vec<str>, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command>, pub verify: Option<Verify> = .None }
+pub struct Config { pub root: str, pub exclude: Vec<str>, pub affected_by: Vec<str>, pub tasks: Vec<Task>, pub setup: Option<Setup>, pub release: Option<Release>, pub env: Vec<Variable>, pub programs: Vec<str>, pub refused: Vec<Command>, pub verify: Option<Verify> = .None, pub merge: Option<Merge> = .None }
 
 /// The settings of `variant` combined with those of its task.
 // @mara implements REQ-VARIANT-KEYS

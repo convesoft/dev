@@ -16,6 +16,7 @@
 | `dev release plan` | Show the [next release](releases.mara.md) and every command that makes it. `--project` and `--root` select releases |
 | `dev release apply` | Write the version that `dev release plan` shows. `--project` and `--root` select releases |
 | `dev release publish` | Publish the version in the manifest, or finish a release that stopped. `--project` and `--root` select releases |
+| `dev merge` | Check `HEAD` with the newest shared branch and [publish](merge.mara.md) the result. `--plan` shows what would run |
 | `dev hook install` | Make agents call `dev` instead of the [commands that a repository refuses](queue.mara.md) |
 | `dev hook uninstall` | Remove that hook |
 
@@ -68,7 +69,7 @@ A root task runs in the repository root, and a project task runs in its project 
 | Enforcement | Behavioral |
 | Contributes to | [GOAL-DECLARED-ONLY](product.mara.md#01MAT5N01P6ZVXEPPQ68CXH8P9) |
 
-A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status`, `release`, `verify` or `hook` is an error in `dev.toml`, even if this version of `dev` lacks that command.
+A task named `init`, `setup`, `cleanup`, `doctor`, `exec`, `list`, `status`, `release`, `verify`, `merge` or `hook` is an error in `dev.toml`, even if this version of `dev` lacks that command.
 
 ---
 
