@@ -26,8 +26,10 @@ Added `dev merge` and `dev merge --plan` with REQ-MERGE-OPT-IN, REQ-MERGE-PLAN, 
 
 It works only where the root dev.toml has `[merge] branch`. This repository has none, so the pilot stays on disposable remotes. It runs `dev setup`, `dev verify` and `dev cleanup` of the same program in the candidate, so the plan, the cache and the queue are those of the usual commands. The push has a lease on the exact base. Afterwards `dev` asks the remote which commit the branch has, whatever the push said.
 
-`dev checks` passed 883 tests on Linux x86-64, 23 of them in test_merge_publish with a bare remote on disk. Counted there: one check and one update for a submission, none for a preview or a confirmed retry, two checks and one own update after the branch moved once. The tested, published and remote commit IDs were equal. There is no earlier command to compare with.
+`dev checks` passed 885 tests on Linux x86-64, 25 of them in test_merge_publish with a bare remote on disk. Counted there: one check and one update for a submission, none for a preview or a confirmed retry, two checks and one own update after the branch moved once. The tested, published and remote commit IDs were equal. There is no earlier command to compare with.
 
 Ruled out: candidates below `.git`, because many tools skip files there, and a merge wherever `[verify]` exists, because one wrong word would publish. Left for dev-wvcd08: removing the candidate of a killed merge.
 
 The first review found a push that `pushInsteadOf` led to another remote, children of Git that outlived a signal, replaced commits that counted as merged, and a combined dev.toml without `[merge]` that still published. Each has a test now. Accepted: a check that marks a file as `assume-unchanged` hides its change, and a read-only folder that a check makes can keep the candidate on disk, which `dev` reports.
+
+A signal test hung on ARM64 in CI. The state of the processes there showed that `dev` had passed the signal on everywhere, and that the shell of the test caught it just before it started `sleep`. With `exec sleep`, the same load on that runner went from 23 failures in 983 runs to none in 978.

@@ -5,17 +5,16 @@ struct Answer { status: u8, out: Vec<u8>, said: str }
 
 /// Replaced commits and grafts would change what Git says about history, and nothing may ask for a
 /// password or open a window.
-const FIXED: [(str, str); 7] = [
+const FIXED: [(str, str); 6] = [
     ("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""),
-    ("SSH_ASKPASS", ""), ("GIT_TRACE2", "0"), ("LC_ALL", "C"),
+    ("SSH_ASKPASS", ""), ("LC_ALL", "C"),
 ]
 
 /// What the environment of the caller could change about the answer.
 fn is_dropped(entry: std.bytes.Bytes) -> bool {
     for name in dev.checkout.PATHSPEC { if dev.process.starts_with(entry, name) { return true } }
     let trace = std.bytes.of_str("GIT_TRACE")
-    let fixed = std.bytes.of_str("GIT_TRACE2=0")
-    entry.len() >= trace.len() && entry.view_range(0, trace.len()) == trace.view_of() && entry.view_of() != fixed.view_of()
+    entry.len() >= trace.len() && entry.view_range(0, trace.len()) == trace.view_of()
 }
 
 /// Runs `git` with `words` in `dir` for at most `ns`, with the variables `extra`.
@@ -27,6 +26,8 @@ fn run(signals: dev.process.Signals, dir: str, words: [str], extra: [(str, str)]
     for (name, value) in FIXED { declared.push(dev.config.Variable { name: name.clone(), value: value.clone() }) }
     for (name, value) in extra { declared.push(dev.config.Variable { name: name.clone(), value: value.clone() }) }
     let env = dev.execute.environment_for(declared, dir, true).filter { entry => !is_dropped(entry) }
+    // The configuration can ask for these traces too.
+    for (name, value) in dev.checkout.NO_TRACE2 { env.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$name=$value"))) }
     let told = dev.scope.Told.nothing()
     try {
         let out = dev.process.divert(1)?

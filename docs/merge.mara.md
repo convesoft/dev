@@ -70,7 +70,7 @@ If the branch has moved meanwhile, `dev` starts again from the new commit, five 
 
 The update goes to the address that `dev` fetched from, whatever Git's `insteadOf` and `pushInsteadOf` say about it. Git never asks for a password.
 
-A signal ends the merge and every program that it started. `dev` first runs `dev cleanup` in the candidate, if setup started there, and removes the candidate. After a signal during the update, the outcome is unknown, and `dev` says so. If it cannot remove the candidate, it names the folder.
+A signal ends the merge and every program that it started. `dev` first runs `dev cleanup` in the candidate, unless the signal came before setup and the checks, and removes the candidate. After a signal during the update, the outcome is unknown, and `dev` says so. If it cannot remove the candidate, it names the folder.
 
 ## Decisions
 

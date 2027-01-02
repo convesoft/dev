@@ -366,6 +366,8 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
         git("clone", "-q", "--bare", str(self.remote), str(other), cwd=self.base)
         for name, settings in (
             ("push address", [("remote.origin.pushurl", self.remote), (f"url.{other}.pushInsteadOf", self.remote)]),
+            ("any address", [("remote.origin.pushurl", self.remote), (f"url.{other}.pushInsteadOf", "")]),
+            ("start of a name", [(f"url.{other}.pushInsteadOf", "dev-"), (f"url.{other}.insteadOf", "dev-merge-")]),
             ("chain", [("remote.origin.url", "short:"), (f"url.{self.remote}.insteadOf", "short:"), (f"url.{other}.pushInsteadOf", self.remote)]),
         ):
             with self.subTest(name):
@@ -385,6 +387,33 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
         git("replace", self.first, fake, cwd=self.repo)
         self.assertIn("published", self.merge().stdout)
         self.assertEqual(self.lines("checked"), [self.tip()])
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    def test_a_replaced_commit_does_not_hide_a_change(self):
+        (self.repo / "new").write_text("changed\n")
+        git("add", "new", cwd=self.repo)
+        tree = git("write-tree", cwd=self.repo)
+        git("replace", "HEAD", git("commit-tree", "-p", self.first, "-m", "fake", tree, cwd=self.repo), cwd=self.repo)
+        self.assertEqual(git("status", "--porcelain", cwd=self.repo), "")
+        self.assertIn("changes that are not in it", self.merge(status=2).stderr)
+        self.assert_nothing_published()
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    def test_messages_show_neither_traces_nor_logins(self):
+        settings = self.base / "gitconfig"
+        settings.write_text("[trace2]\n\teventTarget = 2\n\tperfTarget = 2\n")
+        self.env.update(GIT_CONFIG_GLOBAL=str(settings), GIT_TRACE="1", GIT_TRACE2_EVENT="2")
+        ssh = self.base / "ssh"
+        ssh.write_text("#!/bin/sh\necho 'SECRET@example.invalid: Permission denied (publickey).' >&2\nexit 255\n")
+        ssh.chmod(0o755)
+        git("config", "core.sshCommand", str(ssh), cwd=self.repo)
+        for url in ("SECRET@example.invalid:org/repo.git", "ssh://SECRET@example.invalid/org/repo.git"):
+            with self.subTest(url):
+                git("config", "remote.origin.url", url, cwd=self.repo)
+                said = self.merge(status=1).stderr
+                self.assertIn("example.invalid: Permission denied", said)
+                for word in ("SECRET", "trace", '"event"', "dev-merge-"):
+                    self.assertNotIn(word, said)
 
     # @mara verifies REQ-MERGE-PUBLISH
     def test_settings_of_the_caller_do_not_reach_the_push(self):
@@ -413,7 +442,8 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
     # @mara verifies REQ-MERGE-PUBLISH
     # @mara verifies REQ-SIGNALS
     def test_a_signal_during_the_checks_ends_the_merge(self):
-        self.during("sleep 30\n")
+        # A shell that waits for `sleep` would catch Ctrl-C itself, and could miss that it has to end.
+        self.during("exec sleep 30\n")
         for sent, status in ((signal.SIGINT, -signal.SIGINT), (signal.SIGTERM, 128 + signal.SIGTERM)):
             with self.subTest(sent.name):
                 self.assertEqual(self.interrupt(sent, "checked")[0], status)
@@ -437,7 +467,7 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
         self.configure(CONFIG + f"""
 [setup]
 run = "true"
-cleanup = "sh -c 'echo >{self.control}/cleaning; echo x >>{self.control}/cleaning; sleep 30'"
+cleanup = "sh -c 'echo >{self.control}/cleaning; echo x >>{self.control}/cleaning; exec sleep 30'"
 """)
         git("commit", "-qa", "--amend", "-m", "feat: change", cwd=self.repo)
         self.during("exit 7\n")

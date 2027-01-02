@@ -64,7 +64,9 @@ fn submission(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process
             fail Refused { message: "dev merge needs the whole history, and this is a shallow clone. Run git fetch --unshallow first" }
         }
         let commit = dev.changes.commit_of(root, "HEAD")?
-        if dev.changes.differs(root, .None)? {
+        // A replaced commit can hide a change from the usual look.
+        let hidden = !dev.history.answer(root, ["status", "--porcelain", "--untracked-files=no"])?.out.is_empty()
+        if hidden || dev.changes.differs(root, .None)? {
             fail Refused { message: "dev merge submits HEAD, but the working tree has changes that are not in it. Commit, ignore or remove them first" }
         }
         commit
@@ -110,6 +112,8 @@ fn check(signals: dev.process.Signals, dir: str, commit: str, branch: str, plan:
             has_cleanup = has_cleanup || !setup.cleanup.is_empty()
         }
     }
+    // Before setup, there is nothing to clean up.
+    if dev.process.arrived(signals) is .Some(got) { return .Some(.Signal { signal: got.signal, is_interrupt: dev.process.is_interrupt(got.signal) }) }
     let end: Option<End> = if has_setup { call(signals, dir, ["setup"]) } else { .None }
     if end.is_none() { end = call(signals, dir, ["verify"]) }
     if end.is_none() && !dev.merge_candidate.is_unchanged(dir, commit) {
