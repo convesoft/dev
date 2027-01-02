@@ -150,7 +150,11 @@ fn lookup(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.
     if read_pass(common, id) is .Some(pass) {
         // Only the description says where files go, never the record.
         let same = [output.path.clone() for output in pass.outputs] == promised(inputs)
-        if same && restore(signals, common, step.root, pass.outputs)? { return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() } }
+        if same && restore(signals, common, step.root, pass.outputs)? {
+            // This renews its time. A cleanup can have removed it meanwhile, and then it stays away.
+            if time_of(record_path(common, id)).is_some() && store_pass(common, pass) { tidy(common, id) }
+            return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() }
+        }
     }
     .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), claim: claim.clone(), began: std.perf.now_ns() }) }
 }
@@ -168,7 +172,7 @@ fn remember(signals: dev.process.Signals, place: Option<dev.output.Place>, pendi
         let pass = Pass { version: 2, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns, outputs: kept.clone() }
         if place is .Some(worker) {
             worker.offer(std.json.encode(Offer { common: pending.common.clone(), pass }))
-        } else { store_pass(pending.common, pass) }
+        } else if store_pass(pending.common, pass) { tidy(pending.common, pending.key) }
     }
     dev.process.pause(signals, 0)
 }
@@ -177,8 +181,13 @@ fn remember(signals: dev.process.Signals, place: Option<dev.output.Place>, pendi
 @derive(std.Json)
 struct Offer { common: str, pass: Pass }
 
+/// Stores the records of a group. It tidies up only then, so that it finds the record of each copy.
 // @mara implements REQ-CACHE-PASS
-fn publish(message: str) needs { std.sys.Fs, std.sys.ProcSys } {
-    let .Ok(offer) = (try std.json.decode<Offer>(message)) else { return }
-    store_pass(offer.common, offer.pass)
+fn publish(messages: Vec<str>) needs { std.sys.Fs, std.sys.ProcSys } {
+    let last: Option<Offer> = .None
+    for message in messages {
+        let .Ok(offer) = (try std.json.decode<Offer>(message)) else { continue }
+        if store_pass(offer.common, offer.pass) { last = .Some(offer) }
+    }
+    if last is .Some(offer) { tidy(offer.common, offer.pass.key) }
 }
