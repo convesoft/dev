@@ -28,3 +28,11 @@ At 2a87fe8, PATH="/usr/bin:$PATH" dev checks passed all 787 tests. dev test test
 Three requests across two linked checkouts with one edit ran three times at 948244a and twice at 2a87fe8, with three descriptions in both trials. A commit-only key misses dirty and ignored files. Real submodule and file edits prove those invalidate passes. A fixture reproducing reuse for ordinary clean and publish tasks led to an explicit bypass. Tasks with outputs still run until restoration is available.
 
 At 1cf8863, review reproduced a reusable pass after a grouped step lost output, SIGXFSZ during publication or progress reporting, and three stale hits involving working directories or PATH. At 0f5d319, dev checks passed 795 cases including all 36 targeted cache CLI tests. Both Mara comparisons to 948244a completed. A group now publishes only after output succeeds. The file-limit tests passed with a long TMPDIR. Working directories must resolve within the worktree and tool identities include both invocation and resolved paths. All three stale cases now execute and return 42 in the second checkout. Ordinary checkout-local tools reuse the pass. The worktree container mode no longer affects tree identity, and a pending stop is checked before announcing a miss.
+
+## Default reuse and review fixes
+
+Reuse is now on by default for local calls, as the operator decided. `DEV_CACHE=0`, or any value but `1`, opts out. CI stays excluded.
+
+At 54dcf7c, two reviewers reproduced stale passes when two external directories linked to one shared program, working directories that crossed a link or left the checkout before `..` led back, and a call that ignored SIGTERM while nobody read standard error and then exited 0 on a hit. The fingerprint now resolves the directory of the invoked program as the system does. The working directory is checked one part at a time. The progress report waits for a reader without hiding a signal.
+
+The five path cases and the signal case fail on the old code. `dev checks` passed 802 tests. Ruled out: lexical normalization of paths, because `sub/..` can leave the checkout through a link.

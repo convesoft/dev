@@ -89,9 +89,11 @@ class CacheReuseTest(CacheTest):
         self.hit(cwd=clone)
 
     # @mara verifies REQ-CACHE-PASS
-    def test_caller_without_dev_cache_ci_or_pull_request_neither_supplies_nor_reads(self):
+    def test_opted_out_caller_ci_and_pull_request_neither_supply_nor_read(self):
         disabled_cases = [
-            ("unset DEV_CACHE", {"DEV_CACHE": None}),
+            ("DEV_CACHE=0", {"DEV_CACHE": "0"}),
+            ("empty DEV_CACHE", {"DEV_CACHE": ""}),
+            ("unknown DEV_CACHE", {"DEV_CACHE": "off"}),
             ("CI=true", {"CI": "true"}),
             ("GITHUB_EVENT_NAME=pull_request", {"GITHUB_EVENT_NAME": "pull_request"}),
         ]
@@ -117,7 +119,18 @@ class CacheReuseTest(CacheTest):
                 self.assertEqual(len(self.pass_files()), cached)
 
     # @mara verifies REQ-CACHE-PASS
-    def test_task_env_setting_dev_cache_alone_cannot_enable_reuse(self):
+    def test_local_caller_reuses_by_default_and_when_asked(self):
+        for name, value in (("unset", None), ("1", "1")):
+            with self.subTest(name):
+                self.reset_store()
+                env = self.env_with(DEV_CACHE=value)
+                before = self.runs()
+                self.assertIn("running", self.check(env=env).stderr)
+                self.assertIn("reused pass", self.check(env=env).stderr)
+                self.assertEqual(self.runs(), before + 1)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_task_env_cannot_undo_the_callers_opt_out(self):
         self.repo.joinpath("dev.toml").write_text(
             'format = 1\n[task.check]\nextension = "fixture"\nweight = "light"\nenv = { DEV_CACHE = "1" }\n'
         )
@@ -130,7 +143,7 @@ class CacheReuseTest(CacheTest):
         self.assertGreater(len(self.pass_files()), 0)
 
         self.reset_store()
-        caller_without = self.env_with(DEV_CACHE=None)
+        caller_without = self.env_with(DEV_CACHE="0")
         before = self.runs()
         first = self.check(env=caller_without)
         second = self.check(env=caller_without)

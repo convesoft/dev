@@ -1,4 +1,5 @@
 """Safe publication of local pass records through the real CLI."""
+import contextlib
 import json
 import os
 import pathlib
@@ -76,10 +77,10 @@ class CacheStoreTest(CacheTest):
         self.assertGreaterEqual(data["duration_ns"], 0)
         return record, data
 
-    def start_check(self):
+    def start_check(self, stderr=subprocess.PIPE):
         return subprocess.Popen(
             [self.dev, "check"], cwd=self.repo, env=self.env,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdout=subprocess.PIPE, stderr=stderr, text=True,
         )
 
     def wait_for_task(self, proc, control):
@@ -191,6 +192,52 @@ class CacheStoreTest(CacheTest):
         self.assertIn("reused pass", hit.stderr)
         self.assertEqual(self.runs(), 2)
         self.assert_one_complete_record()
+
+    def stop_while_nobody_reads_stderr(self):
+        """Stops a check that cannot report its progress, and returns its status and report."""
+        read, write = os.pipe()
+        try:
+            os.set_blocking(write, False)
+            with contextlib.suppress(BlockingIOError):
+                while True:
+                    os.write(write, b"x" * 4096)
+            os.set_blocking(write, True)
+            proc = self.start_check(stderr=write)
+        finally:
+            os.close(write)
+        try:
+            # The helper runs just before the report.
+            deadline = time.monotonic() + START_TIMEOUT
+            while not self.described.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(self.described.exists())
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.5)
+            proc.send_signal(signal.SIGTERM)
+            return proc.wait(timeout=STOP_TIMEOUT), b"".join(iter(lambda: os.read(read, 65536), b""))
+        finally:
+            self.cleanup_process(proc)
+            os.close(read)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_sigterm_ends_a_miss_and_a_hit_whose_report_nobody_reads(self):
+        self.described = self.base / "described"
+        self.script(self.helper, "import os, sys\nsys.stdin.read()\n"
+                    f"open({str(self.described)!r}, 'w').close()\n"
+                    'print(open(os.environ["REPLY"]).read())\n')
+        status, report = self.stop_while_nobody_reads_stderr()
+        self.assertIn(status, (-signal.SIGTERM, 128 + signal.SIGTERM))
+        self.assertNotIn(b"running", report)
+        self.assertEqual(self.runs(), 0)
+        self.assertEqual(self.published_records(), [])
+
+        self.check()
+        self.assertEqual(self.runs(), 1)
+        self.described.unlink()
+        status, report = self.stop_while_nobody_reads_stderr()
+        self.assertIn(status, (-signal.SIGTERM, 128 + signal.SIGTERM))
+        self.assertNotIn(b"reused pass", report)
+        self.assertEqual(self.runs(), 1)
 
     # @mara verifies REQ-CACHE-PASS
     def test_truncated_record_reruns_and_repairs(self):

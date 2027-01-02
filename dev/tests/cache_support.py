@@ -25,8 +25,8 @@ class CacheTest(DevTest):
         self.program = self.tools / "dev-fixture"
         self.helper = self.tools / "dev-fixture.inputs-v1"
         self.env = {k: v for k, v in os.environ.items()
-                    if k != "CI" and not k.startswith(("GITHUB_", "GITLAB_", "GIT_"))}
-        self.env.update(DEV_CACHE="1", PATH=f"{self.tools}:/usr/bin:/bin",
+                    if k not in ("CI", "DEV_CACHE") and not k.startswith(("GITHUB_", "GITLAB_", "GIT_"))}
+        self.env.update(PATH=f"{self.tools}:/usr/bin:/bin",
                         RUNS=str(self.log), REPLY=str(self.reply))
         self.describe()
         self.script(self.helper, 'import os, sys\nsys.stdin.read()\nprint(open(os.environ["REPLY"]).read())\n')

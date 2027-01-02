@@ -275,10 +275,17 @@ fn check_checkout(root: str, commit: str) -> Option<str> needs { std.sys.Env, st
     .None
 }
 
-/// Keep progress on the worker's status channel, separate from the task's output.
+/// How long `report_cache` waits for a reader before it looks for a signal again.
+const READER_MS: i32 = 50
+
+/// Keep progress on the worker's status channel, separate from the task's output. Returns a signal that
+/// arrived by then. A caller that does not read the output must not keep `dev` from seeing one.
 // @mara implements REQ-CACHE-PASS
-fn report_cache(step: dev.plan.Step, place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+fn report_cache(signals: dev.process.Signals, step: dev.plan.Step, place: Option<dev.output.Place>, message: str) -> Option<i32> needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     if place is .Some(own) { own.say(message) } else {
+        while !dev.output.wait([dev.process.STDERR], std.os.POLLOUT, READER_MS)[0] {
+            if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
+        }
         let size = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
         let pipe = std.sys.ProcSys.signal(dev.output.SIGPIPE, dev.output.IGNORE)
         defer {
@@ -287,6 +294,7 @@ fn report_cache(step: dev.plan.Step, place: Option<dev.output.Place>, message: s
         }
         std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: $message")
     }
+    dev.process.pause(signals, 0)
 }
 
 /// The same, but if a command cannot start, it only returns why. A caller that must not wait for a reader
@@ -331,13 +339,18 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                     .Bypass => {}
                     .Hit { origin } => {
                         given.release()
-                        report_cache(step, place, "reused pass from $origin")
+                        if report_cache(signals, step, place, "reused pass from $origin") is .Some(signal) {
+                            return (ended_by(dev.process.stopped_early(signal), false), .None)
+                        }
                         continue
                     }
                     .Miss { pending: run } => {
                         pending = run
                         announced = true
-                        report_cache(step, place, "running")
+                        if report_cache(signals, step, place, "running") is .Some(signal) {
+                            given.release()
+                            return (ended_by(dev.process.stopped_early(signal), false), .None)
+                        }
                     }
                 }
             }
