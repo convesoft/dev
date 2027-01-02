@@ -32,6 +32,9 @@ pwd >>"%(control)s/places"
 GIT = """#!/bin/sh
 for word; do
 	case "$word" in
+	push | fetch | cherry-pick) [ ! -e "%(control)s/slow-$word" ] || { "%(control)s/linger" & echo $! >"%(control)s/child"; wait; } ;;
+	esac
+	case "$word" in
 	push) echo push >>"%(control)s/calls"; [ ! -e "%(control)s/push" ] || . "%(control)s/push" ;;
 	ls-remote | fetch)
 		echo "$word" >>"%(control)s/calls"
@@ -55,6 +58,8 @@ class MergePublishTest(DevTest):
         (tools / "git").write_text(GIT % values)
         (tools / "git").chmod(0o755)
 
+        (self.control / "linger").write_text("#!/bin/sh\nexec sleep 30\n")
+        (self.control / "linger").chmod(0o755)
         git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.base)
         hook = self.remote / "hooks/post-receive"
         hook.parent.mkdir(exist_ok=True)
@@ -342,22 +347,98 @@ cleanup = "sh -c 'echo cleanup $PWD >>{log}'"
         self.assertEqual(self.lines("order"), [f"setup {place}", f"cleanup {place}"])
         self.assertTrue(place.startswith(str(self.state)))
 
+    # @mara verifies REQ-MERGE-OPT-IN
+    def test_a_branch_that_turned_merging_off_gets_nothing(self):
+        git("switch", "-q", "--detach", self.first, cwd=self.repo)
+        self.configure(CONFIG.split("[merge]")[0])
+        git("commit", "-qam", "chore: no merges", cwd=self.repo)
+        git("push", "-q", "origin", "HEAD:main", cwd=self.repo)
+        (self.control / "updates").unlink()
+        git("switch", "-q", "work", cwd=self.repo)
+        base = self.tip()
+        self.assertIn('does not have [merge] with branch = "main"', self.merge(status=2).stderr)
+        self.assertEqual(self.lines("checked"), [])
+        self.assert_nothing_published(base)
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    def test_rewritten_addresses_never_lead_the_push_elsewhere(self):
+        other = self.base / "elsewhere.git"
+        git("clone", "-q", "--bare", str(self.remote), str(other), cwd=self.base)
+        for name, settings in (
+            ("push address", [("remote.origin.pushurl", self.remote), (f"url.{other}.pushInsteadOf", self.remote)]),
+            ("chain", [("remote.origin.url", "short:"), (f"url.{self.remote}.insteadOf", "short:"), (f"url.{other}.pushInsteadOf", self.remote)]),
+        ):
+            with self.subTest(name):
+                config = (self.repo / ".git/config").read_text()
+                for key, value in settings:
+                    git("config", key, str(value), cwd=self.repo)
+                self.merge()
+                self.assertEqual(self.parents(self.tip()), [self.first, self.change])
+                self.assertEqual(git("rev-parse", "main", cwd=other), self.first)
+                git("update-ref", "refs/heads/main", self.first, cwd=self.remote)
+                (self.repo / ".git/config").write_text(config)
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    def test_replaced_commits_do_not_count_as_merged(self):
+        tree = git("rev-parse", f"{self.first}^{{tree}}", cwd=self.repo)
+        fake = git("commit-tree", "-p", self.change, "-m", "fake", tree, cwd=self.repo)
+        git("replace", self.first, fake, cwd=self.repo)
+        self.assertIn("published", self.merge().stdout)
+        self.assertEqual(self.lines("checked"), [self.tip()])
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    def test_settings_of_the_caller_do_not_reach_the_push(self):
+        git("config", "push.pushOption", "ci.skip", cwd=self.repo)
+        self.env["GIT_TRACE"] = "1"
+        ran = subprocess.run([self.dev, "merge"], cwd=self.repo, env=self.env, capture_output=True, text=True,
+                             preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout, f"published {self.tip()} to main of origin\n")
+
+    def interrupt(self, sent, file, group=True):
+        """Starts a merge, sends `sent` once `file` exists, and returns the exit status and the messages."""
+        (self.control / file).unlink(missing_ok=True)
+        process = subprocess.Popen([self.dev, "merge"], cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, start_new_session=True)
+        end = time.monotonic() + 20
+        while not self.lines(file) and time.monotonic() < end:
+            time.sleep(0.02)
+        (os.killpg if group else os.kill)(process.pid, sent)
+        out, err = process.communicate(timeout=20)
+        self.assertEqual(out, "")
+        self.assert_no_candidate()
+        self.assert_nothing_published()
+        return process.returncode, err
+
     # @mara verifies REQ-MERGE-PUBLISH
     # @mara verifies REQ-SIGNALS
-    def test_a_signal_ends_the_merge_and_removes_the_candidate(self):
+    def test_a_signal_during_the_checks_ends_the_merge(self):
         self.during("sleep 30\n")
         for sent, status in ((signal.SIGINT, -signal.SIGINT), (signal.SIGTERM, 128 + signal.SIGTERM)):
             with self.subTest(sent.name):
-                (self.control / "checked").unlink(missing_ok=True)
-                process = subprocess.Popen([self.dev, "merge"], cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, text=True, start_new_session=True)
-                end = time.monotonic() + 20
-                while not self.lines("checked") and time.monotonic() < end:
-                    time.sleep(0.02)
-                os.killpg(process.pid, sent)
-                out, err = process.communicate(timeout=20)
-                self.assertEqual(process.returncode, status, err)
-                self.assertEqual(out, "")
-                self.assert_no_candidate()
+                self.assertEqual(self.interrupt(sent, "checked")[0], status)
                 self.assertNotIn("push", self.lines("calls"))
-                self.assert_nothing_published()
+
+    # @mara verifies REQ-MERGE-PUBLISH
+    # @mara verifies REQ-SIGNALS
+    def test_a_signal_during_git_also_ends_what_git_started(self):
+        for word in ("fetch", "cherry-pick", "push"):
+            for sent, group, status in ((signal.SIGINT, True, -signal.SIGINT), (signal.SIGTERM, False, 128 + signal.SIGTERM)):
+                with self.subTest(word, sent=sent.name):
+                    (self.control / f"slow-{word}").touch()
+                    ended, err = self.interrupt(sent, "child", group)
+                    (self.control / f"slow-{word}").unlink()
+                    self.assertEqual(ended, status, err)
+                    self.assertFalse(pathlib.Path("/proc", self.lines("child")[0]).exists())
+                    self.assertEqual("stopped during the update" in err, word == "push")
+
+    # @mara verifies REQ-SIGNALS
+    def test_a_signal_during_cleanup_counts_after_a_failed_check(self):
+        self.configure(CONFIG + f"""
+[setup]
+run = "true"
+cleanup = "sh -c 'echo >{self.control}/cleaning; echo x >>{self.control}/cleaning; sleep 30'"
+""")
+        git("commit", "-qa", "--amend", "-m", "feat: change", cwd=self.repo)
+        self.during("exit 7\n")
+        self.assertEqual(self.interrupt(signal.SIGINT, "cleaning")[0], -signal.SIGINT)

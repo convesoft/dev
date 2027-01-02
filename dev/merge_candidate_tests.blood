@@ -23,16 +23,19 @@ fn commit_file(repo: str, name: str, content: str, message: str) -> str needs { 
 }
 
 /// The refusal message of `build`, or "accepted".
-fn build_message(repo: str, dir: str, base: str, submissions: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
-    match (try build(repo, dir, base, submissions)) {
-        .Ok(_) => "accepted",
-        .Err(e) => e.message.clone(),
+fn build_message(repo: str, dir: str, base: str, submissions: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+    try {
+        let _ = build(.None, repo, dir, base, submissions)?
+        "accepted"
+    } catch {
+        Refused { message } => message,
+        dev.process.Stopped { signal } => "stopped by $signal",
     }
 }
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "build makes one detached merge commit per reviewed order, even after its branch moved" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-candidate")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -49,7 +52,7 @@ test "build makes one detached merge commit per reviewed order, even after its b
         let _ = run_git(repo, ["checkout", "-q", "main"])?
 
         let dir_one = std.path.join(root, "candidate-one")
-        let single = build(repo, dir_one, base, [one.clone()])?
+        let single = build(.None, repo, dir_one, base, [one.clone()])?
         let .Some(single) = single else { assert false; return }
         assert single.commit == run_git(dir_one, ["rev-parse", "HEAD"])?
         assert run_git(dir_one, ["rev-list", "--parents", "-1", "HEAD"])? == "${single.commit} $base $one"
@@ -68,7 +71,7 @@ test "build makes one detached merge commit per reviewed order, even after its b
         let _ = run_git(repo, ["checkout", "-q", "main"])?
 
         let dir_three = std.path.join(root, "candidate-three")
-        let combined = build(repo, dir_three, base, [three.clone(), one.clone(), two.clone()])?
+        let combined = build(.None, repo, dir_three, base, [three.clone(), one.clone(), two.clone()])?
         let .Some(combined) = combined else { assert false; return }
         assert combined.commit == run_git(dir_three, ["rev-parse", "HEAD"])?
         assert run_git(dir_three, ["rev-list", "--parents", "-1", "HEAD"])? == "${combined.commit} $base $three $one $two"
@@ -94,7 +97,7 @@ test "build makes one detached merge commit per reviewed order, even after its b
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "build ignores repeated and already merged IDs and returns None when nothing remains" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-candidate-skip")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -108,7 +111,7 @@ test "build ignores repeated and already merged IDs and returns None when nothin
         let before = run_git(repo, ["worktree", "list", "--porcelain"])?
 
         let dir = std.path.join(root, "candidate-once")
-        let candidate = build(repo, dir, base, [older.clone(), one.clone(), base.clone(), one.clone()])?
+        let candidate = build(.None, repo, dir, base, [older.clone(), one.clone(), base.clone(), one.clone()])?
         let .Some(candidate) = candidate else { assert false; return }
         assert run_git(dir, ["rev-list", "--parents", "-1", "HEAD"])? == "${candidate.commit} $base $one"
         remove(repo, dir)?
@@ -116,12 +119,12 @@ test "build ignores repeated and already merged IDs and returns None when nothin
 
         let empty_dir = std.path.join(root, "candidate-empty")
         let empty: Vec<str> = []
-        assert build(repo, empty_dir, base, empty)?.is_none()
+        assert build(.None, repo, empty_dir, base, empty)?.is_none()
         assert run_git(repo, ["worktree", "list", "--porcelain"])? == before
         assert !(std.sys.Fs.exists(empty_dir)?)
 
         let present_dir = std.path.join(root, "candidate-present")
-        assert build(repo, present_dir, base, [older.clone(), base.clone(), base.clone()])?.is_none()
+        assert build(.None, repo, present_dir, base, [older.clone(), base.clone(), base.clone()])?.is_none()
         assert run_git(repo, ["worktree", "list", "--porcelain"])? == before
         assert !(std.sys.Fs.exists(present_dir)?)
     }
@@ -129,7 +132,7 @@ test "build ignores repeated and already merged IDs and returns None when nothin
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "build keeps local branches and dirty staged and unstaged files intact" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-candidate-local")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -157,7 +160,7 @@ test "build keeps local branches and dirty staged and unstaged files intact" {
         assert unstaged_before == "tracked.txt"
 
         let dir = std.path.join(root, "candidate")
-        let candidate = build(repo, dir, base, [sub.clone()])?
+        let candidate = build(.None, repo, dir, base, [sub.clone()])?
         let .Some(_) = candidate else { assert false; return }
         assert run_git(repo, ["branch", "--show-current"])? == branch_before
         assert run_git(repo, ["rev-parse", "HEAD"])? == head_before
@@ -183,7 +186,7 @@ test "build keeps local branches and dirty staged and unstaged files intact" {
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "build refuses unreviewed history, non-IDs and conflicts without leaving worktrees" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-candidate-refuse")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -228,7 +231,7 @@ test "build refuses unreviewed history, non-IDs and conflicts without leaving wo
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "build and remove refuse foreign worktrees and directories and repeated cleanup succeeds" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-candidate-safety")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -271,7 +274,7 @@ test "build and remove refuse foreign worktrees and directories and repeated cle
         assert run_git(repo, ["worktree", "list", "--porcelain"])? == with_linked
 
         let dir = std.path.join(root, "candidate")
-        let candidate = build(repo, dir, base, [reviewed.clone()])?
+        let candidate = build(.None, repo, dir, base, [reviewed.clone()])?
         assert candidate.is_some()
         remove(repo, dir)?
         assert !(std.sys.Fs.exists(dir)?)
@@ -283,7 +286,7 @@ test "build and remove refuse foreign worktrees and directories and repeated cle
 
 // @mara verifies REQ-MERGE-CANDIDATE
 test "a disabled submodule with an equals sign in its name uses its recorded revision" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
         let temp = std.r#test.TempDir.with_prefix("merge-submodule")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = std.sys.Fs.resolve(temp.path())?
@@ -310,7 +313,7 @@ test "a disabled submodule with an equals sign in its name uses its recorded rev
             let config = run_git(repo, ["config", "--local", "--list"])?
             let before = run_git(repo, ["worktree", "list", "--porcelain"])?
 
-            assert build(repo, dir, base, [head.clone()])?.is_some()
+            assert build(.None, repo, dir, base, [head.clone()])?.is_some()
             assert run_git(std.path.join(dir, "lib"), ["rev-parse", "HEAD"])? == recorded
             assert std.sys.Fs.read_text(std.path.join(dir, "lib/value"))? == "recorded\n"
             remove(repo, dir)?

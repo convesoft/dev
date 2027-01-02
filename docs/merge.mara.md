@@ -64,11 +64,13 @@ If your repository already has a task named `merge`, rename it and update refere
 
 `dev merge` submits `HEAD`. By calling it, you confirm that this commit was reviewed. The working tree must be clean, also of untracked files. The commit must have one parent, which is in the branch.
 
-`dev` fetches the newest commit of the branch and builds the candidate in a worktree of its own. It runs `dev setup` there if the repository has one, and then `dev verify`. If a check fails, or changes a tracked file or the checked-out commit, nothing is published. The remote update succeeds only if the branch is still at the commit that the candidate was built on. So the published commit is the tested one, and history is never rewritten. Git hooks do not run.
+`dev` fetches the newest commit of the branch and builds the candidate in a worktree of its own. It runs `dev setup` there if the repository has one, and then `dev verify`. If a check fails, or changes a tracked file or the checked-out commit, nothing is published. The same holds if the combined `dev.toml` no longer names this branch in `[merge]`. The remote update succeeds only if the branch is still at the commit that the candidate was built on. So the published commit is the tested one, and history is never rewritten. Git hooks do not run.
 
 If the branch has moved meanwhile, `dev` starts again from the new commit, five times at most. After each update, it asks the remote which commit the branch has. It prints the published commit only if the branch contains it. If the remote refuses the update, `dev` shows its reason and exits with 1. If nobody can tell whether the update arrived, it says so and exits with 1. Run the same command again: a commit that the branch already contains counts as merged, and nothing runs.
 
-A signal ends the merge, and `dev` removes the candidate first. During the update, the outcome is unknown.
+The update goes to the address that `dev` fetched from, whatever Git's `insteadOf` and `pushInsteadOf` say about it. Git never asks for a password.
+
+A signal ends the merge and every program that it started. `dev` first runs `dev cleanup` in the candidate, if setup started there, and removes the candidate. After a signal during the update, the outcome is unknown, and `dev` says so. If it cannot remove the candidate, it names the folder.
 
 ## Decisions
 

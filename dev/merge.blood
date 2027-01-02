@@ -84,21 +84,17 @@ fn check_verification(ws: dev.projects.Workspace) fails { Refused } {
     fail Refused { message: "dev merge needs a check, but the tasks in [verify].checks run nothing" }
 }
 
-/// Whether the candidate at `dir` is still `commit`, without a change to a tracked file.
-fn is_as_tested(dir: str, commit: str) -> bool needs { std.sys.Env, std.sys.Process } {
-    let head: Option<str> = try dev.changes.line_of(dir, ["rev-parse", "HEAD"])
-    let changed: Option<Vec<u8>> = try dev.checkout.ask(dir, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])
-    head == .Some(commit.clone()) && (changed is .Some(lines) && lines.is_empty())
-}
-
 /// Prepares and checks the candidate at `dir`. `None` if it passed.
 // @mara implements REQ-MERGE-PLAN
 // @mara implements REQ-MERGE-PUBLISH
-fn check(signals: dev.process.Signals, dir: str, commit: str, plan: bool) -> Option<End> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+fn check(signals: dev.process.Signals, dir: str, commit: str, branch: str, plan: bool) -> Option<End> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
     // The combined configuration decides, and it can differ from that of the submission.
     let ws = try {
         let found = dev.projects.load(dir)?
         check_verification(found)?
+        let root_config = found.root_config
+        let still = root_config is .Some(config) && config.merge == .Some(dev.config.Merge { branch: branch.clone() })
+        if !still { fail Refused { message: "its dev.toml does not have [merge] with branch = \"$branch\", so somebody turned this off or changed the branch" } }
         found
     } catch {
         dev.config.Invalid { message } => return refused(message),
@@ -116,15 +112,15 @@ fn check(signals: dev.process.Signals, dir: str, commit: str, plan: bool) -> Opt
     }
     let end: Option<End> = if has_setup { call(signals, dir, ["setup"]) } else { .None }
     if end.is_none() { end = call(signals, dir, ["verify"]) }
-    if end.is_none() && !is_as_tested(dir, commit) {
+    if end.is_none() && !dev.merge_candidate.is_unchanged(dir, commit) {
         say("a check changed a tracked file or the commit in the merge candidate, so what passed is not what would be published")
         end = .Some(.Status { status: 1 })
     }
     if has_cleanup {
-        // It removes what setup made outside the checkout, so the result of the checks stands without it.
+        // Also after a failure or a signal, because setup can have started something outside the checkout.
         if call(signals, dir, ["cleanup"]) is .Some(failed) {
             say("dev cleanup failed for the merge candidate at $dir")
-            if end.is_none() && failed is .Signal { .. } { end = .Some(failed) }
+            if failed is .Signal { .. } { end = .Some(failed) }
         }
     }
     end
@@ -141,19 +137,17 @@ fn refused(message: str) -> Option<End> needs { std.sys.Stdio } {
 fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, commit: str, plan: bool) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped } {
     let base = dev.merge_remote.tip(signals, remote)?
     dev.merge_remote.fetch(signals, remote)?
-    if dev.merge_remote.contains(signals, remote, base, commit)? {
-        return tell("already merged: $commit is in ${remote.branch} of ${remote.name}")
-    }
     let dir = folder()?
-    let built = dev.merge_candidate.build(remote.root, dir, base, [commit.clone()]) catch {
+    let built = dev.merge_candidate.build(.Some(signals.clone()), remote.root, dir, base, [commit.clone()]) catch {
         dev.merge_candidate.Refused { message } => {
             say(message)
             return .Status { status: 1 }
         },
+        _ => ?,
     }
-    let .Some(candidate) = built else { return .Again }
+    let .Some(candidate) = built else { return tell("already merged: $commit is in ${remote.branch} of ${remote.name}") }
     say("${if plan { "a merge would check" } else { "checking" }} $commit with ${remote.branch} of ${remote.name} at $base")
-    let ended = check(signals, dir, candidate.commit, plan)
+    let ended = check(signals, dir, candidate.commit, remote.branch, plan)
     dev.merge_candidate.remove(remote.root, dir) catch { dev.merge_candidate.Refused { message } => say(message) }
     if ended is .Some(end) { return end }
     if plan { return .Status { status: 0 } }
@@ -192,6 +186,8 @@ pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, st
         fail Refused { message: "dev merge publishes to a shared branch, and dev.toml does not name one. Add [merge] with branch = \"main\"" }
     }
     check_verification(ws)?
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     let commit = submission(ws.root)?
     let remote = dev.merge_remote.find(ws.root, merge.branch) catch { dev.merge_remote.Failed { message } => fail Refused { message: "cannot use the remote: $message" } }
     let signals = dev.process.watch()?
@@ -209,6 +205,10 @@ pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, st
         },
         dev.process.Stopped { signal } => { end = .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) } },
         _ => ?,
+    }
+    // One that arrived while nothing could take it still counts, unless the merge is complete.
+    if end is .Status { status } && status != 0 && dev.process.arrived(signals) is .Some(got) {
+        end = .Signal { signal: got.signal, is_interrupt: dev.process.is_interrupt(got.signal) }
     }
     match end {
         .Status { status } => status,

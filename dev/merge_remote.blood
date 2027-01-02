@@ -4,51 +4,51 @@ namespace dev.merge_remote
 /// Git or the remote did not do it. `message` is what it said.
 struct Failed { message: str }
 
-/// `url` can hold credentials, so no message shows it.
-struct Remote { name: str, priv url: str, branch: str, root: str }
+/// `url` can hold credentials, so neither a message nor the arguments of `git` show it.
+struct Remote { name: str, priv url: str, priv options: Vec<str>, branch: str, root: str }
 
 /// What became of an update.
 enum Fate { Published, Moved, Refused { why: str }, Unknown { why: str } }
 
-/// A remote that says nothing for this long will not answer.
+/// A remote that is silent for this long will not answer.
 const LIMIT_NS: u64 = 600_000_000_000
 
-/// Neither a hook nor a setting may change more than the one branch.
-const OPTIONS: [str; 6] = ["core.hooksPath=/dev/null", "push.followTags=false", "push.gpgSign=false", "push.recurseSubmodules=no", "gc.auto=0", "maintenance.auto=false"]
+/// Stands for the address of the remote. Git replaces it once. It would apply the `insteadOf` and
+/// `pushInsteadOf` of the user to the address itself, also a second time and only for some commands, so
+/// the push could reach another repository than the one that `dev` asks.
+const ALIAS: str = "dev-merge-remote:"
 
-/// Runs `git` so that a signal still ends it while the remote is silent.
-fn ask(signals: dev.process.Signals, remote: Remote, words: [str]) -> dev.process.Answer needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Failed, dev.process.Stopped } {
-    let argv: Vec<str> = ["git"]
+/// Neither a hook nor a setting may change more than the one branch.
+const OPTIONS: [str; 7] = ["core.hooksPath=/dev/null", "push.followTags=false", "push.gpgSign=false", "push.recurseSubmodules=no", "push.pushOption=", "gc.auto=0", "maintenance.auto=false"]
+
+fn ask(signals: dev.process.Signals, remote: Remote, words: [str]) -> dev.merge_git.Answer needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
+    let all = remote.options.clone()
     for option in OPTIONS {
-        argv.push("-c")
-        argv.push(option.clone())
+        all.push("-c")
+        all.push(option.clone())
     }
-    for word in words { argv.push(word.clone()) }
-    let declared: Vec<dev.config.Variable> = [
-        dev.config.Variable { name: "GIT_TERMINAL_PROMPT", value: "0" },
-        dev.config.Variable { name: "LC_ALL", value: "C" },
-    ]
-    let env = dev.execute.environment_for(declared, remote.root, true)
-    let got = dev.process.ask(signals, dev.process.Start { argv, env, path: .None, cwd: remote.root.clone() }, LIMIT_NS) catch {
-        dev.process.Stopped { signal } => fail dev.process.Stopped { signal },
-        dev.process.CannotStart { errno, .. } => fail Failed { message: "cannot start git (error $errno)" },
-        std.os.Errno { code } => fail Failed { message: "cannot run git (error $code)" },
-        std.sys.IoError { kind, .. } => fail Failed { message: "cannot run git: $kind" },
-    }
-    let .Some(answer) = got else { fail Failed { message: "${remote.name} did not answer within 10 minutes" } }
-    answer
+    for word in words { all.push(word.clone()) }
+    let extra = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "url.${remote.url}.insteadOf"), ("GIT_CONFIG_VALUE_0", ALIAS.clone())]
+    dev.merge_git.run(signals, remote.root, all, extra, LIMIT_NS) catch { dev.checkout.Refused { message } => fail Failed { message }, _ => ? }
 }
 
 /// The same, but a failure of Git fails too.
-fn told(signals: dev.process.Signals, remote: Remote, words: [str]) -> str needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Failed, dev.process.Stopped } {
+fn told(signals: dev.process.Signals, remote: Remote, words: [str]) -> str needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
     let answer = ask(signals, remote, words)?
     if answer.status != 0 { fail Failed { message: hidden(remote, answer.said, "git failed without a message") } }
     std.text.from_utf8_lossy(answer.out)
 }
 
-/// `text` without the address of the remote, or `otherwise` if it is empty.
+/// `text` without the address of the remote and its login, or `otherwise` if it is empty.
 fn hidden(remote: Remote, text: str, otherwise: str) -> str {
-    let shown = text.replace(remote.url, remote.name).trim()
+    let shown = text.replace(remote.url, remote.name).replace(ALIAS, remote.name)
+    let parts = remote.url.split("://")
+    if parts.len() > 1 {
+        let login = parts[1].split("/")[0].split("@")
+        // ssh names only the user and the host, and a token can be the user.
+        if login.len() > 1 && !login[0].is_empty() { shown = shown.replace("${login[0]}@", "") }
+    }
+    shown = shown.trim()
     if shown.is_empty() { otherwise.clone() } else { shown }
 }
 
@@ -59,7 +59,7 @@ fn find(root: str, branch: str) -> Remote needs { std.sys.Env, std.sys.Process }
         let .Some(name) = dev.changes.known_remote(root)? else { fail Failed { message: "the repository has no remote" } }
         let urls = std.text.from_utf8(dev.checkout.ask(root, ["remote", "get-url", "--push", "--all", "--", name.clone()])?)?.trim().lines()
         if urls.len() != 1 { fail Failed { message: "the remote $name has ${urls.len()} addresses to push to, and dev merge needs one" } }
-        Remote { name, url: urls[0].clone(), branch: branch.clone(), root: root.clone() }
+        Remote { name, url: urls[0].clone(), options: dev.history.options(root), branch: branch.clone(), root: root.clone() }
     } catch {
         dev.checkout.Refused { message } => fail Failed { message },
         std.Malformed { .. } => fail Failed { message: "the remote has a name or an address that is not valid UTF-8" },
@@ -68,9 +68,9 @@ fn find(root: str, branch: str) -> Remote needs { std.sys.Env, std.sys.Process }
 }
 
 /// The commit that the branch has on the remote now.
-fn tip(signals: dev.process.Signals, remote: Remote) -> str needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Failed, dev.process.Stopped } {
+fn tip(signals: dev.process.Signals, remote: Remote) -> str needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
     let name = "refs/heads/${remote.branch}"
-    for line in told(signals, remote, ["ls-remote", "--quiet", "--", remote.url.clone(), name.clone()])?.lines() {
+    for line in told(signals, remote, ["ls-remote", "--quiet", "--", ALIAS.clone(), name.clone()])?.lines() {
         let parts = line.split("\t")
         if parts.len() == 2 && parts[1] == name { return parts[0].clone() }
     }
@@ -78,12 +78,12 @@ fn tip(signals: dev.process.Signals, remote: Remote) -> str needs { std.sys.Fs, 
 }
 
 /// Fetches the commits of the branch, and changes no name in this repository.
-fn fetch(signals: dev.process.Signals, remote: Remote) needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Failed, dev.process.Stopped } {
-    let _ = told(signals, remote, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", remote.url.clone(), "refs/heads/${remote.branch}"])?
+fn fetch(signals: dev.process.Signals, remote: Remote) needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
+    let _ = told(signals, remote, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", ALIAS.clone(), "refs/heads/${remote.branch}"])?
 }
 
 /// Whether `commit` is `tip` or comes before it.
-fn contains(signals: dev.process.Signals, remote: Remote, tip: str, commit: str) -> bool needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { Failed, dev.process.Stopped } {
+fn contains(signals: dev.process.Signals, remote: Remote, tip: str, commit: str) -> bool needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Failed, dev.process.Stopped } {
     let answer = ask(signals, remote, ["merge-base", "--is-ancestor", commit.clone(), tip.clone()])?
     if answer.status > 1 { fail Failed { message: hidden(remote, answer.said, "cannot compare $commit with $tip") } }
     answer.status == 0
@@ -92,10 +92,10 @@ fn contains(signals: dev.process.Signals, remote: Remote, tip: str, commit: str)
 /// Moves the branch from `base` to `commit`, which has `base` as its first parent, and asks the remote
 /// what became of it. The answer to the update alone can get lost.
 // @mara implements REQ-MERGE-PUBLISH
-fn publish(signals: dev.process.Signals, remote: Remote, base: str, commit: str) -> Fate needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped } {
+fn publish(signals: dev.process.Signals, remote: Remote, base: str, commit: str) -> Fate needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { dev.process.Stopped } {
     let name = "refs/heads/${remote.branch}"
     // The remote accepts this only while the branch is at `base`, so it can only move forward.
-    let words = ["push", "--porcelain", "--no-verify", "--force-with-lease=$name:$base", "--", remote.url.clone(), "$commit:$name"]
+    let words = ["push", "--porcelain", "--no-verify", "--force-with-lease=$name:$base", "--", ALIAS.clone(), "$commit:$name"]
     let said = ""
     let is_refused = false
     try {
@@ -107,7 +107,7 @@ fn publish(signals: dev.process.Signals, remote: Remote, base: str, commit: str)
             if line.contains("[rejected]") || line.contains("[remote rejected]") {
                 is_refused = true
                 let parts = line.split("\t")
-                said = "${parts[parts.len() - 1]}\n$said"
+                said = "${hidden(remote, parts[parts.len() - 1], "refused")}\n$said"
             }
         }
     } catch { Failed { message } => { said = message }, _ => ? }
