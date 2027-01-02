@@ -28,11 +28,6 @@ priv fn argument_word(value: str) -> bool {
     true
 }
 
-/// Whether `value` is a non-empty test filter.
-priv fn argument_filter(value: str) -> bool {
-    !value.is_empty() && !value.starts_with("-")
-}
-
 priv fn argument_build(words: Vec<str>) -> Option<Action> {
     let entry: Option<str> = .None
     let output: Option<str> = .None
@@ -107,62 +102,14 @@ priv fn argument_check(words: Vec<str>) -> Option<Action> {
     .Some(.Check)
 }
 
-priv fn argument_test(words: Vec<str>) -> Option<Action> {
-    let has_dev = false
-    let has_release = false
-    let has_offline = false
-    let has_exact = false
-    let has_filter = false
-    let i: u64 = 1
-    while i < words.len() {
-        let word = words[i]
-        if word == "--dev" {
-            if has_dev || has_release { return .None }
-            has_dev = true
-            i += 1
-            continue
-        }
-        if word == "--release" {
-            if has_dev || has_release { return .None }
-            has_release = true
-            i += 1
-            continue
-        }
-        if word == "--offline" {
-            if has_offline { return .None }
-            has_offline = true
-            i += 1
-            continue
-        }
-        if word == "--exact" {
-            if has_exact { return .None }
-            has_exact = true
-            i += 1
-            continue
-        }
-        if word == "-k" {
-            if i + 1 >= words.len() { return .None }
-            let value = words[i + 1]
-            if !argument_filter(value) { return .None }
-            has_filter = true
-            i += 2
-            continue
-        }
-        if word.starts_with("-") { return .None }
-        if !argument_relative(word) { return .None }
-        i += 1
-    }
-    if has_exact && !has_filter { return .None }
-    .Some(.Test)
-}
-
-/// Classifies `words`, which start with `build`, `check` or `test` and exclude `dev-blood`.
+/// Classifies `words`, which start with the task and exclude `dev-blood`. A test can read any file or
+/// variable of the machine, and Blood does not say which, so `test` has no complete description.
+// @mara implements REQ-BLOOD-INPUTS
 priv fn action(words: Vec<str>) -> Option<Action> {
     if words.is_empty() { return .None }
     match words[0] {
         "build" => argument_build(words),
         "check" => argument_check(words),
-        "test" => argument_test(words),
         _ => .None,
     }
 }

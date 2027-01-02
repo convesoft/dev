@@ -1,12 +1,6 @@
 /// Nominal identities of the tools, target and environment that change a Blood task's result.
 namespace blood
 
-/// The environment settings that `blood test -h` documents as changing a test run.
-const TEST_ENVIRONMENT: [str; 7] = [
-    "BLOOD_TEST_TIMEOUT_MS", "BLOOD_TEST_VM", "BLOOD_TEST_CC", "BLOOD_TEST_COHORT",
-    "BLOOD_TEST_ALL_REACHING", "BLOOD_TEST_PROFILE", "BLOOD_NO_VERDICT_CACHE",
-]
-
 /// Removes absolute executable paths that a tool's version text might echo.
 fn without_path(text: str, executable: str, resolved: str) -> str {
     let out = if executable.contains("/") {
@@ -41,13 +35,7 @@ fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, 
     let explicit_target: Option<str> = .None
     let compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
     let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS"]
-    match call {
-        .Build { target, .. } => explicit_target = target.clone(),
-        .Test => {
-            for name in TEST_ENVIRONMENT { env.push(name.clone()) }
-        }
-        .Check => {}
-    }
+    if call is .Build { target, .. } { explicit_target = target.clone() }
     // Unknown overrides may name external inputs such as a profile or a standard library.
     for variable in std.sys.Env.vars_bytes() {
         let .Ok(name) = (try variable.key.to_str()) else { return .None }

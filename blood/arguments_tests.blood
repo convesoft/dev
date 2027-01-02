@@ -11,14 +11,10 @@ test "action accepts build and check invocations with their exact fields" {
 }
 
 // @mara verifies REQ-BLOOD-INPUTS
-test "action accepts test invocations and filters" {
-    assert action(["test"]) == .Some(.Test)
-    assert action(["test", "blood/arguments_tests.blood"]) == .Some(.Test)
-    assert action(["test", "blood/arguments_tests.blood", "dev/plan_tests.blood"]) == .Some(.Test)
-    assert action(["test", "-k", "two words"]) == .Some(.Test)
-    assert action(["test", "-k", "two words", "--exact"]) == .Some(.Test)
-    assert action(["test", "--release", "blood/arguments_tests.blood", "-k", "two words", "--exact"]) == .Some(.Test)
-    assert action(["test", "--dev", "--offline", "-k", "one", "-k", "two"]) == .Some(.Test)
+test "action declines every test, because it can read anything" {
+    assert action(["test"]) == .None
+    assert action(["test", "blood/arguments_tests.blood"]) == .None
+    assert action(["test", "--offline", "-k", "two words", "--exact"]) == .None
 }
 
 // @mara verifies REQ-BLOOD-INPUTS
@@ -70,10 +66,6 @@ test "action declines paths that escape the root or name .git" {
     assert action(["check", "/abs/file.blood"]) == .None
     assert action(["check", ".git/file.blood"]) == .None
     assert action(["check", "."]) == .None
-    assert action(["test", "../tests.blood"]) == .None
-    assert action(["test", "/abs/tests.blood"]) == .None
-    assert action(["test", ".git/tests.blood"]) == .None
-    assert action(["test", "tests/"]) == .None
 }
 
 // @mara verifies REQ-BLOOD-INPUTS
@@ -88,25 +80,4 @@ test "action declines unsupported and incomplete flags" {
     assert action(["check", "--json"]) == .None
     assert action(["check", "--release"]) == .None
     assert action(["check", "--offline", "--offline"]) == .None
-    assert action(["test", "--update"]) == .None
-    assert action(["test", "--failed"]) == .None
-    assert action(["test", "--list"]) == .None
-    assert action(["test", "--json"]) == .None
-    assert action(["test", "--trace"]) == .None
-    assert action(["test", "--trace", "one"]) == .None
-    assert action(["test", "--report", "out.xml"]) == .None
-    assert action(["test", "--tag", "fast"]) == .None
-    assert action(["test", "--guard"]) == .None
-    assert action(["test", "--seed", "1"]) == .None
-    assert action(["test", "--slowest", "5"]) == .None
-    assert action(["test", "--all-reaching"]) == .None
-    assert action(["test", "-k"]) == .None
-    assert action(["test", "-k", "--exact"]) == .None
-    assert action(["test", "-k", ""]) == .None
-    assert action(["test", "--exact"]) == .None
-    assert action(["test", "-k", "one", "--exact", "--exact"]) == .None
-    assert action(["test", "--release", "--release"]) == .None
-    assert action(["test", "--dev", "--dev"]) == .None
-    assert action(["test", "--dev", "--release"]) == .None
-    assert action(["test", "--offline", "--offline"]) == .None
 }
