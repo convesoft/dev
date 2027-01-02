@@ -35,19 +35,11 @@ os.execv(%(blood)r, [%(blood)r, *words])
 """
 
 TOOL = """#!/bin/sh
-case "$*" in
---version) if [ -n "$%(variable)s" ]; then echo "$%(variable)s"; exit; fi ;;
-*-print-file-name=*)
-	words="$*"
-	name="${words##*-print-file-name=}"
-	[ ! -e "%(runtime)s/$name" ] || name="%(runtime)s/$name"
-	echo "$name"
-	exit
-	;;
-*-print-libgcc-file-name) echo none; exit ;;
-esac
+if [ "$*" = --version ] && [ -n "$%(variable)s" ]; then echo "$%(variable)s"; exit; fi
 exec "%(real)s" "$@"
 """
+# Clang looks beside the C library first, so the runtime of GCC can stand there for any target.
+LINKED = ("crt1.o", "crti.o", "crtbeginT.o", "crtend.o", "crtn.o", "libc.a", "libm.a", "libgcc.a", "libgcc_eh.a")
 
 MAIN = """namespace {name}
 
@@ -99,8 +91,11 @@ class BloodReuseTest(DevTest):
         write(self.repo / "dev/shared.blood", "namespace dev.shared\n\npub fn number() -> u64 { 1 }\n")
 
         for cpu in ("x86_64", "aarch64"):
-            for name in ("libc.a", "crt1.o"):
-                write(self.musl / f"usr/lib/{cpu}-linux-musl" / name, "one")
+            for name in LINKED:
+                write(base / "real" / name, "one")
+                link = self.musl / f"usr/lib/{cpu}-linux-musl" / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(base / "real" / name)
         self.copyright = self.musl / "usr/share/doc/musl-dev/copyright"
         write(self.copyright, "the first licence of musl\n")
 
@@ -113,11 +108,9 @@ class BloodReuseTest(DevTest):
         for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
             write(home / f".blood/toolchains/v{version}" / name, f"{name} of Blood\n")
             write(home / ".blood/toolchains/v9.9.9" / name, f"{name} of Blood\n")
-        # The linker and the C compiler answer as if their version or their runtime had changed.
-        self.runtime = base / "runtime"
-        write(self.runtime / "libgcc.a", "one")
+        self.real = base / "real"
         for name, variable in (("clang", "FAKE_CLANG"), ("ld.lld", "FAKE_LINKER")):
-            write(self.tools / name, TOOL % {"real": shutil.which(name), "variable": variable, "runtime": self.runtime})
+            write(self.tools / name, TOOL % {"real": shutil.which(name), "variable": variable})
             (self.tools / name).chmod(0o755)
         os.symlink(self.dev, self.tools / "dev")
         self.extension = [self.tools / "dev-blood", self.tools / "dev-blood.inputs-v1"]
@@ -203,6 +196,7 @@ class BloodReuseTest(DevTest):
         fake.chmod(0o755)
         self.assertEqual(self.build(), everything)
         self.assertIn(f"{other}-unknown-linux-musl", self.log.read_text())
+        self.assertEqual(self.build(), [])
         fake.unlink()
         self.assertEqual(self.build(), [])
 
@@ -210,12 +204,9 @@ class BloodReuseTest(DevTest):
             with self.subTest(version):
                 self.assertEqual(self.build(**version), everything)
                 self.assertEqual(self.build(**version), [])
-        write(self.runtime / "libgcc.a", "two")
-        self.assertEqual(self.build(), everything)
-        self.assertEqual(self.build(), [])
-        for name in ("libc.a", "crt1.o"):
+        for name in LINKED:
             with self.subTest(name):
-                write(self.musl / f"usr/lib/{os.uname().machine}-linux-musl" / name, "two")
+                write(self.real / name, "two")
                 self.assertEqual(self.build(), everything)
                 self.assertEqual(self.build(), [])
 

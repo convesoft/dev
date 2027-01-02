@@ -29,7 +29,7 @@ run = "scripts/check-assumptions.sh"
 [task.build]
 run = "scripts/build.sh dist"
 
-# One program each, which scripts/build.sh calls one after the other if `dev-blood` is on PATH. The
+# One program each, which scripts/build.sh calls one after the other if `dev-blood` and its helper are on PATH. The
 # check covers the whole workspace, so that each build depends only on what goes into its program.
 [task.check.variant.blood]
 extension = "blood"
