@@ -1,6 +1,6 @@
 ---
 title: Prove that a Blood change rebuilds only the affected programs
-status: todo
+status: in-progress
 type: feature
 parent: dev-rrybxw
 blocked_by:

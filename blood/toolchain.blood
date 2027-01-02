@@ -28,13 +28,37 @@ fn version_text(text: str) -> str {
     std.text.join(out, "\n")
 }
 
+/// The linker and the C library that go into a static program for `target`, such as
+/// x86_64-unknown-linux-musl. No version says which musl is installed, so this reads its files.
+/// `None` where they are not in the directory of Debian's musl-dev, because Blood then finds others.
+// @mara implements REQ-BLOOD-INPUTS
+// @mara implements REQ-BLOOD-REUSE
+fn musl(target: str) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !target.ends_with("-linux-musl") { return .None }
+    let .Some(linker) = probe(["ld.lld", "--version"]) else { return .None }
+    let root = std.sys.Env.var_non_empty("BLOOD_MUSL_SYSROOT") ?? "/"
+    let folder = std.path.join(root, "usr/lib/${target.split("-")[0]}-linux-musl")
+    let .Ok(entries) = (try std.sys.Fs.list(folder)) else { return .None }
+    let names = [entry.name.clone() for entry in entries]
+    if !names.contains("libc.a") || !names.contains("crt1.o") { return .None }
+    names.sort()
+    let found: Vec<str> = [linker]
+    for name in names {
+        if !name.ends_with(".a") && !name.ends_with(".o") { continue }
+        let path = std.path.OsPath.from_str(std.path.join(folder, name))
+        let .Some(sum) = dev.cache.digest(path) else { return .None }
+        found.push("musl $name $sum")
+    }
+    .Some(found)
+}
+
 /// Identifies the Blood compiler, C compiler, target and relevant environment variable names for
 /// `call`, using version metadata only. Returns `None` when a required identity is unavailable.
 // @mara implements REQ-BLOOD-INPUTS
 fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let explicit_target: Option<str> = .None
     let compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
-    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS"]
+    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS", "BLOOD_MUSL_SYSROOT"]
     if call is .Build { target, .. } { explicit_target = target.clone() }
     // Unknown overrides may name external inputs such as a profile or a standard library.
     for variable in std.sys.Env.vars_bytes() {
@@ -60,5 +84,10 @@ fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, 
     let blood_id = version_text(without_path(blood_version, "blood", blood_path))
     let cc_id = version_text(without_path(cc_version, compiler, cc_path))
     if blood_id.is_empty() || cc_id.is_empty() { return .None }
-    .Some(([blood_id, cc_id, "target $target"], env))
+    let tools: Vec<str> = [blood_id, cc_id, "target $target"]
+    if target.contains("musl") {
+        let .Some(linked) = musl(target) else { return .None }
+        for part in linked { tools.push(part.clone()) }
+    }
+    .Some((tools, env))
 }

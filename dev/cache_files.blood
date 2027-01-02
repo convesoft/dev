@@ -41,7 +41,7 @@ fn content_at(path: std.path.OsPath, how: std.sys.OpenHow) -> (str, std.sys.Stat
 /// The digest of the contents of a regular file. It follows symbolic links, so use it only for a
 /// resolved program and never for a declared input.
 // @mara implements REQ-CACHE-KEY
-fn digest(path: std.path.OsPath) -> Option<str> needs { std.sys.Fs } {
+pub fn digest(path: std.path.OsPath) -> Option<str> needs { std.sys.Fs } {
     let (sum, _) = content_at(path, .ReadNonBlock) catch {
         Unreadable {} => return .None,
         std.sys.IoError { .. } => return .None,

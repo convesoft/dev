@@ -137,9 +137,10 @@ priv fn unseen_deps(package: Package, mut seen: Set<str>) -> Vec<str> {
 }
 
 /// The files, trees and tool identities behind a task, from the workspace root.
-/// `None` when any part is uncertain.
+/// With `closure`, leaves out the members that `entry` does not depend on. `None` when any part is uncertain.
 // @mara implements REQ-BLOOD-INPUTS
-fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+// @mara implements REQ-BLOOD-REUSE
+fn sources(entry: Option<str>, closure: bool) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
     // Blood gives a local standard library precedence even outside the listed members.
     let .Err(error) = (try std.sys.Fs.lstat("std/package.blood")) else { return .None }
     if error.kind != .NotFound { return .None }
@@ -157,6 +158,7 @@ fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs {
         } else if std.sys.Fs.exists(name) ?? true { return .None }
     }
     let workspace = files.contains("workspace.blood")
+    let manifests = files.clone()
     if workspace {
         // Blood parses even unrelated members. A syntax error in one breaks the whole build.
         let text: Option<str> = try std.sys.Fs.read_text("workspace.blood")
@@ -165,6 +167,9 @@ fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs {
         for path in paths {
             let manifest = if path == "." { "package.blood" } else { "$path/package.blood" }
             if !is_file(manifest) { return .None }
+            if !manifests.contains(manifest) { manifests.push(manifest.clone()) }
+            // The check before this build covers the members that no dependency leads to.
+            if closure { continue }
             if !files.contains(manifest) { files.push(manifest) }
             if waiting.len() > 0 && waiting[0].source.path == .Some(path.clone()) { continue }
             let .Ok(name) = (try std.path.file_name(path)) else { return .None }
@@ -184,7 +189,8 @@ fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs {
             let .Some(path) = package.source.path.clone() else { return .None }
             let manifest = if path == "." { "package.blood" } else { "$path/package.blood" }
             // Without a workspace here, another path means that Blood found one above this directory.
-            if (!workspace && path != ".") || !files.contains(manifest) || !is_plain_tree(path) { return .None }
+            if (!workspace && path != ".") || !manifests.contains(manifest) || !is_plain_tree(path) { return .None }
+            if !files.contains(manifest) { files.push(manifest) }
             if !trees.contains(path) { trees.push(path) }
         } else {
             let .Some(tool) = identity(package) else { return .None }

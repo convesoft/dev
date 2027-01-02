@@ -3,7 +3,8 @@ namespace blood
 
 @derive(std.Eq, std.Show)
 enum Action {
-    Build { entry: str, output: str, target: Option<str> },
+    /// `after_check` means that a check of the whole workspace passed first.
+    Build { entry: str, output: str, target: Option<str>, after_check: bool },
     Check,
 }
 

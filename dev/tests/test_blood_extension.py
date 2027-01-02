@@ -411,6 +411,7 @@ test "reads a file outside every member" {
         self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("test", ["--failed"])])
 
     # @mara verifies REQ-BLOOD-INPUTS
+    # @mara verifies REQ-BLOOD-REUSE
     def test_new_source_in_an_unrelated_member_can_break_a_build(self):
         root, tools, log, env = self.fixture()
         workspace = root / "workspace.blood"
@@ -424,6 +425,10 @@ test "reads a file outside every member" {
         self.assertTrue(self.covered(inputs, "lib/lib.blood"))
         self.assertEqual(self.actions(log), [])
         subprocess.run([self.real_blood, *args], cwd=root, env=env, capture_output=True, check=True)
+        narrow = self.described(*self.helper(root, tools, env, self.request(root, "build", ["dev-blood", *args, "--after-check"])))
+        self.assertEqual(narrow["trees"], ["app", "lib"])
+        self.assertEqual(narrow["files"], ["app/package.blood", "lib/package.blood", "package.lock", "workspace.blood"])
+        self.assertEqual({**narrow, "files": [], "trees": []}, {**inputs, "files": [], "trees": []})
         write(root / "other/new.blood", "namespace other\npub fn broken(\n")
         broken = subprocess.run([self.real_blood, *args], cwd=root, env=env, capture_output=True, text=True)
         self.assertNotEqual(broken.returncode, 0)

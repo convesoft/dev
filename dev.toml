@@ -29,6 +29,26 @@ run = "scripts/check-assumptions.sh"
 [task.build]
 run = "scripts/build.sh dist"
 
+# One program each, which scripts/build.sh calls one after the other if `dev-blood` is on PATH. The
+# check covers the whole workspace, so that each build depends only on what goes into its program.
+[task.check.variant.blood]
+extension = "blood"
+
+[task.build.variant.dev]
+extension = "blood"
+args = ["dev.main", "--release", "-o", "dist/programs/dev", "--after-check"]
+needs = [{ task = "check", variant = "blood" }]
+
+[task.build.variant.npm]
+extension = "blood"
+args = ["npm.main", "--release", "-o", "dist/programs/dev-npm", "--after-check"]
+needs = [{ task = "check", variant = "blood" }]
+
+[task.build.variant.cargo]
+extension = "blood"
+args = ["cargo.main", "--release", "-o", "dist/programs/dev-cargo", "--after-check"]
+needs = [{ task = "check", variant = "blood" }]
+
 [task.install]
 run = "scripts/install.sh"
 

@@ -12,11 +12,13 @@ fn describe() -> Option<dev.extension.Inputs> needs { std.sys.FsSys, std.sys.Fs,
     let .Some((tools, env)) = toolchain(call) else { return .None }
     let outputs: Vec<str> = []
     let name: Option<str> = .None
-    if call is .Build { entry, output, .. } {
+    let closure = false
+    if call is .Build { entry, output, after_check, .. } {
         name = .Some(entry.clone())
+        closure = after_check
         outputs.push(output.clone())
     }
-    let .Some((files, trees, packages)) = sources(name) else { return .None }
+    let .Some((files, trees, packages)) = sources(name, closure) else { return .None }
     for package in packages { tools.push(package.clone()) }
     let inputs = dev.extension.Inputs { files, trees, tools, env, consumes: [], outputs }
     if dev.extension.valid_paths(request.root, inputs) { .Some(inputs) } else { .None }
