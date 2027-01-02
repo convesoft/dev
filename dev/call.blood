@@ -15,7 +15,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>,
 /// `undo` is `dev cleanup`. `Verify` selects the verification set and, with `plan`, only prints its
 /// steps, as JSON when `json` is set.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Verify { full: bool, fresh: bool, plan: bool, json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Verify { full: bool, fresh: bool, plan: bool, json: bool }, Merge { plan: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -79,7 +79,7 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     for word in words[1..words.len()] {
         if word == "--" { break }
         if word == "--help" {
-            if words[0] is "list" | "exec" | "status" | "verify" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
+            if words[0] is "list" | "exec" | "status" | "verify" | "merge" | "setup" | "cleanup" | "doctor" | "release" | "hook" {
                 return .Help { topic: .Some(words[0].clone()) }
             }
             let projects: Vec<str> = []
@@ -118,6 +118,12 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
         fail Usage { message: "status accepts only --json. Call: dev status --json" }
     }
     if words[0] == "verify" { return parse_verify(words)? }
+    if words[0] == "merge" {
+        // @mara implements REQ-MERGE-PLAN
+        if words.len() == 1 { return .Merge { plan: false } }
+        if words.len() == 2 && words[1] == "--plan" { return .Merge { plan: true } }
+        fail Usage { message: "merge accepts only --plan. Call: dev merge --plan" }
+    }
     if words[0] == "release" { return parse_release(words)? }
     if words[0] == "hook" { return parse_hook(words)? }
     if words[0] != "list" { return parse_call(words)? }

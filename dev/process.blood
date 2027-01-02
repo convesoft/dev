@@ -588,8 +588,9 @@ pub fn become(words: Vec<std.bytes.Bytes>, path: std.bytes.Bytes) -> CannotStart
     CannotStart { errno: if denied && is_passed_over(errno) { std.os.EACCES } else { errno }, step: .Program }
 }
 
-/// How a program that `dev` asks ended, and what it wrote to standard error. `status` is that of a shell.
-pub struct Answer { pub status: u8, pub said: str }
+/// How a program that `dev` asks ended, and what it wrote to standard output and standard error. `status` is
+/// that of a shell.
+pub struct Answer { pub status: u8, pub out: Vec<u8>, pub said: str }
 
 /// Runs a program that `dev` needs for itself while a command waits, and shows none of its output.
 /// `None` if it takes longer than `ns`. A signal ends it, and so does the end of `dev`.
@@ -604,9 +605,9 @@ pub fn ask(signals: Signals, command: Start, ns: u64) -> Option<Answer> needs { 
     let reply = Reply { from: -1, events: -1, bytes: [], part: [] }
     let ending = finish(signals, command, arguments(command.argv), .None, ns, mut reply)
     let said = err.end()?
-    let _ = out.end()?
+    let printed = out.end()?
     match ending {
-        .Ended { status } => .Some(Answer { status: if status % 128 == 0 { (status / 256).to_u8() } else { 128 + (status % 128).to_u8() }, said: std.text.from_utf8_lossy(said) }),
+        .Ended { status } => .Some(Answer { status: if status % 128 == 0 { (status / 256).to_u8() } else { 128 + (status % 128).to_u8() }, out: printed, said: std.text.from_utf8_lossy(said) }),
         .Late => .None,
         .Interrupted { signal } => fail Stopped { signal },
         .NotStarted { why } => fail why,

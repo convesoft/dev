@@ -195,7 +195,7 @@ priv fn clean(repo: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.F
 /// full commit IDs. `None` if nothing is left to merge, and then there is no worktree. The caller
 /// removes the worktree with `remove`. After a failure, `build` has removed it.
 // @mara implements REQ-MERGE-CANDIDATE
-priv fn build(repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<Candidate> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
+pub fn build(repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<Candidate> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
     // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
     let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
@@ -231,7 +231,7 @@ priv fn build(repo: str, dir: str, base: str, submissions: Vec<str>) -> Option<C
 /// Removes the worktree that `build` made at `dir`, also if its files are gone or changed. It refuses
 /// any other worktree or directory, and does nothing if there is neither.
 // @mara implements REQ-MERGE-CANDIDATE
-priv fn remove(repo: str, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
+pub fn remove(repo: str, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Refused } {
     let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
     defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
     try {

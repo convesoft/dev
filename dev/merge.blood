@@ -1,0 +1,224 @@
+/// Checks a reviewed commit together with the newest shared branch, and publishes what passed.
+namespace dev.merge
+
+/// The call cannot start. `message` says why.
+pub struct Refused { pub message: str }
+
+@derive(Copy)
+/// How one attempt ended. `Again` means that the branch moved before the update.
+enum End { Status { status: u8 }, Again, Signal { signal: i32, is_interrupt: bool } }
+
+/// A branch that moves this often needs a queue.
+const ATTEMPTS: u64 = 5
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("dev: $text") }
+
+/// Prints the result of a merge that is complete.
+fn tell(text: str) -> End needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") catch {
+        std.sys.IoError { kind, .. } => {
+            say("$text. Cannot write the output: $kind")
+            return .Status { status: 1 }
+        }
+    }
+    .Status { status: 0 }
+}
+
+/// Runs this `dev` with `words` in the candidate at `dir`, as a person would. `None` if it succeeded.
+/// It has its own slots in the queue, messages and restored files, all of the same kind as elsewhere.
+fn call(signals: dev.process.Signals, dir: str, words: [str]) -> Option<End> needs { std.sys.Fs, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+    let argv: Vec<str> = ["/proc/self/exe"]
+    for word in words { argv.push(word.clone()) }
+    let told = dev.scope.Told.nothing()
+    let start = dev.process.Start { argv, env: dev.execute.environment_for([], dir, true), path: .None, cwd: dir.clone() }
+    let outcome = dev.process.run(signals, start, true, .None, .None, mut told) catch {
+        dev.process.CannotStart { errno, .. } => {
+            say("cannot start dev in the merge candidate (error $errno)")
+            return .Some(.Status { status: 1 })
+        },
+    }
+    // A command can handle the signal and succeed, but the merge still ends.
+    if outcome.stopped_by is .Some(signal) { return .Some(.Signal { signal, is_interrupt: dev.process.is_interrupt(signal) }) }
+    let status = dev.process.status_of(outcome)
+    if status == 0 { .None } else { .Some(.Status { status }) }
+}
+
+/// Where candidates live: on disk, outside every checkout. Many tools skip what is below `.git`.
+fn folder() -> str needs { std.sys.Env, std.sys.Fs, dev.process.Libc } fails { Refused } {
+    let base = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? ""
+    if !base.starts_with("/") {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        if !home.starts_with("/") { fail Refused { message: "cannot place the merge candidate, because neither XDG_STATE_HOME nor HOME is an absolute path" } }
+        base = std.path.join(home, ".local/state")
+    }
+    let dir = std.path.join(base, "dev/merge")
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { path, kind } => fail Refused { message: "cannot place the merge candidate: $path: $kind" } }
+    std.path.join(std.path.normalize(dir), "${dev.process.Libc.getpid()}-${std.perf.now_ns()}")
+}
+
+/// The commit to submit, from a clean working tree.
+// @mara implements REQ-MERGE-PUBLISH
+fn submission(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    try {
+        if dev.changes.line_of(root, ["rev-parse", "--is-shallow-repository"])? == "true" {
+            fail Refused { message: "dev merge needs the whole history, and this is a shallow clone. Run git fetch --unshallow first" }
+        }
+        let commit = dev.changes.commit_of(root, "HEAD")?
+        if dev.changes.differs(root, .None)? {
+            fail Refused { message: "dev merge submits HEAD, but the working tree has changes that are not in it. Commit, ignore or remove them first" }
+        }
+        commit
+    } catch {
+        dev.checkout.Refused { message } => fail Refused { message: "cannot read the commit to merge: $message" },
+        std.Malformed { .. } => fail Refused { message: "cannot read the commit to merge: Git printed a name that is not valid UTF-8" },
+        std.sys.IoError { path, kind } => fail Refused { message: "cannot read the commit to merge: $path: $kind" },
+        _ => ?,
+    }
+}
+
+/// Fails unless the standard checks of `ws` run a command.
+// @mara implements REQ-MERGE-OPT-IN
+fn check_verification(ws: dev.projects.Workspace) fails { Refused } {
+    let steps = dev.plan.verify(ws, false) catch { dev.plan.Refused { message } => fail Refused { message } }
+    for step in steps { if !step.commands.is_empty() { return } }
+    fail Refused { message: "dev merge needs a check, but the tasks in [verify].checks run nothing" }
+}
+
+/// Whether the candidate at `dir` is still `commit`, without a change to a tracked file.
+fn is_as_tested(dir: str, commit: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let head: Option<str> = try dev.changes.line_of(dir, ["rev-parse", "HEAD"])
+    let changed: Option<Vec<u8>> = try dev.checkout.ask(dir, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])
+    head == .Some(commit.clone()) && (changed is .Some(lines) && lines.is_empty())
+}
+
+/// Prepares and checks the candidate at `dir`. `None` if it passed.
+// @mara implements REQ-MERGE-PLAN
+// @mara implements REQ-MERGE-PUBLISH
+fn check(signals: dev.process.Signals, dir: str, commit: str, plan: bool) -> Option<End> needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } {
+    // The combined configuration decides, and it can differ from that of the submission.
+    let ws = try {
+        let found = dev.projects.load(dir)?
+        check_verification(found)?
+        found
+    } catch {
+        dev.config.Invalid { message } => return refused(message),
+        dev.checkout.Unknown { message } => return refused(message),
+        Refused { message } => return refused(message),
+    }
+    if plan { return call(signals, dir, ["verify", "--plan"]) }
+    let has_setup = false
+    let has_cleanup = false
+    for (_, config) in dev.projects.configs(ws, true) {
+        if config.setup is .Some(setup) {
+            has_setup = has_setup || !setup.run.is_empty()
+            has_cleanup = has_cleanup || !setup.cleanup.is_empty()
+        }
+    }
+    let end: Option<End> = if has_setup { call(signals, dir, ["setup"]) } else { .None }
+    if end.is_none() { end = call(signals, dir, ["verify"]) }
+    if end.is_none() && !is_as_tested(dir, commit) {
+        say("a check changed a tracked file or the commit in the merge candidate, so what passed is not what would be published")
+        end = .Some(.Status { status: 1 })
+    }
+    if has_cleanup {
+        // It removes what setup made outside the checkout, so the result of the checks stands without it.
+        if call(signals, dir, ["cleanup"]) is .Some(failed) {
+            say("dev cleanup failed for the merge candidate at $dir")
+            if end.is_none() && failed is .Signal { .. } { end = .Some(failed) }
+        }
+    }
+    end
+}
+
+fn refused(message: str) -> Option<End> needs { std.sys.Stdio } {
+    say("the merge candidate cannot be checked: $message")
+    .Some(.Status { status: 2 })
+}
+
+/// Builds, checks and publishes one candidate on the newest commit of the branch.
+// @mara implements REQ-MERGE-PLAN
+// @mara implements REQ-MERGE-PUBLISH
+fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, commit: str, plan: bool) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped } {
+    let base = dev.merge_remote.tip(signals, remote)?
+    dev.merge_remote.fetch(signals, remote)?
+    if dev.merge_remote.contains(signals, remote, base, commit)? {
+        return tell("already merged: $commit is in ${remote.branch} of ${remote.name}")
+    }
+    let dir = folder()?
+    let built = dev.merge_candidate.build(remote.root, dir, base, [commit.clone()]) catch {
+        dev.merge_candidate.Refused { message } => {
+            say(message)
+            return .Status { status: 1 }
+        },
+    }
+    let .Some(candidate) = built else { return .Again }
+    say("${if plan { "a merge would check" } else { "checking" }} $commit with ${remote.branch} of ${remote.name} at $base")
+    let ended = check(signals, dir, candidate.commit, plan)
+    dev.merge_candidate.remove(remote.root, dir) catch { dev.merge_candidate.Refused { message } => say(message) }
+    if ended is .Some(end) { return end }
+    if plan { return .Status { status: 0 } }
+    if dev.process.arrived(signals) is .Some(got) { fail dev.process.Stopped { signal: got.signal } }
+    let fate = dev.merge_remote.publish(signals, remote, base, candidate.commit) catch {
+        dev.process.Stopped { signal } => {
+            say("stopped during the update, so ${candidate.commit} may be in ${remote.branch}. Run dev merge again to find out")
+            fail dev.process.Stopped { signal }
+        },
+    }
+    match fate {
+        .Published => {
+            tell("published ${candidate.commit} to ${remote.branch} of ${remote.name}")
+        }
+        .Moved => .Again,
+        .Refused { why } => {
+            say("${remote.name} refused to update ${remote.branch}: $why")
+            .Status { status: 1 }
+        }
+        .Unknown { why } => {
+            say("cannot tell whether ${candidate.commit} is in ${remote.branch} of ${remote.name}. Run dev merge again to find out: $why")
+            .Status { status: 1 }
+        }
+    }
+}
+
+/// `dev merge` for the repository of `ws`, or its preview with `plan`. Returns the exit status.
+// @mara implements REQ-MERGE-OPT-IN
+// @mara implements REQ-MERGE-PLAN
+// @mara implements REQ-MERGE-PUBLISH
+// @mara implements REQ-SIGNALS
+pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.process.NoProcfs } {
+    let root_config = ws.root_config
+    let .Some(config) = root_config else { fail Refused { message: "dev merge needs a dev.toml at the root of the repository" } }
+    let .Some(merge) = config.merge else {
+        fail Refused { message: "dev merge publishes to a shared branch, and dev.toml does not name one. Add [merge] with branch = \"main\"" }
+    }
+    check_verification(ws)?
+    let commit = submission(ws.root)?
+    let remote = dev.merge_remote.find(ws.root, merge.branch) catch { dev.merge_remote.Failed { message } => fail Refused { message: "cannot use the remote: $message" } }
+    let signals = dev.process.watch()?
+    let end: End = .Again
+    try {
+        for _ in 0..ATTEMPTS {
+            end = attempt(signals, remote, commit, plan)?
+            if !(end is .Again) { break }
+            say("${remote.branch} of ${remote.name} moved, so the merge starts again")
+        }
+    } catch {
+        dev.merge_remote.Failed { message } => {
+            say("cannot read ${remote.branch} of ${remote.name}: $message")
+            end = .Status { status: 1 }
+        },
+        dev.process.Stopped { signal } => { end = .Signal { signal, is_interrupt: dev.process.is_interrupt(signal) } },
+        _ => ?,
+    }
+    match end {
+        .Status { status } => status,
+        .Again => {
+            say("${remote.branch} of ${remote.name} moved $ATTEMPTS times during the checks, so nothing was published")
+            1
+        }
+        .Signal { signal, is_interrupt } => {
+            if is_interrupt { dev.process.interrupt(signals) }
+            128 + signal.to_u8()
+        }
+    }
+}

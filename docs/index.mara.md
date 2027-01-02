@@ -10,6 +10,7 @@
 - [Processes](processes.mara.md) covers streams, exit status, signals and long-running tasks.
 - [Projects](projects.mara.md) covers monorepos and affected selection.
 - [Setup](setup.mara.md) covers checkouts, worktrees and T3 Code.
+- [Merging](merge.mara.md) covers checking a reviewed commit and publishing it to a shared branch.
 - [Machine queue](queue.mara.md) covers weights, slots, limits and the guard.
 - [Releases](releases.mara.md) covers versions, tags, notes and publishing.
 - [npm](npm.mara.md) covers the npm packages, their launcher and how they are published.

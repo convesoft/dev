@@ -17,3 +17,5 @@ Propose REQ-MERGE-QUEUE and REQ-MERGE-RECOVERY. Extend REQ-STATUS and preserve A
 - [ ] **Unit.** Add `test_merge_queue` cases for simultaneous registration, a moved branch, cancellation before and after selection, publisher death, and all callers exiting. Reconcile with the remote before another caller takes over.
 - [ ] **Live.** Run `dev test test_merge_queue`. Use linked worktrees and a bare remote. Stop the publisher at a controlled boundary. Verify takeover or safe resubmission, accurate status, confirmed IDs for callers, and unchanged worker files.
 - [ ] **Work count.** Compare concurrent callers with serial submissions. At most one publisher per clone, zero machine slots held by waiters, and zero background processes after the last call.
+
+Note from dev-c96h2g: a `dev merge` that is killed (SIGKILL, power loss) leaves its locked candidate in `$XDG_STATE_HOME/dev/merge`. The queue knows which merges are alive, so it should remove the others with `dev.merge_candidate.remove`.

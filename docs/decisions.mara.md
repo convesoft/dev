@@ -33,7 +33,7 @@ next([Package], Override)          -> ReleasePlan  pure
 | Status | Accepted |
 | Justifies | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
 
-Planning has no side effects. `--plan` prints the list of steps, and running executes the same list. One module starts processes. A CI job matrix is that list as JSON. The agent hook, `t3.json` and CI call the command line and contain no rules of their own. Rejected: separate logic for preview and execution.
+Planning has no side effects. Only `dev merge --plan` builds a [merge candidate](setup.mara.md) and removes it again, because nothing else shows a conflict and the combined `dev.toml`. `--plan` prints the list of steps, and running executes the same list. One module starts processes. A CI job matrix is that list as JSON. The agent hook, `t3.json` and CI call the command line and contain no rules of their own. Rejected: separate logic for preview and execution.
 
 ---
 

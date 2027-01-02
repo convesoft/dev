@@ -18,6 +18,7 @@ pub fn general(docs: str) -> str {
       dev list [--json]
       dev status [--json]
       dev verify [--full] [--fresh] [--plan [--json]]
+      dev merge [--plan]
       dev setup
       dev cleanup
       dev doctor
@@ -142,6 +143,31 @@ pub fn verify() -> str {
       dev verify --plan
       dev verify --full --fresh
       dev verify --full --plan --json
+    """
+}
+
+// @mara implements REQ-HELP
+pub fn merge() -> str {
+    """
+    Check the reviewed commit HEAD together with the newest shared branch, and publish the result.
+
+    dev builds a merge commit in a worktree of its own and runs dev setup and dev verify there. If all
+    checks pass and the branch has not moved, it updates the branch on the remote to exactly that
+    commit. If the branch has moved, it starts again. By calling it, you confirm that HEAD was reviewed.
+
+    HEAD must be one commit on top of the branch, and the working tree must be clean. dev.toml names the
+    branch, and its [verify] section the checks:
+
+      [merge]
+      branch = "main"
+
+    Usage: dev merge [--plan]
+
+      --plan  Show the checks that would run, and run and publish nothing
+
+    Examples:
+      dev merge --plan
+      dev merge
     """
 }
 
