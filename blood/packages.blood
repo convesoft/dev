@@ -12,6 +12,7 @@ struct Package {
     version: Option<str>,
     source: Source,
     deps: Vec<str>,
+    test_deps: Option<Vec<str>>,
     allow_ffi: bool,
     entry: Option<str>,
     ffi_summary: Option<str>,
@@ -120,6 +121,21 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
     stat.kind == .File
 }
 
+/// The dependency names not seen before, from both `deps` and `test_deps`.
+// @mara implements REQ-BLOOD-INPUTS
+priv fn unseen_deps(package: Package, mut seen: Set<str>) -> Vec<str> {
+    let fresh: Vec<str> = []
+    for name in package.deps {
+        if seen.insert(name.clone()) { fresh.push(name.clone()) }
+    }
+    if package.test_deps is .Some(names) {
+        for name in names {
+            if seen.insert(name.clone()) { fresh.push(name.clone()) }
+        }
+    }
+    fresh
+}
+
 /// The files, trees and tool identities behind a task, from the workspace root.
 /// `None` when any part is uncertain.
 // @mara implements REQ-BLOOD-INPUTS
@@ -171,8 +187,7 @@ fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs {
             let .Some(tool) = identity(package) else { return .None }
             tools.push(tool)
         }
-        for name in package.deps {
-            if !seen.insert(name.clone()) { continue }
+        for name in unseen_deps(package, mut seen) {
             let .Some(next) = package_named(name) else { return .None }
             waiting.push(next)
         }

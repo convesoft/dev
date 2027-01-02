@@ -14,7 +14,7 @@ test "members reads plain paths and refuses patterns and unknown forms" {
 test "identity needs a commit and a hash" {
     let commit = "c3b7430d145ebedb7248e0b92a86780d14c8c211"
     let hash = "blake3:9376a67fa4ddf15279e2fbe4e1d33119366b8a248887502738dc032f835781f7"
-    let package = Package { ok: true, name: "semver", version: .Some("0.1.0"), source: Source { kind: "git", path: .None, commit: .Some(commit.clone()), hash: .Some(hash.clone()) }, deps: [], allow_ffi: false, entry: .None, ffi_summary: .None }
+    let package = Package { ok: true, name: "semver", version: .Some("0.1.0"), source: Source { kind: "git", path: .None, commit: .Some(commit.clone()), hash: .Some(hash.clone()) }, deps: [], test_deps: .None, allow_ffi: false, entry: .None, ffi_summary: .None }
     assert(identity(package) == .Some("blood package semver 0.1.0 $commit $hash"))
     package.source.hash = .Some("blake3:93")
     assert(identity(package).is_none())
@@ -23,6 +23,24 @@ test "identity needs a commit and a hash" {
     package.source.hash = .Some(hash)
     package.source.commit = .Some("main")
     assert(identity(package).is_none())
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "package metadata decodes test_deps when present or absent" {
+    let present = std.json.decode<Package>("{\"ok\":true,\"name\":\"probe\",\"version\":\"0.1.0\",\"source\":{\"kind\":\"workspace\",\"path\":\".\"},\"deps\":[\"semver\"],\"test_deps\":[\"toml\",\"verify\"],\"allow_ffi\":false}")?
+    assert(present.test_deps == .Some(["toml", "verify"]))
+    let absent = std.json.decode<Package>("{\"ok\":true,\"name\":\"probe\",\"version\":\"0.1.0\",\"source\":{\"kind\":\"workspace\",\"path\":\".\"},\"deps\":[\"semver\"],\"allow_ffi\":false}")?
+    assert(absent.test_deps.is_none())
+    assert(absent.deps == ["semver"])
+}
+
+// @mara verifies REQ-BLOOD-INPUTS
+test "dependencies from deps and test_deps are collected once" {
+    let seen: Set<str> = Set.new()
+    let first = Package { ok: true, name: "app", version: .None, source: Source { kind: "workspace", path: .Some("."), commit: .None, hash: .None }, deps: ["shared", "one"], test_deps: .Some(["tests"]), allow_ffi: false, entry: .None, ffi_summary: .None }
+    assert(unseen_deps(first, mut seen) == ["shared", "one", "tests"])
+    let second = Package { ok: true, name: "other", version: .None, source: Source { kind: "workspace", path: .Some("other"), commit: .None, hash: .None }, deps: ["shared"], test_deps: .Some(["shared", "tests", "extra"]), allow_ffi: false, entry: .None, ffi_summary: .None }
+    assert(unseen_deps(second, mut seen) == ["extra"])
 }
 
 // @mara verifies REQ-BLOOD-INPUTS
