@@ -1,0 +1,17 @@
+/// A successful check is reusable in this clone only while its inputs match.
+namespace dev.cache
+
+/// The complete on-disk pass. Arguments, environment values and terminal output stay out.
+// @mara implements REQ-CACHE-PASS
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(deny_unknown_fields)
+struct Pass { version: u64, key: str, origin: str, duration_ns: u64 }
+
+/// Lengths preserve boundaries even when the data includes NUL or a separator.
+// @mara implements REQ-CACHE-KEY
+fn field(mut hash: std.hash.Blake3, bytes: [u8]) {
+    hash.update(std.bytes.of_str("${bytes.len}:"))
+    hash.update(bytes)
+}
+
+fn text(mut hash: std.hash.Blake3, value: str) { field(mut hash, std.bytes.of_str(value)) }

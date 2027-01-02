@@ -1,6 +1,6 @@
 ---
 title: Reuse matching successful checks across linked worktrees
-status: todo
+status: in-progress
 type: feature
 parent: dev-rrybxw
 blocked_by:
