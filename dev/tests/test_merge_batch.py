@@ -219,6 +219,59 @@ class MergeBatchTest(QueuedMergeTest):
         self.assertIn("An exclusive task does not run unless it is alone", err)
 
     # @mara verifies REQ-MERGE-BATCH
+    def test_a_dev_that_a_check_calls_does_its_own_work(self):
+        (self.control / "free").touch()
+        self.during(f'''"{self.dev}" exec sh -c 'echo "nested $DEV_MERGE_BATCH" >>"{self.control}/heavies"' || true\n''')
+        self.hold("busy")
+        call, = self.queued(self.repo)
+        self.until(lambda: [job["task"] for job in self.jobs("waiting")] == ["exec"], "the call in the check does not wait")
+        other, = self.queued(self.worker("a"))
+        self.let_go("busy")
+        self.assertEqual(self.end(call)[0], self.published(self.tip()))
+        self.assertEqual(self.end(other)[0], self.published(self.tip()))
+        # It ran for both candidates, and left the batch open until the first check of its own.
+        self.assertEqual(self.lines("heavies")[:3], ["busy", "nested ", "nested "])
+        self.assertEqual(self.heavies()[3:], ["heavy", "second"])
+
+    # @mara verifies REQ-MERGE-BATCH
+    # @mara verifies REQ-STATUS
+    def test_a_commit_that_is_merged_elsewhere_leaves_the_batch(self):
+        (self.control / "free").touch()
+        self.hold("busy")
+        paths = [self.worker(name) for name in "ab"]
+        call, = self.queued(self.repo)
+        self.until_waiting(1)
+        merged, = self.queued(paths[0])
+        self.until_waiting(2)
+        git("push", "-q", "origin", "a:main", cwd=self.repo)
+        gone, = self.queued(paths[1])
+        self.until_waiting(3)
+        self.assertEqual([merge["state"] for merge in self.merges()], ["checking", "waiting", "checking"])
+        gone.kill()
+        self.end(gone, -signal.SIGKILL)
+        self.until_waiting(4)
+        self.let_go("busy")
+        self.assertEqual(self.end(call)[0], self.published(self.tip()))
+        self.assertEqual(self.parents(self.tip()), [self.head(paths[0]), self.change])
+        self.assertIn("already merged", self.end(merged)[0])
+
+    # @mara verifies REQ-MERGE-BATCH
+    def test_a_check_that_fails_with_the_status_of_a_restart_fails(self):
+        self.during("exit 76\n")
+        err = self.end(self.begin(self.repo), 1)[1]
+        self.assertIn("light: failed with status 76", err)
+        self.assertNotIn("starts again", err)
+        self.assertEqual(len(self.lines("checked")), 1)
+
+    # @mara verifies REQ-MERGE-BATCH
+    def test_an_old_name_of_a_batch_changes_nothing(self):
+        for path in (self.base / "gone/1-1", self.base / "runtime/merge/gone/1-1", self.base / "runtime/merge/gone/lock"):
+            with self.subTest(path):
+                ran = self.call("exec", "sh", "-c", "echo ran", cwd=self.base, env={**self.env, "DEV_MERGE_BATCH": str(path)})
+                self.assertEqual((ran.returncode, ran.stdout), (0, "ran\n"))
+                self.assertFalse(path.parent.exists())
+
+    # @mara verifies REQ-MERGE-BATCH
     def test_a_reused_heavy_check_lets_commits_join_and_runs_no_more(self):
         for name in [name for name in self.env if name == "CI" or name.startswith(("DEV_CACHE", "GITHUB_", "GITLAB_"))]:
             del self.env[name]

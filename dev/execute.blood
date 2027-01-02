@@ -7,8 +7,10 @@ const BUSY: u8 = 75
 /// The environment of `dev` with `declared` added or replaced, and `PWD` for `cwd`. In the
 /// directory of the caller, `PWD` stays, because it can name that directory through a link.
 /// When `strip_git` is true, variables that Git sets for one repository (`dev.checkout.CALLER`) are
-/// dropped unless `declared` sets them.
+/// dropped unless `declared` sets them. So is always the batch of a merge: only the `dev verify` of the
+/// publisher speaks for it, and a `dev` that a task calls has to do its own work.
 // @mara implements REQ-TASK-ENV
+// @mara implements REQ-MERGE-BATCH
 // @mara implements REQ-RELEASE-MERGED
 pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: bool) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } {
     let own: std.Map<str, str> = std.Map.new()
@@ -18,6 +20,7 @@ pub fn environment_for(declared: Vec<dev.config.Variable>, cwd: str, strip_git: 
     for entry in dev.process.inherited() {
         let replaced = false
         for name in own.keys_view() { if dev.process.starts_with(entry, name) { replaced = true } }
+        if dev.process.starts_with(entry, dev.merge_queue.BATCH) { replaced = true }
         if !replaced && strip_git {
             for name in dev.checkout.CALLER { if dev.process.starts_with(entry, name) { replaced = true } }
         }

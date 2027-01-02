@@ -29,3 +29,14 @@ Propose REQ-MERGE-BATCH. Preserve REQ-TASK-SLOTS, REQ-QUEUE-FAILURE, and REQ-NEE
 ## ARM64
 
 30 runs of the three merge suites on an Apple M1: one failure, in `test_a_signal_during_the_checks_ends_the_merge`. The test sent Ctrl-C when `git` had written its output, while the shell could still wait for it, and then the shell goes on. Without `dev`, 223 of 1500 such signals were lost, and 0 of 1500 after an `echo` of the shell. The test now waits for that, and passed 60 of 60.
+
+## Review 1
+
+Review of 57ffa93 found four faults, all fixed:
+
+- A `dev` that a light check calls itself inherited `DEV_MERGE_BATCH`. It could end for a new candidate while the check went on and passed, or close the batch too early. Commands no longer get the variable.
+- A commit that a rebuilt batch left out still counted as a part of it, so a later call that ended went unnoticed and its commit was published. `take` now lets go of it.
+- An old or forged value of the variable created folders and could put any number into the queue for slots. It must name a ticket in the folder of the merge queues, and a place must be earlier than a new number.
+- A check that fails with status 76 was shown as "starts again". The ticket decides now.
+
+The tests for the first two fail without their fix. 24 runs of the three merge suites under load had no failure.

@@ -108,7 +108,7 @@ A waiting call holds no slot of the machine. `dev merge` therefore refuses to st
 | Contributes to | [GOAL-SHARED-MACHINE](product.mara.md#01MAT5N01P406HQ8W6GKS5ZZZX) |
 | Derives from | [REQ-MERGE-QUEUE](#01MBBMDENANEXPK0VAQH4YDNCB) |
 
-A batch is open until the first command of a `shared` or `exclusive` task in `dev verify` starts. A task whose pass is reused does not start one. If a commit arrives while such a command waits for a slot or is about to start, `dev` builds the candidate again with that commit and repeats `dev setup` and `dev verify`. Results that still fit come from the cache. If a call in the batch ends before then, its commit leaves the batch in the same way. No command that runs is stopped for this.
+A batch is open until the first command of a `shared` or `exclusive` task in `dev verify` starts. A task whose pass is reused does not start one, and a `dev` that a task calls itself does not count. If a commit arrives while such a command waits for a slot or is about to start, `dev` builds the candidate again with that commit and repeats `dev setup` and `dev verify`. Results that still fit come from the cache. If a call in the batch ends before then, its commit leaves the batch in the same way. No command that runs is stopped for this.
 
 The new candidate keeps the place in the queue for slots, and holds no slot meanwhile. Once such a command starts, the batch is closed: later commits wait for the next batch, also when the branch moves or another command waits. If no task needs a slot, commits that arrive after the candidate was built wait too. `dev` never waits for more commits.
 

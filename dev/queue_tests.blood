@@ -66,3 +66,35 @@ test "a long command is shortened between two characters" {
     assert shortened(long).len() == 2000
     assert shortened("a b") == "a b"
 }
+
+// @mara verifies REQ-MERGE-BATCH
+// @mara verifies REQ-QUEUE-ORDER
+test "a ticket takes an earlier place only if it is free and was one" {
+    provide { std.sys.Host, std.sys.ProcSys, dev.process.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("queue")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = std.path.join(temp.path(), "queue")
+        let numbers: Vec<u64> = []
+        let places: [Option<u64>; 3] = [.Some(5), .Some(std.u64.MAX), .None]
+        for earlier in places {
+            let Placed { ticket, place: _ } = enqueue(dir, 1, false, work(), earlier)?
+            numbers.push(ticket.place())
+            ticket.release()
+        }
+        assert numbers[0] == 5
+        assert numbers[1] > 5 && numbers[1] < std.u64.MAX
+        assert numbers[2] >= numbers[1]
+        let Placed { ticket: first, place: _ } = enqueue(dir, 1, false, work(), .Some(5))?
+        let Placed { ticket, place: _ } = enqueue(dir, 1, false, work(), .Some(5)) catch {
+            _ => {
+                first.release()
+                assert false
+                return
+            }
+        }
+        first.release()
+        let number = ticket.place()
+        ticket.release()
+        assert number > 5
+    }
+}

@@ -333,7 +333,8 @@ fn enqueue(dir: str, slots: u64, exclusive: bool, work: Work, earlier: Option<u6
     let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
     let sequence = number_after(found.last)
     if earlier is .Some(place) {
-        let is_free = true
+        // A later number than a new one is no place that anybody had.
+        let is_free = place < sequence
         for entry in found.entries { is_free = is_free && entry.sequence != place }
         if is_free { sequence = place }
     }

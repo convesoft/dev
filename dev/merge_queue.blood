@@ -64,7 +64,7 @@ fn decode(text: str, name: str, sequence: u64, pid: u64, since: std.time.Timesta
         let read: Option<Event> = try std.json.decode<Event>(lines[i])
         let .Some(event) = read else { continue }
         match event.kind {
-            "taken" => entry.taker = .Some(event.value.clone()),
+            "taken" => entry.taker = if event.value.is_empty() { .None } else { .Some(event.value.clone()) },
             "candidate" => entry.candidates.push(event.value.clone()),
             "alone" => {
                 entry.taker = .None
@@ -231,7 +231,11 @@ fn take(dir: str, own: str, names: Vec<str>, seen: u64) -> Vec<Entry> needs { st
     // Somebody can delete files. Without its own commit, the batch would say nothing about it.
     if find(entries, own).is_none() { fail lost(dir, own) }
     for entry in entries {
-        if entry.name != own && !names.contains(entry.name) { continue }
+        if entry.name != own && !names.contains(entry.name) {
+            // One of the batch before can be merged by now.
+            if entry.taker is .Some(taker) && taker == own { add(dir, entry.name, Event { kind: "taken", value: "" })? }
+            continue
+        }
         add(dir, entry.name, Event { kind: "taken", value: own.clone() })?
         batch.push(entry.clone())
     }
@@ -252,8 +256,13 @@ fn is_changed(entries: Vec<Entry>, own: Entry) -> bool {
 /// The queue and the ticket of the publisher for which this process checks, if it does.
 fn batch() -> Option<(str, str)> needs { std.sys.Env } {
     let path = std.sys.Env.var_non_empty(BATCH) ?? ""
-    if !path.starts_with("/") { return .None }
-    .Some((std.path.parent(path) ?? "/", std.path.relative(std.path.parent(path) ?? "/", path)))
+    let dir = std.path.parent(path) ?? ""
+    let base = dev.queue.runtime_dir("merge") ?? ""
+    // An old or a wrong value must lead to no other file.
+    if base.is_empty() || (std.path.parent(dir) ?? "") != base { return .None }
+    let name = std.path.relative(dir, path)
+    if dev.queue.numbers_of(name).is_none() { return .None }
+    .Some((dir, name))
 }
 
 /// Whether a command that needs a slot has to end, because the batch needs a new candidate. If not and the
@@ -264,11 +273,10 @@ fn must_restart(place: Option<u64>, starts: bool) -> bool needs { std.sys.Env, s
     let found = batch()
     let .Some((dir, name)) = found else { return false }
     // Most looks find nothing new and need no lock.
-    if !starts {
-        let entries: Vec<Entry> = read(dir, false) ?? []
-        let first = find(entries, name)
-        if !(first is .Some(own) && is_changed(entries, own)) { return false }
-    }
+    let seen: Vec<Entry> = read(dir, false) ?? []
+    let first = find(seen, name)
+    let .Some(before) = first else { return false }
+    if !starts && !is_changed(seen, before) { return false }
     try {
         let mutex = dev.queue.lock(dir)?
         defer { std.sys.Fs.close_quiet(move mutex) }
@@ -284,13 +292,24 @@ fn must_restart(place: Option<u64>, starts: bool) -> bool needs { std.sys.Env, s
     } catch { dev.queue.Unavailable { .. } => false }
 }
 
+/// The ticket of the publisher for which this process checks, if it does.
+fn publisher() -> Option<Entry> needs { std.sys.Env, std.sys.Fs } {
+    let found = batch()
+    let .Some((dir, name)) = found else { return .None }
+    find(read(dir, false) ?? [], name)
+}
+
 /// The place in the queue for slots that an earlier candidate of this open batch had.
 // @mara implements REQ-MERGE-BATCH
 fn earlier_place() -> Option<u64> needs { std.sys.Env, std.sys.Fs } {
-    let found = batch()
-    let .Some((dir, name)) = found else { return .None }
-    let own = find(read(dir, false) ?? [], name)
+    let own = publisher()
     if own is .Some(entry) { entry.place } else { .None }
+}
+
+/// Whether this process checks for a batch that needs a new candidate.
+fn is_restarting() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let own = publisher()
+    own is .Some(entry) && entry.is_reopened
 }
 
 /// Takes `ticket` out of the queue, and returns what it said at the end.
