@@ -148,6 +148,44 @@ A deterministic task may opt into reuse through an extension that identifies all
 | Previous failure, cancellation or untrusted result | Run the task. |
 | Setup, cleanup, long-running process, publication or other external side effect | Always run the command. |
 
+---
+
+<a id="01MBB049QA5ZDEF2E6R6KX882Y"></a>
+
+### Match the invocation and its effective inputs
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-CACHE-KEY |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
+
+For a described task, match the project, task, variant, arguments, working directory relative to the repository, platform, extension and helper programs, tool identities, and the effective values of named environment variables. An unset variable differs from an empty one. Keep argument boundaries and test filters intact.
+
+Match the contents and modes of declared files and consumed prerequisite outputs. Include names, additions, removals and ignored files in directory trees. Include the checked-out revision and working files of submodules. Skip Git's administrative files. A missing input, symbolic link in the inputs, unsupported file type or read error prevents reuse. The paths and top-level directory modes of two linked checkouts can differ. A working directory outside the checkout, or whose path leaves the checkout or crosses a symlink on the way, prevents reuse. Match both the invoked program location, with the links in its directory resolved, and the resolved program. The order imposed by `needs` alone adds no inputs.
+
+---
+
+<a id="01MBB049QA45S6C25MDQJQH84E"></a>
+
+### Share successful checks across trusted worktrees
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-CACHE-PASS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
+
+Local calls reuse passes by default. Set `DEV_CACHE=0` in the calling environment to run every task and store nothing. Only an unset variable or `1` allows reuse. Task settings cannot change this. CI and GitHub pull request runs neither read nor write these passes. Run untrusted code in a separate clone with no access to the trusted user's files. This local cache assumes that worktrees sharing a Git directory trust one another.
+
+After prerequisites succeed, a task with a complete description and no promised outputs can reuse a matching pass. Report `running` or `reused pass` on standard error for eligible checks. A signal that arrives by the end of this report cancels the call, also if nobody reads standard error. A hit satisfies dependents without rerunning the command. Tasks with promised files still run. So do `setup`, `clean`, `cleanup`, `publish`, long-running tasks and release operations. Extensions must decline other commands with side effects.
+
+Store only successful, uninterrupted checks whose inputs still match after execution. Each record in the shared Git directory carries a fingerprint, the originating commit and the duration. Never store raw environment values or task output. Readers must see only complete records, even with concurrent writers. If the record is missing, corrupt or inaccessible, run the task. Cache failures never change its exit status.
+
 ## Decisions
 
 ---

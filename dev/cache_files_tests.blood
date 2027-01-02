@@ -1,0 +1,180 @@
+namespace dev.cache
+
+fn git_in(dir: str, words: [str]) needs { std.sys.Env, std.sys.Process } fails { dev.checkout.Refused } {
+    let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"]
+    for word in words { all.push(word.clone()) }
+    let _ = dev.checkout.answer_with(dir, all, [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])?
+}
+
+fn run_in(dir: str, words: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let argv: Vec<std.bytes.Bytes> = []
+    for word in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(word))) }
+    let command = std.sys.RawCommand.new(argv)
+    command.cwd = dir.clone()
+    let ran = std.sys.run_bytes_batch([command], 1)?
+    assert ran[0].status == (.Code { code: 0 })
+}
+
+fn named(files: Vec<str>, trees: Vec<str>, consumes: Vec<str>) -> dev.extension.Inputs {
+    dev.extension.Inputs { files: files.clone(), trees: trees.clone(), tools: [], env: [], consumes: consumes.clone(), outputs: [] }
+}
+
+fn sum(root: str, inputs: dev.extension.Inputs) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } {
+    let hash = std.hash.Blake3.new()
+    if files(mut hash, root, inputs) { .Some(std.enc.hex_32(hash.finish())) } else { .None }
+}
+
+fn tree_sum(root: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } { sum(root, named([], ["."], [])) }
+
+// @mara verifies REQ-CACHE-KEY
+test "linked checkouts match until a file, name, mode or directory differs" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("cache-files")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.sys.Fs.resolve(temp.path())?
+        let one = std.path.join(base, "one")
+        let two = std.path.join(base, "two")
+        std.sys.Fs.make_dir_all(std.path.join(one, "src"))?
+        std.sys.write_text(std.path.join(one, "src/a"), "one\n")?
+        std.sys.write_text(std.path.join(one, ".gitignore"), "ignored\n")?
+        git_in(one, ["init", "-q"])?
+        git_in(one, ["add", "-A"])?
+        git_in(one, ["commit", "-qm", "first"])?
+        git_in(one, ["worktree", "add", "-q", "--detach", two.clone()])?
+        run_in(base, ["chmod", "755", "one", "one/src", "two/src"])?
+        run_in(base, ["chmod", "700", "two"])?
+        run_in(base, ["chmod", "644", "one/src/a", "two/src/a", "one/.gitignore", "two/.gitignore"])?
+
+        let first = tree_sum(one)
+        assert first.is_some()
+        assert tree_sum(two) == first
+        // Another commit with the same files still matches.
+        git_in(two, ["commit", "-q", "--allow-empty", "-m", "second"])?
+        assert tree_sum(two) == first
+
+        std.sys.write_text(std.path.join(two, "src/a"), "two\n")?
+        assert tree_sum(two) != first
+        std.sys.write_text(std.path.join(two, "src/a"), "one\n")?
+        assert tree_sum(two) == first
+        run_in(two, ["chmod", "755", "src/a"])?
+        assert tree_sum(two) != first
+        run_in(two, ["chmod", "644", "src/a"])?
+
+        for name in ["ignored", "untracked"] {
+            std.sys.write_text(std.path.join(two, name), "")?
+            assert tree_sum(two).is_some()
+            assert tree_sum(two) != first
+            std.sys.Fs.remove(std.path.join(two, name))?
+        }
+        std.sys.Fs.make_dir_all(std.path.join(two, "empty"))?
+        assert tree_sum(two).is_some()
+        assert tree_sum(two) != first
+        std.sys.Fs.remove_tree(std.path.join(two, "empty"))?
+        std.sys.Fs.rename(std.path.join(two, "src/a"), std.path.join(two, "src/b"))?
+        assert tree_sum(two).is_some()
+        assert tree_sum(two) != first
+        std.sys.Fs.rename(std.path.join(two, "src/b"), std.path.join(two, "src/a"))?
+        assert tree_sum(two) == first
+    }
+}
+
+// @mara verifies REQ-CACHE-KEY
+test "files and consumed outputs have separate places, and their order does not count" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("cache-files")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.sys.Fs.resolve(temp.path())?
+        // Several reads of the largest chunk.
+        let long = "0123456789abcdef"
+        while long.len() < 300_000 { long = "$long$long" }
+        std.sys.write_text(std.path.join(root, "a"), long)?
+        std.sys.write_text(std.path.join(root, "b"), "")?
+        let both = sum(root, named(["a", "b"], [], []))
+        assert both.is_some()
+        assert sum(root, named(["b", "a"], [], [])) == both
+        assert sum(root, named(["a"], [], ["b"])).is_some()
+        assert sum(root, named(["a"], [], ["b"])) != both
+
+        let path = std.path.OsPath.from_str(std.path.join(root, "a"))
+        assert digest(path) == .Some(std.enc.hex_32(std.hash.blake3(std.bytes.of_str(long))))
+        std.sys.Fs.symlink("a", std.path.join(root, "link"))?
+        assert digest(std.path.OsPath.from_str(std.path.join(root, "link"))) == digest(path)
+        assert digest(std.path.OsPath.from_str(root)).is_none()
+        assert digest(std.path.OsPath.from_str(std.path.join(root, "gone"))).is_none()
+
+        std.sys.write_text(std.path.join(root, "a"), "${long}!")?
+        assert sum(root, named(["a", "b"], [], [])) != both
+    }
+}
+
+// @mara verifies REQ-CACHE-KEY
+test "missing, linked and unsupported inputs have no fingerprint" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("cache-files")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.sys.Fs.resolve(temp.path())?
+        let root = std.path.join(base, "root")
+        std.sys.Fs.make_dir_all(std.path.join(root, "real"))?
+        std.sys.write_text(std.path.join(root, "real/a"), "a")?
+        assert tree_sum(root).is_some()
+        assert sum("root", named(["real/a"], [], [])).is_none()
+        for path in ["gone", "real", "real/a/b", "../root/real/a", "/real/a", ".git", ""] {
+            assert sum(root, named([path.clone()], [], [])).is_none()
+            assert sum(root, named([], [], [path.clone()])).is_none()
+        }
+        for path in ["gone", "real/a", "real/.."] { assert sum(root, named([], [path.clone()], [])).is_none() }
+
+        std.sys.Fs.symlink("root", std.path.join(base, "other"))?
+        assert tree_sum(std.path.join(base, "other")).is_none()
+        std.sys.Fs.symlink("real", std.path.join(root, "link"))?
+        assert tree_sum(root).is_none()
+        assert sum(root, named(["link/a"], [], [])).is_none()
+        assert sum(root, named([], ["link"], [])).is_none()
+        std.sys.Fs.remove(std.path.join(root, "link"))?
+
+        run_in(root, ["mkfifo", "pipe"])?
+        assert tree_sum(root).is_none()
+        assert sum(root, named(["pipe"], [], [])).is_none()
+        assert digest(std.path.OsPath.from_str(std.path.join(root, "pipe"))).is_none()
+        std.sys.Fs.remove(std.path.join(root, "pipe"))?
+
+        // An empty `.git` is no repository.
+        std.sys.Fs.make_dir_all(std.path.join(root, "real/.git"))?
+        assert tree_sum(root).is_none()
+    }
+}
+
+// @mara verifies REQ-CACHE-KEY
+test "a submodule counts with its commit and its working files" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let temp = std.r#test.TempDir.with_prefix("cache-files")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.sys.Fs.resolve(temp.path())?
+        let lib = std.path.join(base, "lib")
+        let root = std.path.join(base, "root")
+        std.sys.Fs.make_dir_all(lib)?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text(std.path.join(lib, "code"), "one")?
+        for dir in [lib.clone(), root.clone()] { git_in(dir, ["init", "-q"])? }
+        git_in(lib, ["add", "-A"])?
+        git_in(lib, ["commit", "-qm", "first"])?
+        git_in(root, ["submodule", "--quiet", "add", lib.clone(), "sub"])?
+        git_in(root, ["commit", "-qm", "first"])?
+        let sub = std.path.join(root, "sub")
+        let first = tree_sum(root)
+        let file = sum(root, named(["sub/code"], [], []))
+        assert first.is_some()
+        assert file.is_some()
+
+        std.sys.write_text(std.path.join(sub, "code"), "two")?
+        assert tree_sum(root).is_some()
+        assert tree_sum(root) != first
+        std.sys.write_text(std.path.join(sub, "code"), "one")?
+        assert tree_sum(root) == first
+
+        git_in(sub, ["commit", "-q", "--allow-empty", "-m", "second"])?
+        assert tree_sum(root).is_some()
+        assert tree_sum(root) != first
+        assert sum(root, named(["sub/code"], [], [])) != file
+    }
+}

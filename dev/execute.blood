@@ -275,6 +275,28 @@ fn check_checkout(root: str, commit: str) -> Option<str> needs { std.sys.Env, st
     .None
 }
 
+/// How long `report_cache` waits for a reader before it looks for a signal again.
+const READER_MS: i32 = 50
+
+/// Keep progress on the worker's status channel, separate from the task's output. Returns a signal that
+/// arrived by then. A caller that does not read the output must not keep `dev` from seeing one.
+// @mara implements REQ-CACHE-PASS
+fn report_cache(signals: dev.process.Signals, step: dev.plan.Step, place: Option<dev.output.Place>, message: str) -> Option<i32> needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
+    if place is .Some(own) { own.say(message) } else {
+        while !dev.output.wait([dev.process.STDERR], std.os.POLLOUT, READER_MS)[0] {
+            if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
+        }
+        let size = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+        let pipe = std.sys.ProcSys.signal(dev.output.SIGPIPE, dev.output.IGNORE)
+        defer {
+            let _ = std.sys.ProcSys.signal(dev.output.SIGPIPE, pipe)
+            let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, size)
+        }
+        std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: $message")
+    }
+    dev.process.pause(signals, 0)
+}
+
 /// The same, but if a command cannot start, it only returns why. A caller that must not wait for a reader
 /// tells the user itself.
 // @mara implements REQ-COMMAND-LIST
@@ -291,11 +313,13 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                 return (Ended { status: 1, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .Some(why))
             }
         }
-        if first { if place is .Some(own) { own.say("started") } }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
+        let pending: Option<dev.cache.Pending> = .None
+        let announced = false
         // @mara implements REQ-EXTENSION-INPUTS
+        // @mara implements REQ-CACHE-PASS
         if first && step.describe {
-            let _ = dev.extension.describe(signals, step, start) catch {
+            let described = dev.extension.describe(signals, step, start) catch {
                 dev.process.Stopped { signal } => {
                     given.release()
                     return (ended_by(dev.process.stopped_early(signal), false), .None)
@@ -305,7 +329,33 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                     .None
                 }
             }
+            if described is .Some(inputs) && left == 0 {
+                let result = dev.cache.lookup(step, start, inputs)
+                if dev.process.pause(signals, 0) is .Some(signal) {
+                    given.release()
+                    return (ended_by(dev.process.stopped_early(signal), false), .None)
+                }
+                match result {
+                    .Bypass => {}
+                    .Hit { origin } => {
+                        given.release()
+                        if report_cache(signals, step, place, "reused pass from $origin") is .Some(signal) {
+                            return (ended_by(dev.process.stopped_early(signal), false), .None)
+                        }
+                        continue
+                    }
+                    .Miss { pending: run } => {
+                        pending = run
+                        announced = true
+                        if report_cache(signals, step, place, "running") is .Some(signal) {
+                            given.release()
+                            return (ended_by(dev.process.stopped_early(signal), false), .None)
+                        }
+                    }
+                }
+            }
         }
+        if first && !announced { if place is .Some(own) { own.say("started") } }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
@@ -315,6 +365,11 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         }
         let ended = ended_by(outcome, left > 0)
         if ended.stopped_by.is_some() || ended.status != 0 { return (ended, .None) }
+        if pending is .Some(run) {
+            if dev.cache.remember(signals, place, run, step, start) is .Some(signal) {
+                return (ended_by(dev.process.stopped_early(signal), false), .None)
+            }
+        }
     }
     (Ended { status: 0, stopped_by: .None, reached: false, missed: .None, interrupted: false }, .None)
 }

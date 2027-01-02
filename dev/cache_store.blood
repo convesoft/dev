@@ -1,0 +1,80 @@
+/// Reads and writes successful check records in the shared Git common directory.
+namespace dev.cache
+
+/// A pass record is a few hundred bytes. Anything larger is corrupt or not ours.
+const MAX_RECORD_BYTES: u64 = 4096
+
+/// The directory below the Git common directory that holds the records.
+const RECORDS_DIR: str = "dev-passes-v1"
+
+fn lower_hex_byte(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 102) }
+
+fn all_lower_hex(text: str) -> bool {
+    for i in 0..text.len() {
+        if !lower_hex_byte(text.byte(i)) { return false }
+    }
+    true
+}
+
+fn valid_key(key: str) -> bool { key.len() == 64 && all_lower_hex(key) }
+
+/// A SHA-1 or SHA-256 commit in lowercase hexadecimal.
+fn valid_origin(origin: str) -> bool {
+    (origin.len() == 40 || origin.len() == 64) && all_lower_hex(origin)
+}
+
+fn valid_record(pass: Pass, key: str) -> bool {
+    pass.version == 1 && pass.key == key && valid_key(key) && valid_origin(pass.origin)
+}
+
+/// The records directory, when it is a real directory. When `create` is set, makes it owner-private.
+fn records_dir(common: str, create: bool) -> Option<str> needs { std.sys.Fs } {
+    let dir = std.path.join(common, RECORDS_DIR)
+    if create {
+        let _ = try {
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    let stat = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return .None }
+    if stat.kind != .Dir { return .None }
+    if create && stat.mode != 0 && (stat.mode & 0o077u16) != 0 {
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(dir), .ReadNonBlockNoFollow) catch {
+            std.sys.IoError { .. } => return .None
+        }
+        let changed = try {
+            std.sys.set_file_mode(fd, 0o700)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close_quiet(move fd)
+        if !changed { return .None }
+    }
+    .Some(dir)
+}
+
+/// The stored pass for `key`, or `None` when it is missing, corrupt or inaccessible.
+// @mara implements REQ-CACHE-PASS
+pub fn read_pass(common: str, key: str) -> Option<Pass> needs { std.sys.Fs } {
+    if !valid_key(key) { return .None }
+    let .Some(dir) = records_dir(common, false) else { return .None }
+    let path = std.path.join(dir, "$key.json")
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_RECORD_BYTES) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let text = raw.to_str() catch { std.Malformed { .. } => return .None }
+    let pass: Pass = std.json.decode(text) catch { std.json.Bad { .. } => return .None }
+    if !valid_record(pass, key) { return .None }
+    .Some(pass)
+}
+
+/// Stores a complete pass record atomically. Any fault leaves the task unaffected.
+// @mara implements REQ-CACHE-PASS
+pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs, std.sys.ProcSys } {
+    if !valid_record(pass, pass.key) { return }
+    let .Some(dir) = records_dir(common, true) else { return }
+    let path = std.path.join(dir, "${pass.key}.json")
+    let bytes = std.bytes.of_str(std.json.encode(pass))
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
+    std.sys.Fs.write_atomic(path, bytes) ?? ()
+}
