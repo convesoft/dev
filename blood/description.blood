@@ -3,9 +3,9 @@ namespace blood
 
 @derive(std.Eq, std.Show)
 enum Action {
-    /// `after_check` means that a check of the whole workspace passed first.
-    Build { entry: str, output: str, target: Option<str>, after_check: bool },
-    Check,
+    Build { entry: str, output: str, target: Option<str> },
+    /// `whole` means every member of the workspace.
+    Check { whole: bool },
 }
 
 /// Metadata from a tool in the task's directory and environment. Never invoke the task itself here.

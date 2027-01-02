@@ -14,6 +14,8 @@ pub struct Step {
     pub variant: Option<str>,
     pub extension: Option<str> = .None,
     pub describe: bool = false,
+    /// The commands of the steps in `after`, for the input helper of an extension.
+    pub passed: Vec<dev.extension.Invocation> = [],
     /// Run it even if a stored pass matches.
     pub fresh: bool = false,
     pub commands: Vec<dev.config.Command>,
@@ -255,6 +257,7 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
         fail Refused { message: "$display is a group and takes no arguments. Call one of its tasks: ${std.text.join(names, ", ")}" }
     }
     let after: Vec<u64> = []
+    let passed: Vec<dev.extension.Invocation> = []
     for need in needs {
         let need_proj = dev.config.target_project(project, need.target)
         let skipped = if need.variant.is_none() {
@@ -270,6 +273,8 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
         }
         let need_task = find(need_cfg, need.task)?
         after.push(add_step(workspace, mut steps, need_proj, need_cfg, need_task, need.variant, [], explicit_scope, release_version, skip, base)?)
+        let done = steps[after[after.len() - 1]]
+        for command in done.commands { passed.push(dev.extension.Invocation { cwd: done.cwd.clone(), argv: command.words.clone() }) }
     }
     let cwd = if settings.cwd is .Some(dir) { std.path.join(config.root, dir) } else { config.root.clone() }
     let env = settings.env.clone()
@@ -285,7 +290,7 @@ fn add_step(workspace: dev.projects.Workspace, mut steps: Vec<Step>, project: Op
     // @mara implements REQ-EXTENSION-INPUTS
     let weight = settings.weight ?? .Shared
     let describe = settings.extension.is_some() && release_version.is_none() && weight != .LongRunning
-    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), describe, commands, env, root: workspace.root.clone(), cwd, weight, after })
+    steps.push(Step { project: project.clone(), task: task.name.clone(), variant: variant.clone(), extension: settings.extension.clone(), describe, passed, commands, env, root: workspace.root.clone(), cwd, weight, after })
     steps.len() - 1
 }
 

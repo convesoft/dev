@@ -1,6 +1,18 @@
 /// The compiler command and its sibling metadata helper.
 namespace blood
 
+/// Whether a check of the whole workspace at `root` passed first, so that a broken member that the program
+/// does not contain has already stopped the call.
+// @mara implements REQ-BLOOD-REUSE
+fn is_checked(root: str, passed: Vec<dev.extension.Invocation>) -> bool {
+    for call in passed {
+        let argv = call.argv
+        if call.cwd != root || argv.is_empty() || argv[0] != "dev-blood" { continue }
+        if action(argv.slice(1, argv.len())) == .Some(.Check { whole: true }) { return true }
+    }
+    false
+}
+
 // @mara implements REQ-BLOOD-INPUTS
 fn describe() -> Option<dev.extension.Inputs> needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
     let doc = std.json.Doc.parse_bytes(std.sys.Stdio.read_all_bytes(2_097_152)?)?
@@ -13,9 +25,9 @@ fn describe() -> Option<dev.extension.Inputs> needs { std.sys.FsSys, std.sys.Fs,
     let outputs: Vec<str> = []
     let name: Option<str> = .None
     let closure = false
-    if call is .Build { entry, output, after_check, .. } {
+    if call is .Build { entry, output, .. } {
         name = .Some(entry.clone())
-        closure = after_check
+        closure = request.passed is .Some(passed) && is_checked(request.root, passed)
         outputs.push(output.clone())
     }
     let .Some((files, trees, packages)) = sources(name, closure) else { return .None }
