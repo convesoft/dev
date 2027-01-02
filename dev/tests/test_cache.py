@@ -192,8 +192,8 @@ class CacheReuseTest(CacheTest):
         for path in files:
             raw = path.read_text()
             record = json.loads(raw)
-            self.assertEqual(set(record), {"version", "key", "origin", "duration_ns"})
-            self.assertEqual(record["version"], 1)
+            self.assertEqual(set(record), {"version", "key", "origin", "duration_ns", "outputs"})
+            self.assertEqual(record["version"], 2)
             self.assertIsInstance(record["key"], str)
             self.assertTrue(record["key"])
             self.assertIsInstance(record["origin"], str)
@@ -248,26 +248,6 @@ class CacheReuseTest(CacheTest):
                 self.assertNotIn("reused pass", first.stderr)
                 self.assertNotIn("reused pass", second.stderr)
                 self.assertEqual(self.pass_files(), [])
-
-    # @mara verifies REQ-CACHE-PASS
-    def test_promised_outputs_are_never_cached(self):
-        self.miss_then_hit()
-        self.reset_store()
-        self.describe(outputs=["out/result"])
-        self.task(
-            "\n"
-            "import pathlib\n"
-            "pathlib.Path('out').mkdir(exist_ok=True)\n"
-            "pathlib.Path('out/result').write_text('built')\n"
-        )
-        before = self.runs()
-        first = self.check()
-        second = self.check()
-        self.assertEqual(self.runs(), before + 2, first.stderr + second.stderr)
-        self.assertNotIn("reused pass", first.stderr)
-        self.assertNotIn("reused pass", second.stderr)
-        self.assertEqual(self.pass_files(), [])
-        self.assertEqual((self.repo / "out/result").read_text(), "built")
 
     # @mara verifies REQ-CACHE-PASS
     def test_group_reuses_both_checks_only_after_their_shared_prerequisite_succeeds(self):

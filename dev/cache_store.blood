@@ -1,8 +1,9 @@
 /// Reads and writes successful check records in the shared Git common directory.
 namespace dev.cache
 
-/// A pass record is a few hundred bytes. Anything larger is corrupt or not ours.
-const MAX_RECORD_BYTES: u64 = 4096
+/// A description names at most 1 MiB of paths, and each promised file adds a digest. Anything larger is
+/// corrupt or not ours.
+const MAX_RECORD_BYTES: u64 = 4_194_304
 
 /// The directory below the Git common directory that holds the records.
 const RECORDS_DIR: str = "dev-passes-v1"
@@ -24,12 +25,13 @@ fn valid_origin(origin: str) -> bool {
 }
 
 fn valid_record(pass: Pass, key: str) -> bool {
-    pass.version == 1 && pass.key == key && valid_key(key) && valid_origin(pass.origin)
+    for output in pass.outputs { if !valid_key(output.hash) || !ordinary(output.mode) { return false } }
+    pass.version == 2 && pass.key == key && valid_key(key) && valid_origin(pass.origin)
 }
 
-/// The records directory, when it is a real directory. When `create` is set, makes it owner-private.
-fn records_dir(common: str, create: bool) -> Option<str> needs { std.sys.Fs } {
-    let dir = std.path.join(common, RECORDS_DIR)
+/// The directory `name` of the cache, when it is a real one. When `create` is set, makes it owner-private.
+fn private_dir(common: str, name: str, create: bool) -> Option<str> needs { std.sys.Fs } {
+    let dir = std.path.join(common, name)
     if create {
         let _ = try {
             std.sys.Fs.create_dir_mode(dir, 0o700)?
@@ -56,7 +58,7 @@ fn records_dir(common: str, create: bool) -> Option<str> needs { std.sys.Fs } {
 // @mara implements REQ-CACHE-PASS
 pub fn read_pass(common: str, key: str) -> Option<Pass> needs { std.sys.Fs } {
     if !valid_key(key) { return .None }
-    let .Some(dir) = records_dir(common, false) else { return .None }
+    let .Some(dir) = private_dir(common, RECORDS_DIR, false) else { return .None }
     let path = std.path.join(dir, "$key.json")
     let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_RECORD_BYTES) catch {
         std.sys.IoError { .. } => return .None
@@ -71,9 +73,10 @@ pub fn read_pass(common: str, key: str) -> Option<Pass> needs { std.sys.Fs } {
 // @mara implements REQ-CACHE-PASS
 pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs, std.sys.ProcSys } {
     if !valid_record(pass, pass.key) { return }
-    let .Some(dir) = records_dir(common, true) else { return }
+    let .Some(dir) = private_dir(common, RECORDS_DIR, true) else { return }
     let path = std.path.join(dir, "${pass.key}.json")
     let bytes = std.bytes.of_str(std.json.encode(pass))
+    if bytes.len() > MAX_RECORD_BYTES { return }
     let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
     defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
     std.sys.Fs.write_atomic(path, bytes) ?? ()
