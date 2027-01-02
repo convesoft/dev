@@ -1,0 +1,28 @@
+---
+title: Reuse matching successful checks across linked worktrees
+status: done
+type: feature
+parent: dev-rrybxw
+blocked_by:
+  - dev-jkfgaf
+created_at: 2027-01-01T20:45:37Z
+closed_at: 2027-01-02T10:58:56Z
+---
+
+Fingerprint the resolved invocation, effective inputs, tools, platform, and consumed prerequisite results. Handle file contents, modes, submodules, additions, and removals. Store successful output-free results with duration and origin. Leave tasks with outputs uncached until restoration works.
+
+Propose REQ-CACHE-KEY and REQ-CACHE-PASS. Preserve REQ-TASK-ENV and REQ-NEEDS.
+
+- [x] Wait for dev-jkfgaf. Work in `dev/execute.blood`, `dev/parallel.blood`, new `dev/cache*.blood`.
+- [x] Report whether a task executed or reused a pass. Never write raw environment values into a reusable record.
+- [x] **Unit.** Add `test_cache` cases for changed arguments, focused versus full tests, environment, compiler, modes, and ignored inputs. Cover a file changing during execution, interrupted writes, and two concurrent writers. Unknown inputs, failures, and publishing never qualify.
+- [x] **Live.** Run `dev test test_cache` in two trusted linked worktrees. Reuse an identical pass across paths. Change one input and observe a fresh run. Confirm a separate clone or an external PR cannot supply a trusted pass.
+- [x] **Work count.** Count executions of the same check in both worktrees. Two ordinary runs on main become one execution and one hit. Each changed input causes exactly one new execution.
+
+## Summary of changes
+
+Implemented REQ-CACHE-KEY and REQ-CACHE-PASS for described checks with no promised outputs. Trusted local callers opt in with DEV_CACHE=1. The shared execution path covers grouped checks without changing prerequisite order. Passes are published atomically in the common Git directory after input revalidation.
+
+At 2a87fe8, PATH="/usr/bin:$PATH" dev checks passed all 787 tests. dev test test_cache test_cache_files test_cache_store passed all 28 cases with the built binary, including clone isolation, CI bypass, changed inputs, cancellation, simultaneous writers and failed prerequisites. Both Mara comparisons to 948244a completed with 32 new passing cases.
+
+Three requests across two linked checkouts with one edit ran three times at 948244a and twice at 2a87fe8, with three descriptions in both trials. A commit-only key misses dirty and ignored files. Real submodule and file edits prove those invalidate passes. A fixture reproducing reuse for ordinary clean and publish tasks led to an explicit bypass. Tasks with outputs still run until restoration is available.
