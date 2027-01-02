@@ -132,6 +132,50 @@ Return one JSON object on standard output. To decline, return `{"version":1,"inp
 
 A missing helper or a decline leaves the task unchanged. If the task directory is missing, `dev` reports only the directory error. If a helper fails, exceeds five seconds, or returns an invalid, unsupported or oversized response (over 1 MiB), `dev` ignores the description and reports the problem without printing the response. A cancellation stops the call. A description alone never skips the task.
 
+---
+
+<a id="01MBAZZB6C76MC0D3A3D3PG1MQ"></a>
+
+### Run Blood once for a declared task
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-BLOOD-TASK |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-TASK](#01MAWH1DHDDYXGGK5QWWBW564W) |
+
+Install `dev-blood` on `PATH` and put `extension = "blood"` in a `build`, `check` or `test` task. For example, this task runs `blood build app.main --release -o dist/app` once.
+
+```toml
+[task.build]
+extension = "blood"
+args = ["app.main", "--release", "-o", "dist/app"]
+```
+
+The extension passes the task name and remaining arguments to `blood` on the task's `PATH`. It preserves the working directory, environment, streams and exit status. Other task names fail before Blood starts.
+
+---
+
+<a id="01MBAZZB6CV1K5TS6ECQPKZH5M"></a>
+
+### Describe Blood inputs without building
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-BLOOD-INPUTS |
+| Status | Draft |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-INPUTS](#01MB9JHZTAZFHTCDWMVP6HBS46) |
+
+Link `dev-blood.inputs-v1` to `dev-blood` beside it. The helper can query versions and package metadata. It never runs a build, check or test.
+
+A build description covers the entry package and its transitive dependencies, including new source files, manifests, the workspace and the lockfile. It names the executable requested with `-o`. Checks and tests cover the workspace. A test filter stays in the arguments, so a focused pass cannot cover the full suite.
+
+The description identifies the compiler and target and names relevant environment variables, including `BLOOD_CPU`. The invocation already carries the flags. When inputs or outputs are uncertain, including unsupported flags or missing package metadata, the helper declines. The original task can still run.
+
 ## Decisions
 
 ---
