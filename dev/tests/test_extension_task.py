@@ -284,7 +284,7 @@ extension = "hold"
         self.assertEqual(json.loads(helper["stdin"]), {
             "version": 1, "root": str(root), "cwd": str(cwd or root),
             "project": project, "variant": variant,
-            "task": expected[0], "argv": ["dev-hello", *expected],
+            "task": expected[0], "argv": ["dev-hello", *expected], "passed": [],
         })
         self.assertEqual(helper["cwd"], actual["cwd"])
         self.assertEqual(actual["cwd"], str(cwd or root))

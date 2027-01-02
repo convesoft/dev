@@ -119,6 +119,7 @@ class ExtensionTaskInputsTest(DevTest):
                 "task": "build",
                 "variant": None,
                 "argv": ["dev-x", "build", "--label", "two words"],
+                "passed": [],
             },
         )
         self.assertEqual(self.task_log.read_text().splitlines(), ["task build --label two words"])
@@ -134,6 +135,39 @@ class ExtensionTaskInputsTest(DevTest):
         ):
             with self.subTest(name):
                 self.assert_case(reply, ignoring=False, task_status=task_status)
+
+    # @mara verifies REQ-EXTENSION-INPUTS
+    def test_the_request_names_the_commands_of_direct_prerequisites(self):
+        settings = self.repo / "dev.toml"
+        before = settings.read_text()
+        (self.repo / "sub").mkdir(exist_ok=True)
+        settings.write_text("""format = 1
+
+[task.first]
+run = "true first"
+
+[task.second]
+run = ["true 'two words'", "true last"]
+cwd = "sub"
+needs = ["first"]
+
+[task.group]
+needs = ["first"]
+
+[task.build]
+extension = "x"
+needs = ["second", "group"]
+""")
+        self.calls.unlink(missing_ok=True)
+        self.reply.write_text(json.dumps({"version": 1, "inputs": None}))
+        env = {**os.environ, "PATH": f"{self.tools}:/usr/bin:/bin", "INPUTS_REPLY": str(self.reply), "INPUTS_LOG": str(self.calls),
+               "INPUTS_EXIT": "0", "TASK_LOG": str(self.task_log), "TASK_EXIT": "0", "EVENTS": str(self.events)}
+        ran = self.call("build", cwd=self.repo, env=env)
+        settings.write_text(before)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        request = json.loads(self.calls.read_text().split("===CALL===\n")[1])
+        sub = str(self.repo / "sub")
+        self.assertEqual(request["passed"], [{"cwd": sub, "argv": ["true", "two words"]}, {"cwd": sub, "argv": ["true", "last"]}])
 
     # @mara verifies REQ-EXTENSION-INPUTS
     def test_invalid_descriptions_are_ignored_and_the_task_still_runs(self):

@@ -135,7 +135,6 @@ class BloodReuseTest(DevTest):
         self.output = ran.stdout + ran.stderr
         calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         self.checks = [words for words in calls if words[0] == "check"]
-        self.assertNotIn("--after-check", sum(calls, []))
         return [words[1].removesuffix(".main") for words in calls if words[0] == "build"]
 
     def programs(self, cwd):
@@ -185,6 +184,46 @@ class BloodReuseTest(DevTest):
         self.assertNotIn("reused pass", self.output)
         self.assertEqual(self.programs(self.repo), before)
         self.assertEqual([path.name for path in (self.repo / "dist").glob(".dev.*")], [])
+
+    # @mara verifies REQ-BLOOD-REUSE
+    # @mara verifies REQ-VERIFY-PLAN
+    def test_a_build_that_needs_no_whole_check_depends_on_every_package(self):
+        # Without the script, the counted compiler must stand first on PATH here.
+        self.env["PATH"] = f"{self.env['HOME']}/.blood/bin{os.pathsep}{self.env['PATH']}"
+        text = (self.repo / "dev.toml").read_text()
+        build = '[verify]\nchecks = [{ task = "build", variant = "npm" }]\n'
+        need = '{ task = "check", variant = "blood" }'
+        part = '{ task = "check", variant = "part" }'
+        self.assertIn(need, text)
+        for name, needs, built in (("whole", need, []), ("none", "", ["npm"]), ("one file", part, ["npm"])):
+            with self.subTest(name):
+                write(self.repo / "dev.toml", text.replace(f"needs = [{need}]", f"needs = [{needs}]") + "\n" + build
+                      + '\n[task.check.variant.part]\nextension = "blood"\nargs = ["npm/main.blood"]\n')
+                (self.repo / "other/more.blood").unlink(missing_ok=True)
+                # A check of one file leaves the same inputs as none, and so the same pass.
+                self.assertEqual(self.verify(), [] if name == "one file" else ["npm"])
+                self.assertEqual(self.planned(), "reuse")
+                self.assertEqual(self.verify(), [])
+                write(self.repo / "other/more.blood", f"// {name}\nnamespace other.more\n")
+                if name == "whole":
+                    self.assertEqual(self.planned(), "later")
+                    subprocess.run([self.dev, "check", "--variant", "blood"], cwd=self.repo, env=self.env, capture_output=True, check=True)
+                    self.assertEqual(self.planned(), "reuse")
+                elif name == "none":
+                    self.assertEqual(self.planned(), "run")
+                self.assertEqual(self.verify(), built)
+
+    def verify(self):
+        """The programs that `dev verify` builds."""
+        self.log.unlink(missing_ok=True)
+        subprocess.run([self.dev, "verify"], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [words[1].removesuffix(".main") for words in calls if words[0] == "build"]
+
+    def planned(self):
+        """What the plan of `dev verify` says about the build."""
+        ran = subprocess.run([self.dev, "verify", "--plan", "--json"], cwd=self.repo, env=self.env, capture_output=True, text=True, check=True, timeout=30)
+        return next(step["cache"]["action"] for step in json.loads(ran.stdout)["steps"] if step["task"] == "build")
 
     # @mara verifies REQ-BLOOD-REUSE
     def test_another_target_compiler_or_c_library_builds_every_program(self):

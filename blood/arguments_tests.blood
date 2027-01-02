@@ -2,12 +2,12 @@ namespace blood
 
 // @mara verifies REQ-BLOOD-INPUTS
 test "action accepts build and check invocations with their exact fields" {
-    assert action(["build", "app.main", "--release", "-o", "dist/dev"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .None, after_check: false })
-    assert action(["build", "--dev", "app.main", "--offline", "-o", "dist/dev", "--target", "x86_64-unknown-linux-musl"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .Some("x86_64-unknown-linux-musl"), after_check: false })
-    assert action(["build", "-o", "dist/nested/dev", "--release", "--target", "aarch64-unknown-linux-musl", "cargo.main", "--offline"]) == .Some(.Build { entry: "cargo.main", output: "dist/nested/dev", target: .Some("aarch64-unknown-linux-musl"), after_check: false })
-    assert action(["check"]) == .Some(.Check)
-    assert action(["check", "blood/arguments.blood"]) == .Some(.Check)
-    assert action(["check", "--offline", "blood/arguments.blood"]) == .Some(.Check)
+    assert action(["build", "app.main", "--release", "-o", "dist/dev"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .None })
+    assert action(["build", "--dev", "app.main", "--offline", "-o", "dist/dev", "--target", "x86_64-unknown-linux-musl"]) == .Some(.Build { entry: "app.main", output: "dist/dev", target: .Some("x86_64-unknown-linux-musl") })
+    assert action(["build", "-o", "dist/nested/dev", "--release", "--target", "aarch64-unknown-linux-musl", "cargo.main", "--offline"]) == .Some(.Build { entry: "cargo.main", output: "dist/nested/dev", target: .Some("aarch64-unknown-linux-musl") })
+    assert action(["check"]) == .Some(.Check { whole: true })
+    assert action(["check", "blood/arguments.blood"]) == .Some(.Check { whole: false })
+    assert action(["check", "--offline", "blood/arguments.blood"]) == .Some(.Check { whole: false })
 }
 
 // @mara verifies REQ-BLOOD-INPUTS
@@ -82,10 +82,16 @@ test "action declines unsupported and incomplete flags" {
     assert action(["check", "--offline", "--offline"]) == .None
 }
 
+fn at(cwd: str, argv: Vec<str>) -> Vec<dev.extension.Invocation> { [dev.extension.Invocation { cwd: cwd.clone(), argv: argv.clone() }] }
+
 // @mara verifies REQ-BLOOD-REUSE
-test "a build says first that a check of the workspace passed" {
-    assert action(["build", "--after-check", "app.main", "-o", "dist/app"]) == .Some(.Build { entry: "app.main", output: "dist/app", target: .None, after_check: true })
-    assert action(["build", "--after-check", "app.main", "-o", "dist/app", "--after-check"]) is .None
-    assert action(["build", "app.main", "-o", "--after-check"]) is .None
-    assert action(["check", "--after-check"]) is .None
+test "only a check of every member at the root lets a build ignore the others" {
+    assert is_checked("/repo", at("/repo", ["dev-blood", "check"]))
+    assert is_checked("/repo", at("/repo", ["dev-blood", "check", "--offline"]))
+    assert !is_checked("/repo", [])
+    assert !is_checked("/repo", at("/repo/app", ["dev-blood", "check"]))
+    assert !is_checked("/repo", at("/repo", ["dev-blood", "check", "app/main.blood"]))
+    assert !is_checked("/repo", at("/repo", ["dev-blood", "check", "--unknown"]))
+    assert !is_checked("/repo", at("/repo", ["dev-blood", "test"]))
+    assert !is_checked("/repo", at("/repo", ["scripts/check.sh"]))
 }

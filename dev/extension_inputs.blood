@@ -1,6 +1,12 @@
 /// The wire format of a task description. Paths start at the repository root.
 namespace dev.extension
 
+/// A command and the directory that it ran in.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Invocation { pub cwd: str, pub argv: Vec<str> }
+
+/// `passed` holds the commands of the direct prerequisites, which all succeeded or were reused. An older
+/// `dev` does not send it.
 // @mara implements REQ-EXTENSION-INPUTS
 @derive(std.Json)
 pub struct Request {
@@ -11,6 +17,7 @@ pub struct Request {
     pub task: str,
     pub variant: Option<str>,
     pub argv: Vec<str>,
+    pub passed: Option<Vec<Invocation>>,
 }
 
 /// Everything the extension promises about one invocation.
@@ -45,6 +52,7 @@ priv fn request(step: dev.plan.Step, start: dev.process.Start) -> str {
         task: step.task.clone(),
         variant: step.variant.clone(),
         argv: start.argv.clone(),
+        passed: .Some(step.passed.clone()),
     })
 }
 

@@ -36,17 +36,17 @@ extension = "blood"
 
 [task.build.variant.dev]
 extension = "blood"
-args = ["--after-check", "dev.main", "--release", "-o", "dist/programs/dev"]
+args = ["dev.main", "--release", "-o", "dist/programs/dev"]
 needs = [{ task = "check", variant = "blood" }]
 
 [task.build.variant.npm]
 extension = "blood"
-args = ["--after-check", "npm.main", "--release", "-o", "dist/programs/dev-npm"]
+args = ["npm.main", "--release", "-o", "dist/programs/dev-npm"]
 needs = [{ task = "check", variant = "blood" }]
 
 [task.build.variant.cargo]
 extension = "blood"
-args = ["--after-check", "cargo.main", "--release", "-o", "dist/programs/dev-cargo"]
+args = ["cargo.main", "--release", "-o", "dist/programs/dev-cargo"]
 needs = [{ task = "check", variant = "blood" }]
 
 [task.install]

@@ -12,9 +12,8 @@ const EXECUTE_HELP: str = """
       dev-blood build app.main --release -o dist/app
     runs `blood build app.main --release -o dist/app` once.
 
-    `build --after-check [ARG...]` says that `blood check` of the whole workspace passed first. Then
-    `dev` builds again only if the program's own package or one of its dependencies changed. Blood
-    does not get this flag. It must come directly after `build`.
+    If a build task needs a task that runs `dev-blood check` for the whole workspace, `dev` builds
+    again only if the program's own package or one of its dependencies changed.
 
     Options:
       --help     Shows this text
@@ -54,11 +53,7 @@ fn execute(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.sys.Stdio
         return 2
     }
     let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("blood"))]
-    let builds = first == std.bytes.of_str("build").view_of()
-    for i in 0..words.len() {
-        if builds && i == 1 && words[i].view_of() == std.bytes.of_str(AFTER_CHECK).view_of() { continue }
-        argv.push(words[i].clone())
-    }
+    for word in words { argv.push(word.clone()) }
     let path = std.sys.Env.var_bytes("PATH") ?? std.bytes.Bytes.from_vec(std.bytes.of_str("/bin:/usr/bin"))
     let why = dev.process.become(argv, path)
     if why.errno == std.os.ENOENT {
