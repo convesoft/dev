@@ -132,26 +132,27 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
 }
 
 /// A miss carries what we need to check the inputs again after the command returns.
-struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, began: u64 }
+struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, claim: Option<Claim>, began: u64 }
 enum Lookup { Bypass, Hit { origin: str, restored: u64 }, Miss { pending: Option<Pending> } }
 
 /// A hit has every promised file in place already, so that the steps that need it can start.
 // @mara implements REQ-CACHE-PASS
 // @mara implements REQ-CACHE-RESTORE
-fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+fn lookup(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs, claim: Option<Claim>) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped } {
     if step.task is "clean" | "publish" { return .Bypass }
     if !trusted() { return .Bypass }
     let .Ok(origin) = (try dev.history.head(step.root)) else { return .Bypass }
     let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
     let .Some(common) = directory else { return .Bypass }
     if !common.starts_with("/") { return .Bypass }
+    if !inputs.outputs.is_empty() && claim.is_none() { return .Miss { pending: .None } }
     let .Some(id) = key(step, start, inputs) else { return .Miss { pending: .None } }
     if read_pass(common, id) is .Some(pass) {
         // Only the description says where files go, never the record.
         let same = [output.path.clone() for output in pass.outputs] == promised(inputs)
-        if same && restore(common, step.root, pass.outputs) { return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() } }
+        if same && restore(signals, common, step.root, pass.outputs)? { return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() } }
     }
-    .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), began: std.perf.now_ns() }) }
+    .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), claim: claim.clone(), began: std.perf.now_ns() }) }
 }
 
 /// Copies the promised files before it checks the inputs again, so that the copies belong to them.
@@ -159,10 +160,11 @@ fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.I
 // @mara implements REQ-CACHE-OUTPUTS
 fn remember(signals: dev.process.Signals, place: Option<dev.output.Place>, pending: Pending, step: dev.plan.Step, start: dev.process.Start) -> Option<i32> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
     let duration_ns = std.perf.now_ns() - pending.began
-    let outputs = capture(pending.common, step.root, promised(pending.inputs))
+    let outputs = capture(signals, pending.common, step.root, promised(pending.inputs)) catch { dev.process.Stopped { signal } => return .Some(signal) }
+    let alone = if pending.claim is .Some(own) { own.is_alone() } else { true }
     let current = key(step, start, pending.inputs)
     if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
-    if outputs is .Some(kept) && current == .Some(pending.key.clone()) {
+    if alone && outputs is .Some(kept) && current == .Some(pending.key.clone()) {
         let pass = Pass { version: 2, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns, outputs: kept.clone() }
         if place is .Some(worker) {
             worker.offer(std.json.encode(Offer { common: pending.common.clone(), pass }))

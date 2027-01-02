@@ -202,7 +202,7 @@ Store only successful, uninterrupted checks whose inputs still match after execu
 
 When a described task succeeds, copy each file that it promised into the shared Git directory before storing the pass. Copy nothing else, such as scratch files or the caches of a compiler. Only the user can read the copies. Each one is independent of the checkout that it came from.
 
-If a promised file is missing, is no regular file, changes during the copy or has a set-user-ID, set-group-ID or sticky bit, store no pass. The task still succeeds.
+If a promised file is missing, is no regular file, changes during the copy or has a set-user-ID, set-group-ID or sticky bit, store no pass. The same holds if another described call in this checkout promised the same file and ran at the same time, because the copy could be from either one. The task still succeeds.
 
 ---
 
@@ -218,7 +218,7 @@ If a promised file is missing, is no regular file, changes during the copy or ha
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
 
-Before a task with promised files reuses a pass, put every one of them into the checkout with its contents and permissions. Check all copies first, and replace each file in one step. Leave a file that is already correct untouched, and keep all other files. Steps that need the task start afterwards.
+Before a task with promised files reuses a pass, put every one of them into the checkout with its contents and permissions. Leave a file that is already correct untouched, which needs no copy. Check all copies for the others first, and then replace each file in one step. A signal before the first replacement ends the call and changes no promised file. Keep all other files. Steps that need the task start afterwards.
 
 If a copy is missing or damaged, or a file cannot be replaced, run the task. A restoration that stops halfway never counts as a pass. Only the description decides where files go. The message names the commit of the original run and the number of files, as in `reused pass from COMMIT, with 2 files`.
 

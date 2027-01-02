@@ -315,6 +315,8 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let pending: Option<dev.cache.Pending> = .None
+        let claim: Option<dev.cache.Claim> = .None
+        defer { if claim is .Some(own) { own.end() } }
         let announced = false
         // @mara implements REQ-EXTENSION-INPUTS
         // @mara implements REQ-CACHE-PASS
@@ -330,7 +332,14 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                 }
             }
             if described is .Some(inputs) && left == 0 {
-                let result = dev.cache.lookup(step, start, inputs)
+                // Also a call that stores nothing can overwrite the files of one that does.
+                if !inputs.outputs.is_empty() { claim = dev.cache.claim(step.root, inputs.outputs) }
+                let result = dev.cache.lookup(signals, step, start, inputs, claim) catch {
+                    dev.process.Stopped { signal } => {
+                        given.release()
+                        return (ended_by(dev.process.stopped_early(signal), false), .None)
+                    }
+                }
                 if dev.process.pause(signals, 0) is .Some(signal) {
                     given.release()
                     return (ended_by(dev.process.stopped_early(signal), false), .None)

@@ -2,6 +2,9 @@
 import json
 import os
 import shutil
+import signal
+import subprocess
+import time
 
 from cache_support import CacheTest
 from support import commit, git
@@ -15,6 +18,9 @@ out.mkdir(parents=True, exist_ok=True)
 pathlib.Path("out/report").write_text("one test passed\\n")
 pathlib.Path("out/report").chmod(0o640)
 """
+
+# Large enough to stop a call while it copies. The file has no data on disk, only the copies do.
+BIG = 96 * 1024 * 1024
 
 
 class CacheOutputsTest(CacheTest):
@@ -186,3 +192,123 @@ class CacheOutputsTest(CacheTest):
         self.assertIn("with 2 files", second.stderr)
         self.assertEqual(self.runs(), 1)
         self.assert_built(linked)
+
+    def start(self, **changes):
+        proc = subprocess.Popen([self.dev, "check"], cwd=self.repo, env={**self.env, **changes},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def wait_until(self, holds, proc):
+        deadline = time.monotonic() + 20
+        while not holds():
+            self.assertIsNone(proc.poll(), "dev ended too early")
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.001)
+
+    # @mara verifies REQ-CACHE-OUTPUTS
+    def test_overlapping_calls_never_store_the_files_of_each_other(self):
+        gate = self.base / "gate"
+        self.task(BUILD + f"""
+import time
+mode = os.environ["MODE"]
+pathlib.Path("out/report").write_text(mode)
+gate = pathlib.Path({str(gate)!r})
+if mode == "one" and not gate.exists():
+    gate.touch()
+    end = time.monotonic() + 20
+    while gate.exists() and time.monotonic() < end:
+        time.sleep(0.01)
+    gate.touch()
+""")
+        one, two = {**self.env, "MODE": "one"}, {**self.env, "MODE": "two"}
+        for name, other in (("caching", two), ("opted out", {**two, "DEV_CACHE": "0"})):
+            with self.subTest(name):
+                gate.unlink(missing_ok=True)
+                slow = self.start(MODE="one")
+                self.wait_until(gate.exists, slow)
+                self.ran(env=other)
+                gate.unlink()
+                _, err = slow.communicate(timeout=20)
+                self.assertEqual(slow.returncode, 0, err)
+                self.assertEqual(self.records(), [])
+                self.assertEqual(list((self.repo / ".git/dev-running-v1").glob("*.run")), [])
+        self.ran(env=one)
+        self.assertEqual(self.report.read_text(), "one")
+        self.report.unlink()
+        self.reused(env=one)
+        self.assertEqual(self.report.read_text(), "one")
+
+    # @mara verifies REQ-CACHE-OUTPUTS
+    def test_entry_of_a_killed_call_does_not_prevent_later_passes(self):
+        gate = self.base / "gate"
+        self.task(BUILD + f"""
+import time
+gate = pathlib.Path({str(gate)!r})
+if not gate.exists():
+    gate.write_text(str(os.getpid()))
+    time.sleep(20)
+""")
+        proc = self.start()
+        self.wait_until(lambda: gate.exists() and gate.read_text(), proc)
+        proc.kill()
+        proc.wait()
+        os.kill(int(gate.read_text()), signal.SIGKILL)
+        self.assertEqual(len(list((self.repo / ".git/dev-running-v1").glob("*.run"))), 1)
+        self.ran()
+        self.reused()
+        self.assertEqual(list((self.repo / ".git/dev-running-v1").glob("*.run")), [])
+
+    def stop_during_copy(self, folder):
+        """Ends a call while it writes a large copy in `folder`."""
+        for _ in range(20):
+            proc = self.start()
+            while proc.poll() is None and not list(folder.glob(".dev-output-*")):
+                time.sleep(0.0005)
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGSTOP)
+                time.sleep(0.02)
+                part = list(folder.glob(".dev-output-*"))
+                if part and part[0].stat().st_size < BIG:
+                    proc.send_signal(signal.SIGTERM)
+                    proc.send_signal(signal.SIGCONT)
+                    self.assertIn(proc.wait(timeout=20), (-signal.SIGTERM, 128 + signal.SIGTERM))
+                    self.assertEqual(list(folder.glob(".dev-output-*")), [])
+                    return
+                proc.send_signal(signal.SIGCONT)
+            proc.wait(timeout=20)
+            self.reset()
+        self.fail("no call was still copying when it was stopped")
+
+    # @mara verifies REQ-CACHE-OUTPUTS
+    # @mara verifies REQ-CACHE-RESTORE
+    def test_signal_ends_a_large_copy_and_replaces_nothing(self):
+        big = self.repo / "out/big"
+        self.describe(outputs=["out/big", "out/report"])
+        self.task(BUILD + f"with open('out/big', 'wb') as f:\n    f.truncate({BIG})\n")
+        self.store.mkdir(mode=0o700)
+
+        def forget():
+            for path in [*self.records(), *self.store.iterdir()]:
+                path.unlink()
+
+        self.reset = forget
+        self.stop_during_copy(self.store)
+        self.assertEqual(self.records(), [])
+
+        self.ran()
+        runs = self.runs()
+
+        def spoil():
+            big.write_text("old")
+            self.report.write_text("old")
+
+        self.reset = spoil
+        spoil()
+        self.stop_during_copy(big.parent)
+        self.assertEqual((big.read_text(), self.report.read_text()), ("old", "old"))
+        self.assertEqual(self.runs(), runs)
+        self.reused()
+        self.assertEqual(big.stat().st_size, BIG)

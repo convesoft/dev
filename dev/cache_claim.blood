@@ -1,0 +1,86 @@
+/// Notices when two calls in one checkout write the same promised file. Neither may store a pass then,
+/// because its copies could come from the other one.
+namespace dev.cache
+
+/// The directory in the Git directory of one worktree that holds an entry for each such call.
+const CLAIMS_DIR: str = "dev-running-v1"
+
+/// The entry of this call. Its first line lists the promised files. Each call that overlaps adds a byte.
+/// The system drops the lock on `file` when the process ends, so a dead entry bothers nobody.
+struct Claim { path: str, file: i32, len: u64 }
+
+/// Whether the call behind the entry at `path` still runs and promises one of `paths`. It marks that
+/// entry, and removes one that nobody holds.
+fn meets(path: str, paths: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let file = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        _ => ?,
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    if !dev.queue.is_held(file)? {
+        std.sys.Fs.remove(path) ?? ()
+        return false
+    }
+    // The call can end at any moment.
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        _ => ?,
+    }
+    let first = text.split("\n")[0].clone()
+    let theirs: Vec<str> = std.json.decode(first) catch { std.json.Bad { .. } => paths.clone() }
+    for other in theirs {
+        if !paths.contains(other) { continue }
+        let mark = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move mark)
+        std.sys.Fs.write_all(mark, std.bytes.of_str("x"))?
+        return true
+    }
+    false
+}
+
+/// Creates the entry of this call. The caller holds the lock of `dir`.
+fn enter(dir: str, paths: Vec<str>) -> Claim needs { std.sys.Fs, dev.process.Libc } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(dir, "${dev.process.Libc.getpid()}-${std.perf.now_ns()}.run")
+    let line = std.bytes.of_str("${std.json.encode(paths)}\n")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    errdefer {
+        std.sys.Fs.remove(path) ?? ()
+        std.sys.Fs.close_quiet(move file)
+    }
+    std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
+    std.sys.Fs.write_all(file, line)?
+    for other in std.sys.Fs.list(dir)? {
+        let place = std.path.join(dir, other.name)
+        if !place.ends_with(".run") || place == path { continue }
+        if meets(place, paths)? { std.sys.Fs.write_all(file, std.bytes.of_str("x"))? }
+    }
+    Claim { path, file: std.os.into_raw(move file), len: line.len() }
+}
+
+/// Announces that this call writes the promised files `paths` of the checkout `root`, before it touches
+/// one. `None` if it cannot, so neither restore nor store anything then.
+// @mara implements REQ-CACHE-OUTPUTS
+pub fn claim(root: str, paths: Vec<str>) -> Option<Claim> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+    let git: Option<str> = try dev.checkout.path_of(root, "--git-dir")
+    let .Some(own) = git else { return .None }
+    if !own.starts_with("/") { return .None }
+    let dir = std.path.join(own, CLAIMS_DIR)
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
+    let lock = dev.queue.lock(dir) catch { dev.queue.Unavailable { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move lock)
+    let made: Option<Claim> = try enter(dir, paths)
+    made
+}
+
+/// Whether no other call wrote the same files since this one began.
+fn Claim.is_alone(c: Claim) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.lstat(c.path)) else { return false }
+    stat.len == c.len
+}
+
+/// Call it after the files are restored or copied. The name goes first, as in the queue.
+pub fn Claim.end(c: Claim) needs { std.sys.Fs, dev.process.Libc } {
+    std.sys.Fs.remove(c.path) ?? ()
+    dev.process.close(c.file)
+}
