@@ -281,6 +281,29 @@ class BloodExtensionTest(DevTest):
         self.assertEqual(self.actions(log), [])
 
     # @mara verifies REQ-BLOOD-INPUTS
+    # @mara verifies REQ-CACHE-RESTORE
+    def test_a_built_program_runs_in_another_worktree_without_a_second_build(self):
+        root, _, log, env = self.fixture()
+        env = {name: value for name, value in env.items()
+               if name not in ("CI", "DEV_CACHE") and not name.startswith(("GITHUB_", "GITLAB_"))}
+        linked = root.parent / "linked"
+        git("worktree", "add", "-q", "--detach", str(linked), cwd=root)
+        for folder in (root, linked):
+            ran = self.call("build", cwd=folder, env=env)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("with 1 file", ran.stderr)
+        self.assertEqual([verb for verb, _, _ in self.actions(log)], ["build"])
+        self.assertEqual((linked / "dist/app").read_bytes(), (root / "dist/app").read_bytes())
+        self.assertEqual((linked / "dist/app").stat().st_mode, (root / "dist/app").stat().st_mode)
+        made = subprocess.run([str(linked / "dist/app")], capture_output=True, text=True, timeout=15)
+        self.assertEqual((made.returncode, made.stdout), (0, "hello from lib\n"))
+
+        write(linked / "lib/new.blood", "namespace lib\n")
+        ran = self.call("build", cwd=linked, env=env)
+        self.assertIn("running", ran.stderr)
+        self.assertEqual([verb for verb, _, _ in self.actions(log)], ["build", "build"])
+
+    # @mara verifies REQ-BLOOD-INPUTS
     def test_tests_that_read_undeclared_inputs_run_again_while_a_check_is_reused(self):
         root, _, log, env = self.fixture()
         env = {name: value for name, value in env.items()

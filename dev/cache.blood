@@ -5,7 +5,7 @@ namespace dev.cache
 // @mara implements REQ-CACHE-PASS
 @derive(std.Json, std.Eq, std.Show)
 @std.Json(deny_unknown_fields)
-struct Pass { version: u64, key: str, origin: str, duration_ns: u64 }
+struct Pass { version: u64, key: str, origin: str, duration_ns: u64, outputs: Vec<Output> }
 
 /// Lengths preserve boundaries even when the data includes NUL or a separator.
 // @mara implements REQ-CACHE-KEY
@@ -102,10 +102,17 @@ fn environment(mut hash: std.hash.Blake3, names: Vec<str>, env: Vec<std.bytes.By
     }
 }
 
+/// The promised files. The order in which an extension names them has no meaning.
+fn promised(inputs: dev.extension.Inputs) -> Vec<str> {
+    let sorted = inputs.outputs.clone()
+    sorted.sort_by { a, b => std.text.cmp(a, b) }
+    sorted
+}
+
 // @mara implements REQ-CACHE-KEY
 fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
     let hash = std.hash.Blake3.new()
-    text(mut hash, "dev-pass-v1")
+    text(mut hash, "dev-pass-v2")
     if !platform(mut hash) { return .None }
     let root = step.root.clone()
     let .Some(cwd) = folder_in(root, start.cwd) else { return .None }
@@ -118,6 +125,7 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
     let .Some(helper) = dev.extension.helper_for(start) else { return .None }
     if !program(mut hash, root, exe) || !program(mut hash, root, std.path.OsPath.from_owned_bytes(move helper)) { return .None }
     text(mut hash, std.json.encode(inputs.tools))
+    text(mut hash, std.json.encode(promised(inputs)))
     environment(mut hash, inputs.env, start.env)
     if !files(mut hash, root, inputs) { return .None }
     .Some(std.enc.hex_32(hash.finish()))
@@ -125,28 +133,37 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
 
 /// A miss carries what we need to check the inputs again after the command returns.
 struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, began: u64 }
-enum Lookup { Bypass, Hit { origin: str }, Miss { pending: Option<Pending> } }
+enum Lookup { Bypass, Hit { origin: str, restored: u64 }, Miss { pending: Option<Pending> } }
 
+/// A hit has every promised file in place already, so that the steps that need it can start.
 // @mara implements REQ-CACHE-PASS
+// @mara implements REQ-CACHE-RESTORE
 fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
     if step.task is "clean" | "publish" { return .Bypass }
-    if !inputs.outputs.is_empty() || !trusted() { return .Bypass }
+    if !trusted() { return .Bypass }
     let .Ok(origin) = (try dev.history.head(step.root)) else { return .Bypass }
     let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
     let .Some(common) = directory else { return .Bypass }
     if !common.starts_with("/") { return .Bypass }
     let .Some(id) = key(step, start, inputs) else { return .Miss { pending: .None } }
-    if read_pass(common, id) is .Some(pass) { return .Hit { origin: pass.origin.clone() } }
+    if read_pass(common, id) is .Some(pass) {
+        // Only the description says where files go, never the record.
+        let same = [output.path.clone() for output in pass.outputs] == promised(inputs)
+        if same && restore(common, step.root, pass.outputs) { return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() } }
+    }
     .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), began: std.perf.now_ns() }) }
 }
 
+/// Copies the promised files before it checks the inputs again, so that the copies belong to them.
 // @mara implements REQ-CACHE-PASS
+// @mara implements REQ-CACHE-OUTPUTS
 fn remember(signals: dev.process.Signals, place: Option<dev.output.Place>, pending: Pending, step: dev.plan.Step, start: dev.process.Start) -> Option<i32> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
     let duration_ns = std.perf.now_ns() - pending.began
+    let outputs = capture(pending.common, step.root, promised(pending.inputs))
     let current = key(step, start, pending.inputs)
     if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
-    if current == .Some(pending.key.clone()) {
-        let pass = Pass { version: 1, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns }
+    if outputs is .Some(kept) && current == .Some(pending.key.clone()) {
+        let pass = Pass { version: 2, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns, outputs: kept.clone() }
         if place is .Some(worker) {
             worker.offer(std.json.encode(Offer { common: pending.common.clone(), pass }))
         } else { store_pass(pending.common, pass) }

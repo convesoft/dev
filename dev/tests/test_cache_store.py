@@ -68,8 +68,8 @@ class CacheStoreTest(CacheTest):
         if entries_only:
             self.assertEqual(sorted(p.name for p in folder.iterdir()), [record.name])
         data = json.loads(record.read_text())
-        self.assertEqual(set(data), {"version", "key", "origin", "duration_ns"})
-        self.assertEqual(data["version"], 1)
+        self.assertEqual(set(data), {"version", "key", "origin", "duration_ns", "outputs"})
+        self.assertEqual(data["version"], 2)
         self.assertEqual(data["key"], record.stem)
         self.assertEqual(data["origin"], self.origin)
         self.assertIsInstance(data["duration_ns"], int)
@@ -312,7 +312,7 @@ class CacheStoreTest(CacheTest):
 
         extra = folder / f"{'a' * 64}.json.tmp"
         extra.write_text(json.dumps({
-            "version": 1, "key": "a" * 64, "origin": self.origin, "duration_ns": 1,
+            "version": 2, "key": "a" * 64, "origin": self.origin, "duration_ns": 1, "outputs": [],
         }))
         hit = self.check()
         self.assertEqual(hit.returncode, 0, hit.stderr)

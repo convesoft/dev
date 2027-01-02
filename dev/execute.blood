@@ -337,9 +337,10 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                 }
                 match result {
                     .Bypass => {}
-                    .Hit { origin } => {
+                    .Hit { origin, restored } => {
                         given.release()
-                        if report_cache(signals, step, place, "reused pass from $origin") is .Some(signal) {
+                        let files = if restored == 0 { "" } else if restored == 1 { ", with 1 file" } else { ", with $restored files" }
+                        if report_cache(signals, step, place, "reused pass from $origin$files") is .Some(signal) {
                             return (ended_by(dev.process.stopped_early(signal), false), .None)
                         }
                         continue

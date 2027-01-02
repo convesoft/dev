@@ -162,7 +162,7 @@ A deterministic task may opt into reuse through an extension that identifies all
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
 
-For a described task, match the project, task, variant, arguments, working directory relative to the repository, platform, extension and helper programs, tool identities, and the effective values of named environment variables. An unset variable differs from an empty one. Keep argument boundaries and test filters intact.
+For a described task, match the project, task, variant, arguments, names of promised files, working directory relative to the repository, platform, extension and helper programs, tool identities, and the effective values of named environment variables. An unset variable differs from an empty one. Keep argument boundaries and test filters intact.
 
 Match the contents and modes of declared files and consumed prerequisite outputs. Include names, additions, removals and ignored files in directory trees. Include the checked-out revision and working files of submodules. Skip Git's administrative files. A missing input, symbolic link in the inputs, unsupported file type or read error prevents reuse. The paths and top-level directory modes of two linked checkouts can differ. A working directory outside the checkout, or whose path leaves the checkout or crosses a symlink on the way, prevents reuse. Match both the invoked program location, with the links in its directory resolved, and the resolved program. The order imposed by `needs` alone adds no inputs.
 
@@ -182,9 +182,45 @@ Match the contents and modes of declared files and consumed prerequisite outputs
 
 Local calls reuse passes by default. Set `DEV_CACHE=0` in the calling environment to run every task and store nothing. Only an unset variable or `1` allows reuse. Task settings cannot change this. CI and GitHub pull request runs neither read nor write these passes. Run untrusted code in a separate clone with no access to the trusted user's files. This local cache assumes that worktrees sharing a Git directory trust one another.
 
-After prerequisites succeed, a task with a complete description and no promised outputs can reuse a matching pass. Report `running` or `reused pass` on standard error for eligible checks. A signal that arrives by the end of this report cancels the call, also if nobody reads standard error. A hit satisfies dependents without rerunning the command. Tasks with promised files still run. So do `setup`, `clean`, `cleanup`, `publish`, long-running tasks and release operations. Extensions must decline other commands with side effects.
+After prerequisites succeed, a task with a complete description can reuse a matching pass. Report `running` or `reused pass` on standard error for eligible checks. A signal that arrives by the end of this report cancels the call, also if nobody reads standard error. A hit satisfies dependents without rerunning the command. `setup`, `clean`, `cleanup`, `publish`, long-running tasks and release operations always run. Extensions must decline other commands with side effects.
 
-Store only successful, uninterrupted checks whose inputs still match after execution. Each record in the shared Git directory carries a fingerprint, the originating commit and the duration. Never store raw environment values or task output. Readers must see only complete records, even with concurrent writers. If the record is missing, corrupt or inaccessible, run the task. Cache failures never change its exit status.
+Store only successful, uninterrupted checks whose inputs still match after execution. Each record in the shared Git directory carries a fingerprint, the originating commit, the duration, and the path, permissions and digest of each promised file. Never store raw environment values or task output. Readers must see only complete records, even with concurrent writers. If the record is missing, corrupt or inaccessible, run the task. Cache failures never change its exit status.
+
+---
+
+<a id="01MBB5D6DF7EY6H0KMDSMV5ASR"></a>
+
+### Keep the promised files of a successful run
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-CACHE-OUTPUTS |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
+
+When a described task succeeds, copy each file that it promised into the shared Git directory before storing the pass. Copy nothing else, such as scratch files or the caches of a compiler. Only the user can read the copies. Each one is independent of the checkout that it came from.
+
+If a promised file is missing, is no regular file, changes during the copy or has a set-user-ID, set-group-ID or sticky bit, store no pass. The task still succeeds.
+
+---
+
+<a id="01MBB5D6DFDE6FP1B9QC0XYA1G"></a>
+
+### Restore every promised file before reporting a pass
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-CACHE-RESTORE |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
+| Derives from | [REQ-EXTENSION-INPUTS](adapters.mara.md#01MB9JHZTAZFHTCDWMVP6HBS46) |
+
+Before a task with promised files reuses a pass, put every one of them into the checkout with its contents and permissions. Check all copies first, and replace each file in one step. Leave a file that is already correct untouched, and keep all other files. Steps that need the task start afterwards.
+
+If a copy is missing or damaged, or a file cannot be replaced, run the task. A restoration that stops halfway never counts as a pass. Only the description decides where files go. The message names the commit of the original run and the number of files, as in `reused pass from COMMIT, with 2 files`.
 
 ## Decisions
 

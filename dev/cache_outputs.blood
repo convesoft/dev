@@ -1,0 +1,123 @@
+/// Keeps copies of the files that a task promised, and puts them into another checkout.
+namespace dev.cache
+
+/// The directory below the Git common directory that holds the copies. Each one is named by its digest.
+const OUTPUTS_DIR: str = "dev-outputs-v1"
+
+/// One promised file. `path` is relative to the repository, `mode` holds the permission bits, and
+/// `hash` names the copy.
+// @mara implements REQ-CACHE-OUTPUTS
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(deny_unknown_fields)
+struct Output { path: str, mode: u64, hash: str }
+
+/// A complete copy beside the file that it replaces.
+struct Staged { new: str, target: str }
+
+/// Ordinary permissions. A file that runs as its owner or group is no result to hand on.
+fn ordinary(mode: u64) -> bool { mode <= 0o777 }
+
+/// A name in `dir` that no other call uses.
+fn fresh(dir: str) -> str needs { dev.process.Libc } {
+    std.path.join(dir, ".dev-output-${dev.process.Libc.getpid()}-${std.perf.now_ns()}")
+}
+
+/// Writes the contents of `source` to `fd`, and returns their digest and the metadata of `source`.
+fn pour(source: str, fd: std.os.Fd) -> (str, std.sys.Stat) needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let input = std.sys.Fs.open_os(std.path.OsPath.from_str(source), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move input)
+    let before = std.sys.Fs.stat_fd(input)?
+    if before.kind != .File { fail Unreadable {} }
+    let hash = std.hash.Blake3.new()
+    let chunk = std.bytes.Bytes.with_capacity(READ_SIZE)
+    loop {
+        chunk.clear()
+        if std.sys.Fs.read_some(input, mut chunk)? == 0 { break }
+        hash.update(chunk)
+        std.sys.Fs.write_all(fd, chunk.view_of())?
+    }
+    if !unchanged(before, std.sys.Fs.stat_fd(input)?) { fail Unreadable {} }
+    (std.enc.hex_32(hash.finish()), before)
+}
+
+/// Copies `source` to the new file `new`, and removes that again after an error.
+fn copy(source: str, new: str, mode: u32) -> (str, std.sys.Stat) needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    errdefer { std.sys.Fs.remove(new) ?? () }
+    let copied = pour(source, fd)?
+    std.sys.set_file_mode(fd, mode)?
+    copied
+}
+
+/// Copies the promised files `paths` of `root`. It always writes, so that it repairs a damaged copy.
+/// `None` if one is missing, unsafe or changes meanwhile.
+// @mara implements REQ-CACHE-OUTPUTS
+fn capture(common: str, root: str, paths: Vec<str>) -> Option<Vec<Output>> needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    let kept: Vec<Output> = []
+    if paths.is_empty() { return .Some(kept) }
+    let .Some(dir) = private_dir(common, OUTPUTS_DIR, true) else { return .None }
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
+    for path in paths {
+        if !dev.extension.clear_output(root, path) { return .None }
+        let new = fresh(dir)
+        let copied: Option<(str, std.sys.Stat)> = try copy(std.path.join(root, path), new, 0o600)
+        let .Some((hash, stat)) = copied else { return .None }
+        let mode = (stat.mode & 0o7777u16).to_u64()
+        let moved = ordinary(mode) && (try std.sys.Fs.rename(new, std.path.join(dir, hash))).is_ok()
+        if !moved {
+            std.sys.Fs.remove(new) ?? ()
+            return .None
+        }
+        kept.push(Output { path: path.clone(), mode, hash })
+    }
+    .Some(kept)
+}
+
+/// Whether `target` already is the promised file.
+fn is_current(target: str, output: Output) -> bool needs { std.sys.Fs } {
+    let found: Option<(str, std.sys.Stat)> = try content_at(std.path.OsPath.from_str(target), .ReadNonBlockNoFollow)
+    let .Some((hash, stat)) = found else { return false }
+    hash == output.hash && (stat.mode & 0o7777u16).to_u64() == output.mode
+}
+
+/// Checks the copy of `output` and puts it beside its target. `None` if the target is current.
+fn stage(dir: str, root: str, output: Output) -> Option<Staged> needs { std.sys.Fs, dev.process.Libc } fails { Unreadable, std.sys.IoError } {
+    if !dev.extension.clear_output(root, output.path) { fail Unreadable {} }
+    let target = std.path.join(root, output.path)
+    if is_current(target, output) { return .None }
+    let folder = std.path.parent(target) ?? root.clone()
+    std.sys.Fs.make_dir_all(folder)?
+    let new = fresh(folder)
+    let (hash, _) = copy(std.path.join(dir, output.hash), new, output.mode.to_u32())?
+    if hash != output.hash {
+        std.sys.Fs.remove(new) ?? ()
+        fail Unreadable {}
+    }
+    .Some(Staged { new, target })
+}
+
+/// Puts the promised files into `root`. It replaces none before every copy is complete and correct.
+/// With `false`, run the task, because files can be missing or old.
+// @mara implements REQ-CACHE-RESTORE
+fn restore(common: str, root: str, outputs: Vec<Output>) -> bool needs { std.sys.Fs, std.sys.ProcSys, dev.process.Libc } {
+    if outputs.is_empty() { return true }
+    let .Some(dir) = private_dir(common, OUTPUTS_DIR, false) else { return false }
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
+    let staged: Vec<Staged> = []
+    let complete = for output in outputs {
+        let file: Option<Option<Staged>> = try stage(dir, root, output)
+        match file {
+            .Some(.Some(found)) => staged.push(found),
+            .Some(.None) => {}
+            .None => break false,
+        }
+    } else { true }
+    for file in staged {
+        if complete { complete = (try std.sys.Fs.rename(file.new, file.target)).is_ok() }
+        if !complete { std.sys.Fs.remove(file.new) ?? () }
+    }
+    complete
+}
