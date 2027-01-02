@@ -69,10 +69,12 @@ pub fn read_pass(common: str, key: str) -> Option<Pass> needs { std.sys.Fs } {
 
 /// Stores a complete pass record atomically. Any fault leaves the task unaffected.
 // @mara implements REQ-CACHE-PASS
-pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs } {
+pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs, std.sys.ProcSys } {
     if !valid_record(pass, pass.key) { return }
     let .Some(dir) = records_dir(common, true) else { return }
     let path = std.path.join(dir, "${pass.key}.json")
     let bytes = std.bytes.of_str(std.json.encode(pass))
+    let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+    defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
     std.sys.Fs.write_atomic(path, bytes) ?? ()
 }

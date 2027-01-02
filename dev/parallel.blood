@@ -435,7 +435,11 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
     for i in 0..c.steps.len() {
         if c.steps[i].commands.is_empty() { continue }
         match c.states[i] {
-            .Passed => passed.push(c.names[i].clone()),
+            .Passed => {
+                // @mara implements REQ-CACHE-PASS
+                if c.lanes[i].offer is .Some(message) { dev.cache.publish(message) }
+                passed.push(c.names[i].clone())
+            }
             .Failed { status: step_status } => {
                 failed.push(c.names[i].clone())
                 if first_failure_status.is_none() { first_failure_status = .Some(step_status) }

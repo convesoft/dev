@@ -277,8 +277,14 @@ fn check_checkout(root: str, commit: str) -> Option<str> needs { std.sys.Env, st
 
 /// Keep progress on the worker's status channel, separate from the task's output.
 // @mara implements REQ-CACHE-PASS
-fn report_cache(step: dev.plan.Step, place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, dev.process.Libc } {
+fn report_cache(step: dev.plan.Step, place: Option<dev.output.Place>, message: str) needs { std.sys.Stdio, std.sys.ProcSys, dev.process.Libc } {
     if place is .Some(own) { own.say(message) } else {
+        let size = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
+        let pipe = std.sys.ProcSys.signal(dev.output.SIGPIPE, dev.output.IGNORE)
+        defer {
+            let _ = std.sys.ProcSys.signal(dev.output.SIGPIPE, pipe)
+            let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, size)
+        }
         std.sys.Stdio.eprintln("dev: ${dev.config.step_label(step.project, step.task, step.variant)}: $message")
     }
 }
@@ -343,7 +349,7 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         let ended = ended_by(outcome, left > 0)
         if ended.stopped_by.is_some() || ended.status != 0 { return (ended, .None) }
         if pending is .Some(run) {
-            if dev.cache.remember(signals, run, step, start) is .Some(signal) {
+            if dev.cache.remember(signals, place, run, step, start) is .Some(signal) {
                 return (ended_by(dev.process.stopped_early(signal), false), .None)
             }
         }

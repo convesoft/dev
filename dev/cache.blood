@@ -106,12 +106,25 @@ fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.I
 }
 
 // @mara implements REQ-CACHE-PASS
-fn remember(signals: dev.process.Signals, pending: Pending, step: dev.plan.Step, start: dev.process.Start) -> Option<i32> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+fn remember(signals: dev.process.Signals, place: Option<dev.output.Place>, pending: Pending, step: dev.plan.Step, start: dev.process.Start) -> Option<i32> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
     let duration_ns = std.perf.now_ns() - pending.began
     let current = key(step, start, pending.inputs)
     if dev.process.pause(signals, 0) is .Some(signal) { return .Some(signal) }
     if current == .Some(pending.key.clone()) {
-        store_pass(pending.common, Pass { version: 1, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns })
+        let pass = Pass { version: 1, key: pending.key.clone(), origin: pending.origin.clone(), duration_ns }
+        if place is .Some(worker) {
+            worker.offer(std.json.encode(Offer { common: pending.common.clone(), pass }))
+        } else { store_pass(pending.common, pass) }
     }
     dev.process.pause(signals, 0)
+}
+
+/// Private worker message. The command has succeeded but its output may still be lost.
+@derive(std.Json)
+struct Offer { common: str, pass: Pass }
+
+// @mara implements REQ-CACHE-PASS
+fn publish(message: str) needs { std.sys.Fs, std.sys.ProcSys } {
+    let .Ok(offer) = (try std.json.decode<Offer>(message)) else { return }
+    store_pass(offer.common, offer.pass)
 }

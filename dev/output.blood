@@ -79,6 +79,7 @@ const NO_SCOPE: u8 = 'o'
 const NO_LIMITS: u8 = 'l'
 const SIGNAL: u8 = 'k'
 const REACHED: u8 = 'r'
+const OFFER: u8 = 'p'
 
 /// Where one of several steps runs: the process `call` started it, and `news` leads there.
 @derive(Copy)
@@ -107,6 +108,10 @@ pub fn Place.note_signal(p: Place, signal: i32) needs { dev.process.Libc } { p.s
 
 /// Notes that a signal reached a command of the step.
 pub fn Place.note_reached(p: Place) needs { dev.process.Libc } { p.send(REACHED, "") }
+
+/// The parent decides whether the step passed after delivering its output.
+// @mara implements REQ-CACHE-PASS
+pub fn Place.offer(p: Place, record: str) needs { dev.process.Libc } { p.send(OFFER, record) }
 
 /// What the process of a step told.
 pub enum News { OfStep { text: str }, NoScope { text: str }, NoLimits { text: str } }
@@ -254,10 +259,10 @@ fn Kept.print(k: Kept, to: i32, mut part: Vec<u8>) -> u8 needs { dev.process.Lib
 }
 
 /// What `dev` keeps of one step. With `together`, both outputs are in `out`.
-pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool }
+pub struct Lane { priv out: Kept, priv err: Kept, priv news: i32, priv heard: Vec<u8>, priv together: bool, priv has_ended: bool, pub signal: u8, pub reached: bool, pub offer: Option<str> }
 
 /// The lane of a step that did not start.
-pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false } }
+pub fn Lane.none() -> Lane { Lane { out: NOTHING, err: NOTHING, news: -1, heard: [], together: false, has_ended: false, signal: 0, reached: false, offer: .None } }
 
 /// Opens the pipes of a step.
 pub fn Lane.new(together: bool) -> (Lane, Ends) needs { std.sys.ProcSys, dev.process.Libc } fails { std.os.Errno } {
@@ -322,6 +327,7 @@ fn Lane.understand(mut l: Lane) -> Vec<News> {
         let kind = l.heard[from]
         let text = std.text.from_utf8_slice(l.heard.view_of()[std.num.min(from + 1, i)..i]) ?? ""
         from = i + 1
+        if kind == OFFER { l.offer = .Some(text.clone()) }
         if kind == SIGNAL { l.signal = (std.num.parse_i64(text) ?? 0).to_u8() }
         l.reached = l.reached || kind == REACHED
         if kind == OF_STEP { found.push(.OfStep { text }) } else if kind == NO_SCOPE { found.push(.NoScope { text }) } else if kind == NO_LIMITS { found.push(.NoLimits { text }) }

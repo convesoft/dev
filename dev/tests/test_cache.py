@@ -2,6 +2,7 @@
 import json
 import pathlib
 import shutil
+import subprocess
 
 from cache_support import CacheTest
 from support import commit, git
@@ -312,3 +313,36 @@ sys.exit(int(os.environ["PREP_STATUS"]))
                     self.assertNotIn("reused pass", ran.stderr)
                 self.assertEqual(self.runs(), before + 2)
                 self.assertEqual(self.pass_files(), [])
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_group_only_publishes_a_pass_after_delivering_the_checks_output(self):
+        with (self.repo / "dev.toml").open("a") as config:
+            config.write('[task.after]\nrun = "echo dependent"\nneeds = ["check"]\nweight = "light"\n')
+        with open("/dev/full", "w") as full:
+            failed = subprocess.run([self.dev, "after"], stdout=full, stderr=subprocess.PIPE,
+                                    text=True, env=self.env, cwd=self.repo, timeout=30)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn("cannot print its output", failed.stderr)
+        self.assertIn("after: skipped", failed.stderr)
+        self.assertEqual(self.runs(), 1)
+        self.assertEqual(self.pass_files(), [])
+        retry = self.call("after", cwd=self.repo, env=self.env)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn(TASK_OUTPUT, retry.stdout)
+        self.assertIn("dependent", retry.stdout)
+        self.assertEqual(self.runs(), 2)
+        self.hit()
+
+    # @mara verifies REQ-CACHE-KEY
+    def test_variant_and_relative_working_directory_distinguish_identical_commands(self):
+        # The fixture promises that the task reads only src. A change to dev.toml
+        # can therefore only affect the key via the resolved invocation.
+        self.describe(files=[])
+        config = self.repo / "dev.toml"
+        settings = config.read_text()
+        config.write_text(settings + '[task.check.variant.unit]\nweight = "light"\n')
+        self.miss_then_hit()
+        self.miss_then_hit("--variant", "unit")
+        config.write_text(settings + 'cwd = "src"\n')
+        self.miss_then_hit()
+        self.assertEqual(self.runs(), 3)
