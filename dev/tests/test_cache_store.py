@@ -1,0 +1,307 @@
+"""Safe publication of local pass records through the real CLI."""
+import json
+import os
+import pathlib
+import re
+import signal
+import subprocess
+import time
+
+from cache_support import CacheTest
+from support import alive
+
+# Two in-flight checks of the same key both reach the real task and wait for
+# each other at a bounded barrier outside the checkout.
+BARRIER_TASK = """
+import os, pathlib, sys, time
+base = pathlib.Path(os.environ["BARRIER"])
+pid = os.getpid()
+(base / f"{pid}.pid").write_text(str(pid))
+(base / f"{pid}.arrived").write_text("arrived")
+deadline = time.monotonic() + 10
+while len(list(base.glob("*.arrived"))) < 2:
+    if time.monotonic() >= deadline:
+        sys.exit(97)
+    time.sleep(0.01)
+(base / f"{pid}.passed").write_text("passed")
+"""
+
+# The task holds before success while the control file exists. The script
+# stays unchanged between runs, so both runs keep the same input key.
+HOLD_TASK = """
+import os, pathlib, time
+control = pathlib.Path(os.environ["CONTROL"])
+pid = os.getpid()
+(control / "started").write_text(str(pid))
+deadline = time.monotonic() + 25
+while (control / "hold").exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+"""
+
+START_TIMEOUT = 10
+RUN_TIMEOUT = 25
+STOP_TIMEOUT = 5
+
+
+class CacheStoreTest(CacheTest):
+    def pass_dir(self):
+        return self.repo / ".git" / "dev-passes-v1"
+
+    def published_records(self):
+        folder = self.pass_dir()
+        if folder.is_symlink() or not folder.is_dir():
+            return []
+        return sorted(
+            path for path in folder.iterdir()
+            if path.is_file() and re.fullmatch(r"[0-9a-fA-F]{64}\.json", path.name)
+        )
+
+    def assert_one_complete_record(self, *, entries_only=True):
+        folder = self.pass_dir()
+        self.assertTrue(folder.is_dir() and not folder.is_symlink())
+        records = self.published_records()
+        self.assertEqual(len(records), 1, sorted(p.name for p in folder.iterdir()))
+        record = records[0]
+        if entries_only:
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), [record.name])
+        data = json.loads(record.read_text())
+        self.assertEqual(set(data), {"version", "key", "origin", "duration_ns"})
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["key"], record.stem)
+        self.assertEqual(data["origin"], self.origin)
+        self.assertIsInstance(data["duration_ns"], int)
+        self.assertNotIsInstance(data["duration_ns"], bool)
+        self.assertGreaterEqual(data["duration_ns"], 0)
+        return record, data
+
+    def start_check(self):
+        return subprocess.Popen(
+            [self.dev, "check"], cwd=self.repo, env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+
+    def cleanup_process(self, proc):
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=STOP_TIMEOUT)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def cleanup_pid(self, pid_file):
+        try:
+            pid = int(pathlib.Path(pid_file).read_text())
+        except (OSError, ValueError):
+            return
+        if not alive(pid):
+            return
+        try:
+            cmdline = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return
+        if str(self.program).encode() not in cmdline:
+            return
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + STOP_TIMEOUT
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_concurrent_same_key_checks_publish_one_complete_record_and_later_hit(self):
+        barrier = self.base / "barrier"
+        barrier.mkdir()
+        self.env["BARRIER"] = str(barrier)
+        self.task(BARRIER_TASK)
+        procs = []
+        outputs = []
+        try:
+            procs = [self.start_check(), self.start_check()]
+            for proc in procs:
+                outputs.append(proc.communicate(timeout=RUN_TIMEOUT))
+        finally:
+            for proc in procs:
+                self.cleanup_process(proc)
+            for pid_file in barrier.glob("*.pid"):
+                self.cleanup_pid(pid_file)
+        for proc, (_, err) in zip(procs, outputs):
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertIn("running", err)
+        self.assertEqual(self.runs(), 2)
+        self.assertEqual(len(list(barrier.glob("*.passed"))), 2)
+
+        self.assert_one_complete_record()
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_sigterm_to_dev_before_success_publishes_no_pass_and_next_run_hits(self):
+        control = self.base / "control"
+        control.mkdir()
+        (control / "hold").write_text("hold")
+        self.env["CONTROL"] = str(control)
+        self.task(HOLD_TASK)
+        proc = self.start_check()
+        try:
+            deadline = time.monotonic() + START_TIMEOUT
+            while not (control / "started").exists():
+                if proc.poll() is not None:
+                    _, err = proc.communicate(timeout=STOP_TIMEOUT)
+                    self.fail(f"dev exited before the task started: {err}")
+                if time.monotonic() >= deadline:
+                    self.fail("the task did not start before the deadline")
+                time.sleep(0.02)
+            self.assertEqual(self.published_records(), [])
+            proc.send_signal(signal.SIGTERM)
+            _, err = proc.communicate(timeout=START_TIMEOUT)
+            self.assertIn(proc.returncode, (-signal.SIGTERM, 128 + signal.SIGTERM), err)
+        finally:
+            self.cleanup_process(proc)
+            (control / "hold").unlink(missing_ok=True)
+            self.cleanup_pid(control / "started")
+
+        self.assertEqual(self.published_records(), [])
+        self.assertEqual(self.runs(), 1)
+        ran = self.check()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("running", ran.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_truncated_record_reruns_and_repairs(self):
+        first = self.check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("running", first.stderr)
+        self.assertEqual(self.runs(), 1)
+        record, original = self.assert_one_complete_record()
+        raw = record.read_text()
+        record.write_text(raw[: max(1, len(raw) // 2)])
+        self.assertNotEqual(record.read_text(), raw)
+
+        rerun = self.check()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("running", rerun.stderr)
+        self.assertEqual(self.runs(), 2)
+        repaired, data = self.assert_one_complete_record()
+        self.assertEqual(repaired, record)
+        self.assertEqual(data["key"], original["key"])
+
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_wrong_key_record_reruns_and_repairs(self):
+        first = self.check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("running", first.stderr)
+        self.assertEqual(self.runs(), 1)
+        record, original = self.assert_one_complete_record()
+        data = json.loads(record.read_text())
+        wrong = "0" * 64 if original["key"] != "0" * 64 else "f" * 64
+        data["key"] = wrong
+        record.write_text(json.dumps(data))
+
+        rerun = self.check()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("running", rerun.stderr)
+        self.assertEqual(self.runs(), 2)
+        repaired, repaired_data = self.assert_one_complete_record()
+        self.assertEqual(repaired, record)
+        self.assertEqual(repaired_data["key"], original["key"])
+        self.assertNotEqual(repaired_data["key"], wrong)
+
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record()
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_unrelated_temp_record_is_ignored(self):
+        first = self.check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.runs(), 1)
+        record, data = self.assert_one_complete_record()
+        folder = self.pass_dir()
+        temp = folder / f"{data['key']}.json.tmp"
+        temp.write_text(record.read_text())
+        record.unlink()
+        unrelated = folder / "unrelated.tmp"
+        unrelated.write_text("{not json")
+
+        rerun = self.check()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("running", rerun.stderr)
+        self.assertEqual(self.runs(), 2)
+        record, _ = self.assert_one_complete_record(entries_only=False)
+
+        extra = folder / f"{'a' * 64}.json.tmp"
+        extra.write_text(json.dumps({
+            "version": 1, "key": "a" * 64, "origin": self.origin, "duration_ns": 1,
+        }))
+        hit = self.check()
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertIn("reused pass", hit.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assert_one_complete_record(entries_only=False)
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_symlink_cache_directory_cannot_suppress_task_or_write_outside(self):
+        first = self.check()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.runs(), 1)
+        record, _ = self.assert_one_complete_record()
+        outside = self.base / "outside"
+        outside.mkdir()
+        saved = record.read_bytes()
+        moved = outside / record.name
+        record.rename(moved)
+        folder = self.pass_dir()
+        folder.rmdir()
+        os.symlink(str(outside), str(folder), target_is_directory=True)
+        before = os.stat(moved)
+
+        rerun = self.check()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("running", rerun.stderr)
+        self.assertNotIn("reused pass", rerun.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), [moved.name])
+        self.assertEqual(moved.read_bytes(), saved)
+        after = os.stat(moved)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+    # @mara verifies REQ-CACHE-PASS
+    def test_regular_file_cache_path_cannot_suppress_task(self):
+        folder = self.pass_dir()
+        folder.write_text("not a directory\n")
+        before = folder.read_bytes()
+        ran = self.check()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("running", ran.stderr)
+        self.assertEqual(self.runs(), 1)
+        self.assertTrue(folder.is_file() and not folder.is_symlink())
+        self.assertEqual(folder.read_bytes(), before)
