@@ -142,3 +142,34 @@ fn restore(signals: dev.process.Signals, common: str, root: str, outputs: Vec<Ou
     if stopped is .Some(signal) { fail dev.process.Stopped { signal } }
     complete
 }
+
+/// Whether `dev` can create a file in `folder`, or create the folder first.
+fn can_write_in(folder: str) -> bool needs { std.sys.Fs, dev.process.Libc } {
+    let path = folder.clone()
+    loop {
+        if (try std.sys.Fs.lstat(path)) is .Ok(_) { return dev.process.is_writable_dir(path) }
+        let .Ok(up) = (try std.path.parent(path)) else { return false }
+        if up == path { return false }
+        path = up
+    }
+}
+
+/// Whether `restore` would succeed now, without a change to anything. Keep the two in step. `.Some(true)`
+/// says that every file is current, and `.None` that the task has to run.
+// @mara implements REQ-VERIFY-PLAN
+fn can_restore(common: str, root: str, outputs: Vec<Output>) -> Option<bool> needs { std.sys.Fs, dev.process.Libc } {
+    if outputs.is_empty() { return .Some(true) }
+    let .Some(dir) = private_dir(common, OUTPUTS_DIR, false) else { return .None }
+    let current = true
+    for output in outputs {
+        if !dev.extension.clear_output(root, output.path) { return .None }
+        let target = std.path.join(root, output.path)
+        if is_current(target, output) { continue }
+        current = false
+        let copy: Option<(str, std.sys.Stat)> = try content_at(std.path.OsPath.from_str(std.path.join(dir, output.hash)), .ReadNonBlockNoFollow)
+        let .Some((hash, _)) = copy else { return .None }
+        let .Ok(folder) = (try std.path.parent(target)) else { return .None }
+        if hash != output.hash || !can_write_in(folder) { return .None }
+    }
+    .Some(current)
+}

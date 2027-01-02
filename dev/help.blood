@@ -17,7 +17,7 @@ pub fn general(docs: str) -> str {
       dev exec [--exclusive] COMMAND [ARGUMENT...]
       dev list [--json]
       dev status [--json]
-      dev verify [--full] [--plan [--json]]
+      dev verify [--full] [--fresh] [--plan [--json]]
       dev setup
       dev cleanup
       dev doctor
@@ -129,16 +129,18 @@ pub fn verify() -> str {
     the selected tasks together, so each shared prerequisite runs once, and a failed task fails
     verification and prevents its dependents from starting.
 
-    Usage: dev verify [--full] [--plan [--json]]
+    Usage: dev verify [--full] [--fresh] [--plan [--json]]
 
       --full   Also run the tasks in [verify].additional
-      --plan   Print the steps that verification would run, and start none of them
+      --fresh  Run every selected task and prerequisite, even if a stored pass matches
+      --plan   Print the steps of the verification and what the cache would do, and start none of them
       --json   Print the plan as JSON with --plan
 
     Examples:
       dev verify
       dev verify --full
       dev verify --plan
+      dev verify --full --fresh
       dev verify --full --plan --json
     """
 }

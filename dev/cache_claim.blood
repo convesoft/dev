@@ -90,3 +90,11 @@ pub fn Claim.end(c: Claim) needs { std.sys.Fs, dev.process.Libc } {
     std.sys.Fs.remove(c.path) ?? ()
     dev.process.close(c.file)
 }
+
+/// Whether `claim` could enter a call for `root`, for a plan that must not do so.
+// @mara implements REQ-VERIFY-PLAN
+fn can_claim(root: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, dev.process.Libc } {
+    let git: Option<str> = try dev.checkout.path_of(root, "--git-dir")
+    let .Some(own) = git else { return false }
+    own.starts_with("/") && can_write_in(std.path.join(own, CLAIMS_DIR))
+}

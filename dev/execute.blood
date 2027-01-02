@@ -179,6 +179,22 @@ fn share(signals: dev.process.Signals, step: dev.plan.Step, argv: Vec<str>, plac
     Share { ticket: .None, env, is_queued: true, scope }
 }
 
+/// How the only command of `step` would start, for a plan. It takes no slot and waits for nothing.
+// @mara implements REQ-VERIFY-PLAN
+pub fn start_of(step: dev.plan.Step) -> dev.process.Start needs { std.sys.Env, std.sys.Fs, dev.process.Libc } {
+    let given = at_once()
+    if !(step.weight is .Light | .LongRunning) && dev.queue.holder().is_none() {
+        let machine = try dev.machine.load()
+        if machine is .Ok(.Some(settings)) {
+            given.env = settings.env.clone()
+            given.is_queued = true
+        }
+    }
+    let start = dev.process.Start { argv: step.commands[0].words.clone(), env: environment_with(environment(step.env, step.cwd), step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
+    given.release()
+    start
+}
+
 /// The PATH that the variables `task` of a task or those of the machine set. That of the task wins.
 fn path_of(task: Vec<dev.config.Variable>, machine: Vec<dev.config.Variable>) -> Option<str> {
     let own = declared_path(task)
@@ -354,10 +370,10 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                         }
                         continue
                     }
-                    .Miss { pending: run } => {
+                    .Miss { why, pending: run } => {
                         pending = run
                         announced = true
-                        if report_cache(signals, step, place, "running") is .Some(signal) {
+                        if report_cache(signals, step, place, "running, because $why") is .Some(signal) {
                             given.release()
                             return (ended_by(dev.process.stopped_early(signal), false), .None)
                         }
@@ -532,6 +548,21 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
     if working.len() > 1 { return dev.parallel.run(signals, steps) }
     let told = dev.scope.Told.nothing()
     run_step(signals, working[0], mut told).status
+}
+
+/// What a run of `steps` would do with each now. Fails with the status for `dev` after a signal, and Ctrl-C
+/// also ends the script that called `dev`.
+// @mara implements REQ-SIGNALS
+// @mara implements REQ-VERIFY-PLAN
+pub fn outlooks(steps: Vec<dev.plan.Step>) -> Vec<dev.cache.Outlook> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs, Stopped } {
+    let signals = dev.process.watch()?
+    defer { dev.process.unwatch(signals) }
+    dev.cache.outlooks(signals, steps) catch {
+        dev.process.Stopped { signal } => {
+            if dev.process.is_interrupt(signal) { dev.process.interrupt(signals) }
+            fail Stopped { status: 128 + signal.to_u8() }
+        }
+    }
 }
 
 /// Runs `steps` in order up to the first failure, returning the failing command's exit status.

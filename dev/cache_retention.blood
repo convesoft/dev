@@ -20,6 +20,8 @@ const SWEEP_EVERY_NS: i64 = 86_400_000_000_000
 /// A sparse file can claim any size, and the sum must not overflow. So 16 TiB is the most that counts.
 const MAX_FILE_BYTES: u64 = 17_592_186_044_416
 
+fn counted(len: u64) -> u64 { std.num.min(len, MAX_FILE_BYTES) }
+
 /// The file in the Git common directory whose time tells when the last look was.
 const SWEPT: str = "dev-cache-swept"
 
@@ -46,7 +48,7 @@ fn held(dir: str, now: i64) -> Vec<Held> needs { std.sys.Fs } {
     for item in std.sys.Fs.list(dir) ?? [] {
         let path = std.path.join(dir, item.name)
         let .Ok(stat) = (try std.sys.Fs.lstat(path)) else { continue }
-        if stat.kind == .File { found.push(Held { name: item.name.clone(), path, len: std.num.min(stat.len, MAX_FILE_BYTES), idle: age(now, stat.modified.ns) }) }
+        if stat.kind == .File { found.push(Held { name: item.name.clone(), path, len: counted(stat.len), idle: age(now, stat.modified.ns) }) }
     }
     found
 }
@@ -75,9 +77,7 @@ fn sweep(common: str, limit: u64, now: i64) needs { std.sys.Fs } {
     let records = held(records_at, now)
     // Checks alone leave no directory of copies.
     let copies = if private_dir(common, OUTPUTS_DIR, false) is .Some(dir) { held(dir, now) } else { [] }
-    let both = records.clone()
-    for copy in copies { both.push(copy.clone()) }
-    let size = total(both)
+    let size = total(records) + total(copies)
     let mark = std.path.join(common, SWEPT)
     let last = if time_of(mark) is .Some(then) { age(now, then) } else { std.i64.MAX }
     if size <= limit && last < SWEEP_EVERY_NS { return }

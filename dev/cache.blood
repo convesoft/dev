@@ -133,30 +133,66 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
 
 /// A miss carries what we need to check the inputs again after the command returns.
 struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, claim: Option<Claim>, began: u64 }
-enum Lookup { Bypass, Hit { origin: str, restored: u64 }, Miss { pending: Option<Pending> } }
+/// `why` is the reason why the task runs, for the user. It names no file, argument or value.
+enum Lookup { Bypass, Hit { origin: str, restored: u64 }, Miss { why: str, pending: Option<Pending> } }
 
-/// A hit has every promised file in place already, so that the steps that need it can start.
+const NO_PASS: str = "no stored pass has these inputs"
+const NO_CLAIM: str = "its promised files cannot be tracked"
+const NO_COPY: str = "a promised file could not be restored"
+
+/// Where a pass of a task would be. `Off` tells why this call or task never reuses one, and `Unknown` why
+/// it has no key.
+enum Place { Off { why: str }, Unknown { why: str }, Known { common: str, key: str, origin: str } }
+
+/// Why `step` runs whatever its inputs are, as far as that shows without asking its extension.
+// @mara implements REQ-CACHE-PASS
+fn excluded(step: dev.plan.Step) -> Option<str> needs { std.sys.Env } {
+    if step.task is "clean" | "publish" { return .Some("a task of this name always runs") }
+    if !trusted() { return .Some("reuse is off for this call") }
+    .None
+}
+
+/// A plan and a run both ask here, so that they agree. It changes nothing.
+// @mara enforces ADR-ONE-PLANNER
+fn locate_pass(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Place needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
+    if excluded(step) is .Some(why) { return .Off { why } }
+    let .Ok(origin) = (try dev.history.head(step.root)) else { return .Off { why: "the checkout has no commit" } }
+    let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
+    let .Some(common) = directory else { return .Off { why: "the Git directory is unknown" } }
+    if !common.starts_with("/") { return .Off { why: "the Git directory is unknown" } }
+    let .Some(id) = key(step, start, inputs) else { return .Unknown { why: "an input is missing or cannot be read" } }
+    .Known { common, key: id, origin }
+}
+
+/// The pass of `key`, if it holds exactly the promised files. Only the description says where files go,
+/// never the record.
+fn matching(common: str, key: str, inputs: dev.extension.Inputs) -> Option<Pass> needs { std.sys.Fs } {
+    let .Some(pass) = read_pass(common, key) else { return .None }
+    if [output.path.clone() for output in pass.outputs] != promised(inputs) { return .None }
+    .Some(pass)
+}
+
+/// A hit has every promised file in place already, so that the steps that need it can start. A `fresh`
+/// step is always a miss, and its pass replaces the stored one.
 // @mara implements REQ-CACHE-PASS
 // @mara implements REQ-CACHE-RESTORE
 fn lookup(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs, claim: Option<Claim>) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.Stopped } {
-    if step.task is "clean" | "publish" { return .Bypass }
-    if !trusted() { return .Bypass }
-    let .Ok(origin) = (try dev.history.head(step.root)) else { return .Bypass }
-    let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
-    let .Some(common) = directory else { return .Bypass }
-    if !common.starts_with("/") { return .Bypass }
-    if !inputs.outputs.is_empty() && claim.is_none() { return .Miss { pending: .None } }
-    let .Some(id) = key(step, start, inputs) else { return .Miss { pending: .None } }
-    if read_pass(common, id) is .Some(pass) {
-        // Only the description says where files go, never the record.
-        let same = [output.path.clone() for output in pass.outputs] == promised(inputs)
-        if same && restore(signals, common, step.root, pass.outputs)? {
+    let (common, id, origin) = match locate_pass(step, start, inputs) {
+        .Off { .. } => return .Bypass,
+        .Unknown { why } => return .Miss { why: if step.fresh { FRESH } else { why.clone() }, pending: .None },
+        .Known { common, key: found, origin } => (common.clone(), found.clone(), origin.clone()),
+    }
+    if !inputs.outputs.is_empty() && claim.is_none() { return .Miss { why: NO_CLAIM, pending: .None } }
+    let why = if step.fresh { FRESH } else { NO_PASS }
+    if !step.fresh && matching(common, id, inputs) is .Some(pass) {
+        why = NO_COPY
+        if restore(signals, common, step.root, pass.outputs)? {
             // This renews its time. A cleanup can have removed it meanwhile, and then it stays away.
             if time_of(record_path(common, id)).is_some() && store_pass(common, pass) { tidy(common, id) }
             return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() }
         }
     }
-    .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), claim: claim.clone(), began: std.perf.now_ns() }) }
+    .Miss { why, pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), claim: claim.clone(), began: std.perf.now_ns() }) }
 }
 
 /// Copies the promised files before it checks the inputs again, so that the copies belong to them.

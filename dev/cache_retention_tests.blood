@@ -1,0 +1,21 @@
+namespace dev.cache
+
+// A file system such as ext4 refuses files of such a size, so no test with real files covers it there.
+// @mara verifies REQ-CACHE-RETENTION
+test "the sum of impossible file sizes does not overflow" {
+    let files: Vec<Held> = []
+    for _ in 0..1000 { files.push(Held { name: "a", path: "a", len: counted(std.u64.MAX), idle: 0 }) }
+    assert total(files) == 1000 * MAX_FILE_BYTES
+    assert counted(5) == 5
+}
+
+// @mara verifies REQ-CACHE-RETENTION
+test "an impossible or future time counts as old, unless the clocks differ only a little" {
+    let now: i64 = 1_800_000_000_000_000_000
+    assert age(now, now - 5) == 5
+    assert age(now, now + IN_USE_NS) == 0
+    assert age(now, now + IN_USE_NS + 1) == std.i64.MAX
+    assert age(now, -1) == std.i64.MAX
+    assert age(-1, now) == std.i64.MAX
+    assert age(0, std.i64.MAX) == std.i64.MAX
+}

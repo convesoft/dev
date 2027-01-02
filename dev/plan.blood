@@ -14,6 +14,8 @@ pub struct Step {
     pub variant: Option<str>,
     pub extension: Option<str> = .None,
     pub describe: bool = false,
+    /// Run it even if a stored pass matches.
+    pub fresh: bool = false,
     pub commands: Vec<dev.config.Command>,
     pub env: Vec<dev.config.Variable>,
     pub root: str,

@@ -284,6 +284,32 @@ Verification requires a nonempty `checks` list. Reject invalid references in eit
 
 `dev verify --plan` and `dev verify --full --plan` show the same steps as execution and run none. Add `--json` to either plan to see the dependency graph.
 
+The plan also shows what the cache would do with each step now. A plan and a run find a pass in the same way. A plan asks the input helper of an extension task, which changes nothing, and writes nothing itself.
+
+| `cache` | Meaning |
+| --- | --- |
+| `reuse` | A stored pass matches. Show the commit of the original run. |
+| `run` | The task runs. Give the reason: unknown inputs, a missing input, no pass for these inputs, a promised file that cannot be restored, reuse turned off, or `--fresh`. |
+| `later` | A prerequisite runs or restores files first, which can change the inputs. Name that step. |
+
+The state can change after the plan, so a run decides again and gives its own reason. Reasons never contain arguments, file contents or values of variables.
+
+---
+
+<a id="01MBB8FY2RC24BP19M6GQ3VT9N"></a>
+
+### Run all selected checks again on request
+
+| Type | Requirement |
+| --- | --- |
+| ID | REQ-VERIFY-FRESH |
+| Status | Accepted |
+| Enforcement | Behavioral |
+| Contributes to | [GOAL-INSPECTABLE](product.mara.md#01MAT5N01P7JXDRD7YVDRWR5Y2) |
+| Derives from | [REQ-VERIFY-PLAN](#01MB9GH6CPQ97KF9517YQ99FF1) |
+
+With `--fresh`, `dev verify` runs every selected task and prerequisite, even if a stored pass matches. A success replaces the stored pass, so a later call without the flag can reuse it. `--fresh` does not change which tasks run, and `--full` does not change whether they are reused. A `dev` that a task calls itself decides on its own.
+
 ## Decisions
 
 ---

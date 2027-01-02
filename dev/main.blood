@@ -201,9 +201,10 @@ pub fn main() -> u8 {
                 .HookSetup { undo, dry_run } => if undo { dev.hook.uninstall(dry_run)? } else { dev.hook.install(dry_run)? },
                 // @mara implements REQ-VERIFY
                 // @mara implements REQ-VERIFY-PLAN
-                .Verify { full, plan, json } => {
-                    let steps = dev.plan.verify(workspace()?, full)?
-                    if plan { show(if json { dev.preview.json(steps) } else { dev.preview.text(steps) }) }
+                // @mara implements REQ-VERIFY-FRESH
+                .Verify { full, fresh, plan, json } => {
+                    let steps = [dev.plan.Step { fresh, ..step.clone() } for step in dev.plan.verify(workspace()?, full)?]
+                    if plan { show(dev.preview.verification(steps, dev.execute.outlooks(steps)?, json)) }
                     else { dev.execute.run(steps)? }
                 },
                 .Plan { call, json } => {

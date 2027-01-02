@@ -15,7 +15,7 @@ pub struct Call { pub task: str, pub variants: Vec<str>, pub projects: Vec<str>,
 /// `undo` is `dev cleanup`. `Verify` selects the verification set and, with `plan`, only prints its
 /// steps, as JSON when `json` is set.
 @derive(std.Eq, std.Show)
-pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Verify { full: bool, plan: bool, json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
+pub enum Request { Help { topic: Option<str> }, HelpTask { task: str, projects: Vec<str>, root: bool }, Version, List { json: bool }, Status { json: bool }, Verify { full: bool, fresh: bool, plan: bool, json: bool }, Exec { words: Vec<str>, exclusive: bool }, Setup { undo: bool }, Doctor, ReleasePlan { want: dev.version.Want, json: bool, projects: Vec<str>, root: bool }, ReleaseApply { want: dev.version.Want, dry_run: bool, projects: Vec<str>, root: bool }, ReleasePublish { args: Vec<str>, dry_run: bool, projects: Vec<str>, root: bool }, Hook { agent: str }, HookSetup { undo: bool, dry_run: bool }, Run { call: Call }, Plan { call: Call, json: bool } }
 
 /// The command line is wrong. `message` says how to write it.
 pub struct Usage { pub message: str }
@@ -126,18 +126,22 @@ pub fn parse(words: Vec<str>) -> Request fails { Usage } {
     fail Usage { message: "list accepts only --json. Call: dev list --json" }
 }
 
-/// Reads the words of `dev verify`. It accepts only --full, --plan and --json, in any order, each
+/// Reads the words of `dev verify`. It accepts only --full, --fresh, --plan and --json, in any order, each
 /// once; --json needs --plan.
 // @mara implements REQ-VERIFY
 // @mara implements REQ-VERIFY-PLAN
 fn parse_verify(words: Vec<str>) -> Request fails { Usage } {
     let full = false
+    let fresh = false
     let plan = false
     let json = false
     for word in words[1..words.len()] {
         if word == "--full" {
             if full { fail Usage { message: "verify accepts --full only once. Call: dev verify --full" } }
             full = true
+        } else if word == "--fresh" {
+            if fresh { fail Usage { message: "verify accepts --fresh only once. Call: dev verify --fresh" } }
+            fresh = true
         } else if word == "--plan" {
             if plan { fail Usage { message: "verify accepts --plan only once. Call: dev verify --plan" } }
             plan = true
@@ -145,13 +149,13 @@ fn parse_verify(words: Vec<str>) -> Request fails { Usage } {
             if json { fail Usage { message: "verify accepts --json only once. Call: dev verify --plan --json" } }
             json = true
         } else {
-            fail Usage { message: "verify does not accept ${to_shell([word.clone()])}. It accepts only --full, --plan and --json, for example: dev verify --plan" }
+            fail Usage { message: "verify does not accept ${to_shell([word.clone()])}. It accepts only --full, --fresh, --plan and --json, for example: dev verify --plan" }
         }
     }
     if json && !plan {
         fail Usage { message: "verify needs --plan with --json. Call: dev verify --plan --json" }
     }
-    .Verify { full, plan, json }
+    .Verify { full, fresh, plan, json }
 }
 
 /// Reads the words of `dev exec`. The first word that is no flag, or the one after `--`, starts the
