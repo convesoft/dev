@@ -226,7 +226,7 @@ class MergeQueueTest(QueuedMergeTest):
                 self.end(lead)
                 results = [self.end(call, code) for call, code in zip(calls, wanted)]
                 wrong, fine = results if name == "bad" else reversed(results)
-                self.assertIn("so each is checked alone", results[0][1])
+                self.assertIn("so each is checked alone" if name == "bad" else "waits until the earlier commits have a result", results[0][1])
                 self.assertIn(words, wrong[1])
                 self.assertEqual((wrong[0], fine[0]), ("", self.published(self.tip())))
                 self.assertNotIn("it is bad", fine[1])

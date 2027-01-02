@@ -158,7 +158,7 @@ pub fn merge() -> str {
 
     Calls from all worktrees of a clone wait for one another. The first one checks and publishes all
     commits that wait together, and others can join until its first check with a slot starts. If that
-    fails, each is checked alone. dev status shows them.
+    fails, it is split until the bad one is found. dev status shows them.
 
     HEAD must be one commit on top of the branch, and the working tree must be clean. dev.toml names the
     branch, and its [verify] section the checks:

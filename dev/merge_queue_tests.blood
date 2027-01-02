@@ -18,9 +18,9 @@ test "a line that is not complete does not count and hides no later one" {
 }
 
 // @mara verifies REQ-MERGE-QUEUE
-test "a batch has only open tickets for the same branch that need not be alone" {
+test "a batch has only open tickets for the same branch in the same group" {
     let own = ticket(1, "t", "")?
-    let alone = ticket(3, "t", "{\"kind\":\"taken\",\"value\":\"1-1\"}\n{\"kind\":\"alone\",\"value\":\"\"}\n")?
+    let alone = ticket(3, "t", "{\"kind\":\"taken\",\"value\":\"1-1\"}\n{\"kind\":\"group\",\"value\":\"c/1\"}\n")?
     assert alone.taker == .None
     let all: Vec<Entry> = [own.clone(), ticket(2, "other", "")?, alone.clone(), ticket(4, "t", "{\"kind\":\"contained\",\"value\":\"\"}\n")?, ticket(5, "t", "")?]
     assert [entry.sequence for entry in partners(all, own)] == [5]
@@ -44,7 +44,7 @@ test "a turn comes with what the publisher wrote before it left" {
         let (one, two) = (first.name.clone(), second.name.clone())
         let early: Option<Option<Entry>> = try turn(dir, two)
         let batch: Vec<Entry> = take(dir, one, [two.clone()], 0) ?? []
-        for (kind, value) in [("candidate", "abc"), ("alone", "")] { tell(dir, [two.clone()], Event { kind: kind.clone(), value: value.clone() }) ?? () }
+        for (kind, value) in [("candidate", "abc"), ("group", "c/1")] { tell(dir, [two.clone()], Event { kind: kind.clone(), value: value.clone() }) ?? () }
         let _ = leave(dir, first)
         let now: Option<Option<Entry>> = try turn(dir, two)
         tell(dir, [two.clone()], event_of(.Failed { why: "no" })) ?? ()
@@ -52,7 +52,7 @@ test "a turn comes with what the publisher wrote before it left" {
         let last = leave(dir, second)
         assert early == .Some(.None)
         assert batch.len() == 2
-        assert now is .Some(.Some(entry)) && entry.is_alone && entry.candidates == ["abc"] && entry.taker.is_none()
+        assert now is .Some(.Some(entry)) && entry.group == "c/1" && entry.candidates == ["abc"] && entry.taker.is_none()
         // With an answer, it is nobody's turn.
         assert after == .Some(.None)
         assert last is .Some(entry) && entry.answer == .Some(.Failed { why: "no" })

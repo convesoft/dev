@@ -5,8 +5,9 @@ namespace dev.merge
 pub struct Refused { pub message: str }
 
 /// How a merge or one attempt at it ended. `Again` means that the branch moved before the update. After
-/// `Rejected`, the candidate cannot be merged, or a check failed. An `Answer` holds for every commit in it.
-enum End { Answer { answer: dev.merge_queue.Answer }, Status { status: u8 }, Rejected { status: u8 }, Again, Signal { signal: i32, is_interrupt: bool } }
+/// `Rejected`, the candidate was checked and did not pass. `Unfit` names a commit that cannot be a part of it. A `Status`
+/// says nothing about the commits, because something around them failed. An `Answer` holds for every commit in it.
+enum End { Answer { answer: dev.merge_queue.Answer }, Status { status: u8 }, Rejected { status: u8 }, Unfit { commit: str }, Again, Signal { signal: i32, is_interrupt: bool } }
 
 /// Names the ticket of the merge that runs a command, for the calls below that command.
 const TICKET: str = "DEV_MERGE"
@@ -57,7 +58,7 @@ fn call(signals: dev.process.Signals, dir: str, ticket: str, words: [str]) -> Op
     // A command can handle the signal and succeed, but the merge still ends.
     if outcome.stopped_by is .Some(signal) { return .Some(.Signal { signal, is_interrupt: dev.process.is_interrupt(signal) }) }
     let status = dev.process.status_of(outcome)
-    if status == 0 { .None } else { .Some(.Status { status }) }
+    if status == 0 { .None } else { .Some(.Rejected { status }) }
 }
 
 /// Where candidates live: on disk, outside every checkout. Many tools skip what is below `.git`.
@@ -132,10 +133,14 @@ fn check(signals: dev.process.Signals, dir: str, ticket: str, commit: str, remot
     // Before setup, there is nothing to clean up.
     if dev.process.arrived(signals) is .Some(got) { return .Some(.Signal { signal: got.signal, is_interrupt: dev.process.is_interrupt(got.signal) }) }
     let end: Option<End> = if has_setup { call(signals, dir, ticket, ["setup"]) } else { .None }
+    if end is .Some(.Rejected { status }) {
+        say("dev setup failed for the merge candidate, so nothing was checked")
+        end = .Some(.Status { status })
+    }
     if end.is_none() { end = call(signals, dir, ticket, ["verify"]) }
     if end.is_none() && !dev.merge_candidate.is_unchanged(dir, commit) {
         say("a check changed a tracked file or the commit in the merge candidate, so what passed is not what would be published")
-        end = .Some(.Status { status: 1 })
+        end = .Some(.Rejected { status: 1 })
     }
     if has_cleanup {
         // Also after a failure or a signal, because setup can have started something outside the checkout.
@@ -149,7 +154,7 @@ fn check(signals: dev.process.Signals, dir: str, ticket: str, commit: str, remot
 
 fn refused(message: str) -> Option<End> needs { std.sys.Stdio } {
     say("the merge candidate cannot be checked: $message")
-    .Some(.Status { status: 2 })
+    .Some(.Rejected { status: 2 })
 }
 
 /// Marks `dir` as used by this process, so that no other one removes the candidate there.
@@ -204,7 +209,11 @@ fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, base: 
     let built = dev.merge_candidate.build(.Some(signals.clone()), remote.root, dir, base, commits) catch {
         dev.merge_candidate.Refused { message } => {
             say(message)
-            return .Rejected { status: 1 }
+            return .Status { status: 1 }
+        },
+        dev.merge_candidate.Unfit { commit, message } => {
+            say(message)
+            return .Unfit { commit }
         },
         _ => ?,
     }
@@ -213,7 +222,7 @@ fn attempt(signals: dev.process.Signals, remote: dev.merge_remote.Remote, base: 
     let ticket = if batch.is_empty() { "" } else { std.path.join(queue, batch[0]) }
     let ended = check(signals, dir, ticket, candidate.commit, remote, plan)
     dev.merge_candidate.remove(remote.root, dir) catch { dev.merge_candidate.Refused { message } => say(message) }
-    if ended is .Some(end) { return if end is .Status { status } { .Rejected { status } } else { end } }
+    if ended is .Some(end) { return end }
     if plan { return .Status { status: 0 } }
     // Without this note, a call that takes over knows only that the branch contains its commit.
     dev.merge_queue.tell(queue, batch, dev.merge_queue.Event { kind: "candidate", value: candidate.commit.clone() }) catch { dev.queue.Unavailable { why } => say("$why") }
@@ -241,14 +250,19 @@ fn newest(signals: dev.process.Signals, remote: dev.merge_remote.Remote) -> str 
 
 /// Publishes for the queue in `queue`, where `name` is the first ticket: its commit, and those of others
 /// that wait for the same branch. Returns what became of its own.
+///
+/// A commit that does not fit to the earlier ones waits until they have a result. A batch that does not pass
+/// is split, and after that, commits of other groups and later ones stay out.
 // @mara implements REQ-MERGE-QUEUE
+// @mara implements REQ-MERGE-FAILURE
 // @mara implements REQ-MERGE-BATCH
 // @mara implements REQ-MERGE-RECOVERY
 fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, name: str) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped, dev.queue.Unavailable } {
     sweep(remote.root)?
     // Empty while the batch has to be made, also again.
-    let batch: Vec<str> = []
+    let batch: Vec<dev.merge_queue.Entry> = []
     let commits: Vec<str> = []
+    let unfit: Vec<str> = []
     let moves: u64 = 0
     while moves < ATTEMPTS {
         let base = newest(signals, remote)?
@@ -269,22 +283,22 @@ fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: st
             for other in dev.merge_queue.partners(entries, own) {
                 // One that is merged, or that Git cannot find, learns this on its own turn.
                 let is_merged = dev.merge_remote.contains(signals, remote, base, other.submission.commit) catch { dev.merge_remote.Failed { .. } => true, _ => ? }
-                if !is_merged { names.push(other.name.clone()) }
+                if !is_merged && !unfit.contains(other.submission.commit) { names.push(other.name.clone()) }
             }
             commits = []
-            for entry in dev.merge_queue.take(queue, name, names, seen)? {
-                batch.push(entry.name.clone())
+            batch = dev.merge_queue.take(queue, name, names, seen)?
+            for entry in batch {
                 if !commits.contains(entry.submission.commit) { commits.push(entry.submission.commit.clone()) }
             }
         }
-        let end = attempt(signals, remote, base, commits, false, queue, batch)?
+        let end = attempt(signals, remote, base, commits, false, queue, [entry.name.clone() for entry in batch])?
         match end {
             .Again => {
                 moves += 1
                 say("${remote.branch} of ${remote.name} moved, so the merge starts again")
             }
             .Answer { answer } => {
-                let others = batch.filter { other => other != name }
+                let others = names_beside(batch, name)
                 if !others.is_empty() {
                     dev.merge_queue.tell(queue, others, dev.merge_queue.event_of(answer)) catch { dev.queue.Unavailable { why } => say("cannot tell the other calls the result, so they ask the remote: $why") }
                 }
@@ -292,16 +306,37 @@ fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: st
             }
             .Rejected { status } => {
                 if !own_turn(queue, name)?.is_reopened {
-                    if commits.len() == 1 { return .Status { status } }
-                    say("${commits.len()} commits do not merge or pass together, so each is checked alone")
-                    dev.merge_queue.tell(queue, batch, dev.merge_queue.Event { kind: "alone", value: "" })?
+                    if commits.len() == 1 {
+                        say("${commits[0]} did not pass with ${remote.branch} of ${remote.name} at $base, so it is not published")
+                        return .Status { status }
+                    }
+                    let half = (commits.len() + 1) / 2
+                    say("${commits.len()} commits do not pass together, so ${if commits.len() == 2 { "each is checked alone" } else { "the first $half and the other ${commits.len() - half} are checked apart" }}")
+                    dev.merge_queue.split(queue, batch, commits)?
                 }
                 batch = []
+            }
+            .Unfit { commit } => {
+                // Nothing came before the first one, so the reason is the branch or the commit itself.
+                if commit == commits[0] { return .Status { status: 1 } }
+                say("$commit waits until the earlier commits have a result")
+                unfit.push(commit.clone())
+                batch = []
+            }
+            .Status { .. } => {
+                let others = names_beside(batch, name)
+                let why = "process ${dev.process.Libc.getpid()} in ${remote.root} could not prepare the merge candidate for this commit, and shows why. Nothing was published. Run dev merge again when that is fixed"
+                if !others.is_empty() { dev.merge_queue.tell(queue, others, dev.merge_queue.event_of(.Failed { why }))? }
+                return end
             }
             _ => return end,
         }
     }
     .Again
+}
+
+fn names_beside(batch: Vec<dev.merge_queue.Entry>, name: str) -> Vec<str> {
+    [entry.name.clone() for entry in batch if entry.name != name]
 }
 
 /// The ticket `name` as it is now. It belongs to the publisher, so it is still the first one.
@@ -318,7 +353,7 @@ fn place_of(entries: Vec<dev.merge_queue.Entry>, own: dev.merge_queue.Entry) -> 
     }
     let position: u64 = 1
     for entry in dev.merge_queue.open(entries) { if entry.sequence < own.sequence { position += 1 } }
-    "waiting, position $position in the merge queue${if own.is_alone { ", to check this commit alone" } else { "" }}"
+    "waiting, position $position in the merge queue${if own.group.is_empty() { "" } else { ", after a check of several commits failed" }}"
 }
 
 /// Waits until somebody has an answer for the ticket `name`, or until it is the first one and publishes.
@@ -421,6 +456,7 @@ pub fn run(ws: dev.projects.Workspace, plan: bool) -> u8 needs { std.sys.Env, st
         .Answer { answer } => tell(answer, remote, commit),
         .Status { status } => status,
         .Rejected { status } => status,
+        .Unfit { .. } => 1,
         .Again => {
             say("${remote.branch} of ${remote.name} moved $ATTEMPTS times during the checks, so nothing was published")
             1

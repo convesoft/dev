@@ -29,12 +29,13 @@ struct Event { kind: str, value: str }
 enum Answer { Published { id: str }, Contained, Failed { why: str } }
 
 /// The ticket of a live call. `taker` is the ticket of the call that took it into a batch, `candidates` are
-/// the merge commits that somebody tried to publish with it, and `is_alone` forbids a batch with others.
+/// the merge commits that somebody tried to publish with it, and only tickets with the same `group` form a batch. It is
+/// empty until a batch fails and is split.
 /// The ticket of a publisher also describes its batch: how many tickets it has (`size`), the last one that had
 /// arrived then (`seen`), and whether it `is_closed`, or `is_reopened` and so needs a new candidate. `place` is
 /// the number in the queue for slots that the batch gave up.
 @derive(std.Eq, std.Show)
-struct Entry { name: str, sequence: u64, pid: u64, submission: Submission, since: std.time.Timestamp, taker: Option<str>, candidates: Vec<str>, is_alone: bool, answer: Option<Answer>, size: u64, seen: u64, is_closed: bool, is_reopened: bool, place: Option<u64> }
+struct Entry { name: str, sequence: u64, pid: u64, submission: Submission, since: std.time.Timestamp, taker: Option<str>, candidates: Vec<str>, group: str, answer: Option<Answer>, size: u64, seen: u64, is_closed: bool, is_reopened: bool, place: Option<u64> }
 
 /// One event is small, so a larger file is none of ours.
 const TICKET_MAX: u64 = 1_048_576
@@ -59,16 +60,16 @@ fn decode(text: str, name: str, sequence: u64, pid: u64, since: std.time.Timesta
     if lines.len() < 2 { return .None }
     let first: Option<Submission> = try std.json.decode<Submission>(lines[0])
     let .Some(submission) = first else { return .None }
-    let entry = Entry { name: name.clone(), sequence, pid, submission, since, taker: .None, candidates: [], is_alone: false, answer: .None, size: 0, seen: 0, is_closed: false, is_reopened: false, place: .None }
+    let entry = Entry { name: name.clone(), sequence, pid, submission, since, taker: .None, candidates: [], group: "", answer: .None, size: 0, seen: 0, is_closed: false, is_reopened: false, place: .None }
     for i in 1..lines.len() - 1 {
         let read: Option<Event> = try std.json.decode<Event>(lines[i])
         let .Some(event) = read else { continue }
         match event.kind {
             "taken" => entry.taker = if event.value.is_empty() { .None } else { .Some(event.value.clone()) },
             "candidate" => entry.candidates.push(event.value.clone()),
-            "alone" => {
+            "group" => {
                 entry.taker = .None
-                entry.is_alone = true
+                entry.group = event.value.clone()
             }
             "batch" => {
                 let parts = event.value.split(" ")
@@ -157,8 +158,7 @@ fn open(entries: Vec<Entry>) -> Vec<Entry> { entries.filter { entry => entry.ans
 
 /// The entries that the publisher `own` can take with its own, if the remote lacks them.
 fn partners(entries: Vec<Entry>, own: Entry) -> Vec<Entry> {
-    if own.is_alone { return [] }
-    open(entries).filter { entry => entry.name != own.name && !entry.is_alone && entry.submission.target == own.submission.target }
+    open(entries).filter { entry => entry.name != own.name && entry.group == own.group && entry.submission.target == own.submission.target }
 }
 
 /// Adds `submission` at the end of the queue in `dir`.
@@ -199,6 +199,21 @@ fn tell(dir: str, names: Vec<str>, event: Event) needs { std.sys.Fs, dev.process
     let mutex = dev.queue.lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     for name in names { add(dir, name, event)? }
+}
+
+/// Splits the failed `batch` in two groups, in the order of its `commits`. Later batches stay within a group.
+// @mara implements REQ-MERGE-FAILURE
+fn split(dir: str, batch: Vec<Entry>, commits: Vec<str>) needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let half = (commits.len() + 1) / 2
+    let first = commits.slice(0, half)
+    let mutex = dev.queue.lock(dir)?
+    defer { std.sys.Fs.close_quiet(move mutex) }
+    for entry in batch {
+        let is_first = first.contains(entry.submission.commit)
+        // The size makes the name differ from that of the group before.
+        let group = if is_first { "${first[0]}/$half" } else { "${commits[half]}/${commits.len() - half}" }
+        add(dir, entry.name, Event { kind: "group", value: group })?
+    }
 }
 
 /// The event that gives a submission `answer`.
@@ -259,7 +274,7 @@ fn batch() -> Option<(str, str)> needs { std.sys.Env } {
     let dir = std.path.parent(path) ?? ""
     let base = dev.queue.runtime_dir("merge") ?? ""
     // An old or a wrong value must lead to no other file.
-    if base.is_empty() || (std.path.parent(dir) ?? "") != base { return .None }
+    if base.is_empty() || std.path.normalize(path) != path || (std.path.parent(dir) ?? "") != base { return .None }
     let name = std.path.relative(dir, path)
     if dev.queue.numbers_of(name).is_none() { return .None }
     .Some((dir, name))
