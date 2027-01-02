@@ -25,3 +25,7 @@ Propose REQ-MERGE-BATCH. Preserve REQ-TASK-SLOTS, REQ-QUEUE-FAILURE, and REQ-NEE
 - Ruled out: closing the batch when the slot is granted (a reused check also takes a slot for a moment), keeping the slot while building again (others could use it), and a new place in the queue (arrivals could delay the merge behind every later command).
 - The wait limit for a slot counts anew after each rebuild. Each waiting call has one commit, so this ends.
 - 15 runs of `test_merge_queue` and `test_merge_batch` had no failure.
+
+## ARM64
+
+30 runs of the three merge suites on an Apple M1: one failure, in `test_a_signal_during_the_checks_ends_the_merge`. The test sent Ctrl-C when `git` had written its output, while the shell could still wait for it, and then the shell goes on. Without `dev`, 223 of 1500 such signals were lost, and 0 of 1500 after an `echo` of the shell. The test now waits for that, and passed 60 of 60.
