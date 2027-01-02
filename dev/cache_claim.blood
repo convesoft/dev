@@ -12,7 +12,7 @@ struct Claim { path: str, file: i32, len: u64 }
 /// Whether the call behind the entry at `path` still runs and promises one of `paths`. It marks that
 /// entry, and removes one that nobody holds.
 fn meets(path: str, paths: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let file = std.sys.Fs.open(path, .Read) catch {
+    let file = std.sys.Fs.open(path, .ReadWrite) catch {
         std.sys.IoError { kind: .NotFound, .. } => return false,
         _ => ?,
     }
@@ -30,9 +30,7 @@ fn meets(path: str, paths: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sy
     let theirs: Vec<str> = std.json.decode(first) catch { std.json.Bad { .. } => paths.clone() }
     for other in theirs {
         if !paths.contains(other) { continue }
-        let mark = std.sys.Fs.open(path, .Append)?
-        defer std.sys.Fs.close_quiet(move mark)
-        std.sys.Fs.write_all(mark, std.bytes.of_str("x"))?
+        let _ = std.sys.Fs.write_at(file, std.sys.Fs.stat_fd(file)?.len, std.bytes.of_str("x"))?
         return true
     }
     false
@@ -47,6 +45,8 @@ fn enter(dir: str, paths: Vec<str>) -> Claim needs { std.sys.Fs, dev.process.Lib
         std.sys.Fs.remove(path) ?? ()
         std.sys.Fs.close_quiet(move file)
     }
+    // The umask can have taken away the right to write, which the others need to mark it.
+    std.sys.set_file_mode(file, 0o600)?
     std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
     std.sys.Fs.write_all(file, line)?
     for other in std.sys.Fs.list(dir)? {

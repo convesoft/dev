@@ -69,7 +69,8 @@ pub fn read_pass(common: str, key: str) -> Option<Pass> needs { std.sys.Fs } {
     .Some(pass)
 }
 
-/// Stores a complete pass record atomically. Any fault leaves the task unaffected.
+/// Stores a complete pass record atomically. Any fault leaves the task unaffected. Storing it again after
+/// a reuse renews its time.
 // @mara implements REQ-CACHE-PASS
 pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs, std.sys.ProcSys } {
     if !valid_record(pass, pass.key) { return }
@@ -80,4 +81,5 @@ pub fn store_pass(common: str, pass: Pass) needs { std.sys.Fs, std.sys.ProcSys }
     let before = std.sys.ProcSys.signal(dev.output.SIGXFSZ, dev.output.IGNORE)
     defer { let _ = std.sys.ProcSys.signal(dev.output.SIGXFSZ, before) }
     std.sys.Fs.write_atomic(path, bytes) ?? ()
+    if is_regular(path) is .Some(stat) { sweep(common, MAX_STORE_BYTES, stat.modified.ns) }
 }

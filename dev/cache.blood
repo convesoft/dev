@@ -150,7 +150,10 @@ fn lookup(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.
     if read_pass(common, id) is .Some(pass) {
         // Only the description says where files go, never the record.
         let same = [output.path.clone() for output in pass.outputs] == promised(inputs)
-        if same && restore(signals, common, step.root, pass.outputs)? { return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() } }
+        if same && restore(signals, common, step.root, pass.outputs)? {
+            store_pass(common, pass)
+            return .Hit { origin: pass.origin.clone(), restored: pass.outputs.len() }
+        }
     }
     .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), claim: claim.clone(), began: std.perf.now_ns() }) }
 }

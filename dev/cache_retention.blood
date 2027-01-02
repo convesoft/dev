@@ -1,0 +1,103 @@
+/// Keeps the cache of a clone within a limit. A reader that has a copy open keeps it until the end, and
+/// one that comes too late runs the task, so no lock is needed.
+namespace dev.cache
+
+/// How many bytes the records and copies of a clone may take.
+const MAX_STORE_BYTES: u64 = 2_147_483_648
+
+/// A result that nobody used for this long goes, also below the limit.
+const MAX_IDLE_NS: i64 = 2_592_000_000_000_000
+
+/// A younger file can belong to a call that still writes, or that has not stored its record yet.
+const IN_USE_NS: i64 = 600_000_000_000
+
+/// Below the limit, look for old files once a day.
+const SWEEP_EVERY_NS: i64 = 86_400_000_000_000
+
+/// The file in the Git common directory whose time tells when the last look was.
+const SWEPT: str = "dev-cache-swept"
+
+/// One file of the cache. `used` is when it was written or a record was last reused.
+@derive(std.Show)
+struct Held { name: str, path: str, len: u64, used: i64 }
+
+fn is_regular(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.lstat(path)) else { return .None }
+    if stat.kind == .File { .Some(stat) } else { .None }
+}
+
+/// The files of `dir`, the longest unused first. Nothing else there belongs to the cache.
+fn held(dir: str) -> Vec<Held> needs { std.sys.Fs } {
+    let found: Vec<Held> = []
+    for item in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, item.name)
+        if is_regular(path) is .Some(stat) { found.push(Held { name: item.name.clone(), path, len: stat.len, used: stat.modified.ns }) }
+    }
+    found.sort_by_key { file => file.used }
+    found
+}
+
+fn total(files: Vec<Held>) -> u64 {
+    let sum: u64 = 0
+    for file in files { sum += file.len }
+    sum
+}
+
+/// Removes old results until at most `limit` bytes remain, and what interrupted calls left. `now` is the
+/// time of a file that was just written, so that only the clock of the file system counts.
+// @mara implements REQ-CACHE-RETENTION
+fn sweep(common: str, limit: u64, now: i64) needs { std.sys.Fs } {
+    let .Some(records_at) = private_dir(common, RECORDS_DIR, false) else { return }
+    let records = held(records_at)
+    // Checks alone leave no directory of copies.
+    let copies_at = private_dir(common, OUTPUTS_DIR, false)
+    let copies = if copies_at is .Some(dir) { held(dir) } else { [] }
+    let size = total(records) + total(copies)
+    let mark = std.path.join(common, SWEPT)
+    let last = if is_regular(mark) is .Some(stat) { stat.modified.ns } else { 0i64 }
+    if size <= limit && now - last < SWEEP_EVERY_NS { return }
+    std.sys.Fs.write_atomic(mark, []) ?? ()
+
+    // How many of the remaining records need each copy.
+    let needed: std.Map<str, u64> = std.Map.new()
+    let passes: Vec<Option<Pass>> = []
+    for record in records {
+        let key = if record.name.ends_with(".json") { record.name[0..record.name.len() - 5].clone() } else { "" }
+        let pass = read_pass(common, key)
+        if pass is .Some(good) {
+            for output in good.outputs {
+                let count = needed.get(output.hash) ?? 0
+                let _ = needed.insert(output.hash.clone(), count + 1)
+            }
+        }
+        passes.push(pass)
+    }
+    let by_name: std.Map<str, Held> = std.Map.new()
+    for copy in copies {
+        let _ = by_name.insert(copy.name.clone(), copy.clone())
+        if (needed.get(copy.name) ?? 0) == 0 && now - copy.used > IN_USE_NS {
+            std.sys.Fs.remove(copy.path) ?? ()
+            size -= copy.len
+        }
+    }
+    for i in 0..records.len() {
+        let idle = now - records[i].used
+        // The rest is younger still.
+        if idle <= IN_USE_NS { break }
+        if passes[i].is_some() && idle <= MAX_IDLE_NS && size <= limit { continue }
+        // Without its record, nobody looks for a copy.
+        std.sys.Fs.remove(records[i].path) ?? ()
+        size -= records[i].len
+        let .Some(pass) = passes[i].clone() else { continue }
+        for output in pass.outputs {
+            let left = (needed.get(output.hash) ?? 1) - 1
+            let _ = needed.insert(output.hash.clone(), left)
+            if left > 0 { continue }
+            let .Ok(copy) = (try by_name.get(output.hash)) else { continue }
+            // Another call can have just written the same copy for a record that is still to come.
+            if now - copy.used <= IN_USE_NS { continue }
+            std.sys.Fs.remove(copy.path) ?? ()
+            size -= copy.len
+        }
+    }
+}

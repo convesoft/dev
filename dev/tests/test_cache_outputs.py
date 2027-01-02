@@ -224,10 +224,15 @@ if mode == "one" and not gate.exists():
     gate.touch()
 """)
         one, two = {**self.env, "MODE": "one"}, {**self.env, "MODE": "two"}
-        for name, other in (("caching", two), ("opted out", {**two, "DEV_CACHE": "0"})):
+        # The last mask takes the right to write from the owner, which must not prevent the mark.
+        for name, other, mask in (("caching", two, 0o022), ("opted out", {**two, "DEV_CACHE": "0"}, 0o022), ("mask", two, 0o200)):
             with self.subTest(name):
                 gate.unlink(missing_ok=True)
-                slow = self.start(MODE="one")
+                usual = os.umask(mask)
+                try:
+                    slow = self.start(MODE="one")
+                finally:
+                    os.umask(usual)
                 self.wait_until(gate.exists, slow)
                 self.ran(env=other)
                 gate.unlink()
