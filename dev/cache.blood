@@ -98,7 +98,7 @@ fn key(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inpu
 
 /// A miss carries what we need to check the inputs again after the command returns.
 struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Inputs, began: u64 }
-enum Lookup { Bypass, Hit { origin: str }, Miss { pending: Pending } }
+enum Lookup { Bypass, Hit { origin: str }, Miss { pending: Option<Pending> } }
 
 // @mara implements REQ-CACHE-PASS
 fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.Inputs) -> Lookup needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } {
@@ -108,9 +108,9 @@ fn lookup(step: dev.plan.Step, start: dev.process.Start, inputs: dev.extension.I
     let directory: Option<str> = try dev.checkout.path_of(step.root, "--git-common-dir")
     let .Some(common) = directory else { return .Bypass }
     if !common.starts_with("/") { return .Bypass }
-    let .Some(id) = key(step, start, inputs) else { return .Bypass }
+    let .Some(id) = key(step, start, inputs) else { return .Miss { pending: .None } }
     if read_pass(common, id) is .Some(pass) { return .Hit { origin: pass.origin.clone() } }
-    .Miss { pending: Pending { common, key: id, origin, inputs: inputs.clone(), began: std.perf.now_ns() } }
+    .Miss { pending: .Some(Pending { common, key: id, origin, inputs: inputs.clone(), began: std.perf.now_ns() }) }
 }
 
 // @mara implements REQ-CACHE-PASS

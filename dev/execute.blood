@@ -307,6 +307,7 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
         }
         let start = dev.process.Start { argv: command.words.clone(), env: environment_with(env, step, given), path: path_of(step.env, given.env), cwd: step.cwd.clone() }
         let pending: Option<dev.cache.Pending> = .None
+        let announced = false
         // @mara implements REQ-EXTENSION-INPUTS
         // @mara implements REQ-CACHE-PASS
         if first && step.describe {
@@ -334,13 +335,14 @@ pub fn attempt_quietly(signals: dev.process.Signals, step: dev.plan.Step, env: V
                         continue
                     }
                     .Miss { pending: run } => {
-                        pending = .Some(run)
+                        pending = run
+                        announced = true
                         report_cache(step, place, "running")
                     }
                 }
             }
         }
-        if first && pending.is_none() { if place is .Some(own) { own.say("started") } }
+        if first && !announced { if place is .Some(own) { own.say("started") } }
         let ran = try dev.process.run(signals, start, step.weight is .LongRunning, .None, given.scope, mut told)
         given.release()
         let .Ok(outcome) = ran else {
