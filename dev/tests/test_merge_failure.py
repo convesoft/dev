@@ -114,6 +114,8 @@ class MergeFailureTest(QueuedMergeTest):
         git("push", "-q", "origin", "main", cwd=self.repo)
         paths = [self.worker(name) for name in "abc"]
         lead, *calls = self.queued(self.worker("lead"), *paths)
+        # Its setup is over then, and only the next one shall fail.
+        self.until_checks(1)
         setup.write_text(setup.read_text() + "echo no network >&2\nexit 9\n")
         self.go(*range(1, 12))
         self.end(lead)
