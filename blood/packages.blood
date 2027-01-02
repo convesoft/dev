@@ -140,6 +140,9 @@ priv fn unseen_deps(package: Package, mut seen: Set<str>) -> Vec<str> {
 /// `None` when any part is uncertain.
 // @mara implements REQ-BLOOD-INPUTS
 fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    // Blood gives a local standard library precedence even outside the listed members.
+    let .Err(error) = (try std.sys.Fs.lstat("std/package.blood")) else { return .None }
+    if error.kind != .NotFound { return .None }
     let waiting: Vec<Package> = []
     let seen = Set.new<str>()
     if entry is .Some(name) {

@@ -146,7 +146,7 @@ class BloodExtensionTest(DevTest):
         commit("fixture", cwd=root)
         os.chdir(root)
         env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
-        env.pop("BLOOD_CPU", None)
+        env = {name: value for name, value in env.items() if not name.startswith("BLOOD_")}
         return root, tools, log, env
 
     @staticmethod
@@ -485,4 +485,22 @@ class BloodExtensionTest(DevTest):
             request = self.request(root, words[0], ["dev-blood", *words, "--offline"])
             inputs = self.described(*self.helper(root, tools, env, request))
             self.assertIn("blood package semver", " ".join(inputs["tools"]))
+        self.assertEqual(self.actions(log), [])
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_native_overrides_and_local_standard_library_cannot_share_a_default_pass(self):
+        root, tools, log, env = self.fixture()
+        request = self.request(root, "build", ["dev-blood", "build", "app.main", "-o", "dist/app"])
+        defaults = self.described(*self.helper(root, tools, env, request))
+        self.assertIn("BLOOD_KEEP_SYMS", defaults["env"])
+        for name, value in (("BLOOD_NATIVE_TARGET", "wasm32-unknown"),
+                            ("BLOOD_PGO_USE", "missing.profdata"),
+                            ("BLOOD_UNKNOWN_SETTING", "1")):
+            with self.subTest(setting=name):
+                reply, _ = self.helper(root, tools, {**env, name: value}, request)
+                self.assertIsNone(reply["inputs"])
+        write(root / "std/package.blood", 'Package { name: "std" }\n')
+        for argv in (request["argv"], ["dev-blood", "test"], ["dev-blood", "check"]):
+            reply, _ = self.helper(root, tools, env, self.request(root, argv[1], argv))
+            self.assertIsNone(reply["inputs"])
         self.assertEqual(self.actions(log), [])
