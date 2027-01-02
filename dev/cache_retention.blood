@@ -8,32 +8,46 @@ const MAX_STORE_BYTES: u64 = 2_147_483_648
 /// A result that nobody used for this long goes, also below the limit.
 const MAX_IDLE_NS: i64 = 2_592_000_000_000_000
 
-/// A younger file can belong to a call that still writes, or that has not stored its record yet.
+/// A younger file can belong to a call that still writes.
 const IN_USE_NS: i64 = 600_000_000_000
+
+/// A copy without a record can belong to a group that stores its records only at the end.
+const MAX_LOOSE_NS: i64 = 86_400_000_000_000
 
 /// Below the limit, look for old files once a day.
 const SWEEP_EVERY_NS: i64 = 86_400_000_000_000
 
+/// A sparse file can claim any size, and the sum must not overflow. So 16 TiB is the most that counts.
+const MAX_FILE_BYTES: u64 = 17_592_186_044_416
+
 /// The file in the Git common directory whose time tells when the last look was.
 const SWEPT: str = "dev-cache-swept"
 
-/// One file of the cache. `used` is when it was written or a record was last reused.
+/// One file of the cache, and for how long nobody wrote it. A reuse writes its record again.
 @derive(std.Show)
-struct Held { name: str, path: str, len: u64, used: i64 }
+struct Held { name: str, path: str, len: u64, idle: i64 }
 
-fn is_regular(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
-    let .Ok(stat) = (try std.sys.Fs.lstat(path)) else { return .None }
-    if stat.kind == .File { .Some(stat) } else { .None }
+/// The time from `then` to `now`. A time far in the future comes from a clock that was wrong, and would
+/// otherwise protect the file until then, so it counts as the longest possible.
+fn age(now: i64, then: i64) -> i64 {
+    if now < 0 || then < 0 { return std.i64.MAX }
+    if then > now { return if then - now > IN_USE_NS { std.i64.MAX } else { 0 } }
+    now - then
 }
 
-/// The files of `dir`, the longest unused first. Nothing else there belongs to the cache.
-fn held(dir: str) -> Vec<Held> needs { std.sys.Fs } {
+fn time_of(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.lstat(path)) else { return .None }
+    if stat.kind == .File { .Some(stat.modified.ns) } else { .None }
+}
+
+/// The files of `dir`. Nothing else there belongs to the cache.
+fn held(dir: str, now: i64) -> Vec<Held> needs { std.sys.Fs } {
     let found: Vec<Held> = []
     for item in std.sys.Fs.list(dir) ?? [] {
         let path = std.path.join(dir, item.name)
-        if is_regular(path) is .Some(stat) { found.push(Held { name: item.name.clone(), path, len: stat.len, used: stat.modified.ns }) }
+        let .Ok(stat) = (try std.sys.Fs.lstat(path)) else { continue }
+        if stat.kind == .File { found.push(Held { name: item.name.clone(), path, len: std.num.min(stat.len, MAX_FILE_BYTES), idle: age(now, stat.modified.ns) }) }
     }
-    found.sort_by_key { file => file.used }
     found
 }
 
@@ -43,20 +57,32 @@ fn total(files: Vec<Held>) -> u64 {
     sum
 }
 
+/// Removes `file` and takes it off `size`. Returns whether it is gone, also if another call was faster.
+fn drop_file(file: Held, mut size: u64) -> bool needs { std.sys.Fs } {
+    let gone = match try std.sys.Fs.remove(file.path) {
+        .Ok(_) => true,
+        .Err(why) => why.kind is .NotFound,
+    }
+    if gone { size -= file.len }
+    gone
+}
+
 /// Removes old results until at most `limit` bytes remain, and what interrupted calls left. `now` is the
 /// time of a file that was just written, so that only the clock of the file system counts.
 // @mara implements REQ-CACHE-RETENTION
 fn sweep(common: str, limit: u64, now: i64) needs { std.sys.Fs } {
     let .Some(records_at) = private_dir(common, RECORDS_DIR, false) else { return }
-    let records = held(records_at)
+    let records = held(records_at, now)
     // Checks alone leave no directory of copies.
-    let copies_at = private_dir(common, OUTPUTS_DIR, false)
-    let copies = if copies_at is .Some(dir) { held(dir) } else { [] }
-    let size = total(records) + total(copies)
+    let copies = if private_dir(common, OUTPUTS_DIR, false) is .Some(dir) { held(dir, now) } else { [] }
+    let both = records.clone()
+    for copy in copies { both.push(copy.clone()) }
+    let size = total(both)
     let mark = std.path.join(common, SWEPT)
-    let last = if is_regular(mark) is .Some(stat) { stat.modified.ns } else { 0i64 }
-    if size <= limit && now - last < SWEEP_EVERY_NS { return }
+    let last = if time_of(mark) is .Some(then) { age(now, then) } else { std.i64.MAX }
+    if size <= limit && last < SWEEP_EVERY_NS { return }
     std.sys.Fs.write_atomic(mark, []) ?? ()
+    records.sort_by { a, b => b.idle.cmp(a.idle) }
 
     // How many of the remaining records need each copy.
     let needed: std.Map<str, u64> = std.Map.new()
@@ -75,19 +101,15 @@ fn sweep(common: str, limit: u64, now: i64) needs { std.sys.Fs } {
     let by_name: std.Map<str, Held> = std.Map.new()
     for copy in copies {
         let _ = by_name.insert(copy.name.clone(), copy.clone())
-        if (needed.get(copy.name) ?? 0) == 0 && now - copy.used > IN_USE_NS {
-            std.sys.Fs.remove(copy.path) ?? ()
-            size -= copy.len
-        }
+        if (needed.get(copy.name) ?? 0) == 0 && copy.idle > MAX_LOOSE_NS { let _ = drop_file(copy, mut size) }
     }
     for i in 0..records.len() {
-        let idle = now - records[i].used
+        let record = records[i]
         // The rest is younger still.
-        if idle <= IN_USE_NS { break }
-        if passes[i].is_some() && idle <= MAX_IDLE_NS && size <= limit { continue }
-        // Without its record, nobody looks for a copy.
-        std.sys.Fs.remove(records[i].path) ?? ()
-        size -= records[i].len
+        if record.idle <= IN_USE_NS { break }
+        if passes[i].is_some() && record.idle <= MAX_IDLE_NS && size <= limit { continue }
+        // Without its record, nobody looks for a copy. With it, the copy must stay.
+        if !drop_file(record, mut size) { continue }
         let .Some(pass) = passes[i].clone() else { continue }
         for output in pass.outputs {
             let left = (needed.get(output.hash) ?? 1) - 1
@@ -95,9 +117,13 @@ fn sweep(common: str, limit: u64, now: i64) needs { std.sys.Fs } {
             if left > 0 { continue }
             let .Ok(copy) = (try by_name.get(output.hash)) else { continue }
             // Another call can have just written the same copy for a record that is still to come.
-            if now - copy.used <= IN_USE_NS { continue }
-            std.sys.Fs.remove(copy.path) ?? ()
-            size -= copy.len
+            if copy.idle > IN_USE_NS { let _ = drop_file(copy, mut size) }
         }
     }
+}
+
+/// Keeps the cache within its limit after the record of `key` was written.
+// @mara implements REQ-CACHE-RETENTION
+fn tidy(common: str, key: str) needs { std.sys.Fs } {
+    if time_of(record_path(common, key)) is .Some(now) { sweep(common, MAX_STORE_BYTES, now) }
 }

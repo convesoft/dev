@@ -26,3 +26,5 @@ The cache of a clone keeps to 2 GiB. Above that, the longest unused results go f
 There is no lock: an open copy stays readable after its removal, and a copy that is gone makes the task run, which restores it. The limit has no setting yet. `test_cache_retention` exceeds the real limit with sparse files. With 5000 records, a reused check took 10.0 ms instead of 6.8 ms, and 22 ms with the daily look.
 
 Also closed two remarks of the review of #132: an unusual umask could hide a running call from others, and marking an ended call could leave an empty entry.
+
+At f8641cf, a reviewer reproduced six faults, all fixed with tests: a removal during a restore changed the metadata of the open copy and ended the restore; impossible times and sizes ended `dev` with status 101; a long group removed the copies of its own steps before it stored their records; a failed removal still counted as free space and took the copies; a wrong clock stopped the daily look; and a dead entry without write permission prevented every pass. Loose copies now stay for a day instead of ten minutes, because a group can take that long.

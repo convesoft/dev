@@ -428,6 +428,7 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
     }
     c.catch_up(signals, .None)
     let (status, interrupted) = c.result()
+    let offers: Vec<str> = []
     let passed: Vec<str> = []
     let failed: Vec<str> = []
     let skipped: Vec<str> = []
@@ -436,8 +437,7 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
         if c.steps[i].commands.is_empty() { continue }
         match c.states[i] {
             .Passed => {
-                // @mara implements REQ-CACHE-PASS
-                if c.lanes[i].offer is .Some(message) { dev.cache.publish(message) }
+                if c.lanes[i].offer is .Some(message) { offers.push(message.clone()) }
                 passed.push(c.names[i].clone())
             }
             .Failed { status: step_status } => {
@@ -447,6 +447,8 @@ pub fn run_report(signals: dev.process.Signals, steps: Vec<dev.plan.Step>, strip
             _ => skipped.push(c.names[i].clone()),
         }
     }
+    // @mara implements REQ-CACHE-PASS
+    dev.cache.publish(offers)
     let stopped_by: Option<i32> = if c.cancelled.is_some() { c.cancelled } else if status != 0 { c.signal } else { .None }
     Report { status, first_failure_status, stopped_by, interrupted, passed, failed, skipped }
 }

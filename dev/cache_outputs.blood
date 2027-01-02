@@ -22,9 +22,12 @@ fn fresh(dir: str) -> str needs { dev.process.Libc } {
     std.path.join(dir, ".dev-output-${dev.process.Libc.getpid()}-${std.perf.now_ns()}")
 }
 
-/// Writes the contents of `source` to `fd`, and returns their digest and the metadata of `source`.
-/// A large file takes a while, so a signal ends it.
-fn pour(signals: dev.process.Signals, source: str, fd: std.os.Fd) -> (str, std.sys.Stat) needs { std.sys.Fs, dev.process.Libc } fails { Unreadable, std.sys.IoError, dev.process.Stopped } {
+/// What was copied. Only a `steady` source had no change in between. Removing the name of an open file
+/// counts as a change too, so a reader of a stored copy compares the digest instead.
+struct Poured { hash: str, stat: std.sys.Stat, steady: bool }
+
+/// Writes the contents of `source` to `fd`. A large file takes a while, so a signal ends it.
+fn pour(signals: dev.process.Signals, source: str, fd: std.os.Fd) -> Poured needs { std.sys.Fs, dev.process.Libc } fails { Unreadable, std.sys.IoError, dev.process.Stopped } {
     let input = std.sys.Fs.open_os(std.path.OsPath.from_str(source), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move input)
     let before = std.sys.Fs.stat_fd(input)?
@@ -41,12 +44,12 @@ fn pour(signals: dev.process.Signals, source: str, fd: std.os.Fd) -> (str, std.s
         hash.update(chunk)
         std.sys.Fs.write_all(fd, chunk.view_of())?
     }
-    if total != before.len || !unchanged(before, std.sys.Fs.stat_fd(input)?) { fail Unreadable {} }
-    (std.enc.hex_32(hash.finish()), before)
+    let steady = total == before.len && unchanged(before, std.sys.Fs.stat_fd(input)?)
+    Poured { hash: std.enc.hex_32(hash.finish()), stat: before, steady }
 }
 
 /// Copies `source` to the new file `new`, and removes that again after an error.
-fn copy(signals: dev.process.Signals, source: str, new: str, mode: u32) -> (str, std.sys.Stat) needs { std.sys.Fs, dev.process.Libc } fails { Unreadable, std.sys.IoError, dev.process.Stopped } {
+fn copy(signals: dev.process.Signals, source: str, new: str, mode: u32) -> Poured needs { std.sys.Fs, dev.process.Libc } fails { Unreadable, std.sys.IoError, dev.process.Stopped } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o600)?
     defer std.sys.Fs.close_quiet(move fd)
     errdefer { std.sys.Fs.remove(new) ?? () }
@@ -67,13 +70,13 @@ fn capture(signals: dev.process.Signals, common: str, root: str, paths: Vec<str>
     for path in paths {
         if !dev.extension.clear_output(root, path) { return .None }
         let new = fresh(dir)
-        let (hash, stat) = copy(signals, std.path.join(root, path), new, 0o600) catch {
+        let Poured { hash, stat, steady } = copy(signals, std.path.join(root, path), new, 0o600) catch {
             Unreadable {} => return .None,
             std.sys.IoError { .. } => return .None,
             dev.process.Stopped { signal } => fail dev.process.Stopped { signal },
         }
         let mode = (stat.mode & 0o7777u16).to_u64()
-        let moved = ordinary(mode) && (try std.sys.Fs.rename(new, std.path.join(dir, hash))).is_ok()
+        let moved = steady && ordinary(mode) && (try std.sys.Fs.rename(new, std.path.join(dir, hash))).is_ok()
         if !moved {
             std.sys.Fs.remove(new) ?? ()
             return .None
@@ -99,7 +102,7 @@ fn stage(signals: dev.process.Signals, dir: str, root: str, output: Output) -> O
     let folder = std.path.parent(target) ?? root.clone()
     std.sys.Fs.make_dir_all(folder)?
     let new = fresh(folder)
-    let (hash, _) = copy(signals, std.path.join(dir, output.hash), new, output.mode.to_u32())?
+    let Poured { hash, .. } = copy(signals, std.path.join(dir, output.hash), new, output.mode.to_u32())?
     if hash != output.hash {
         std.sys.Fs.remove(new) ?? ()
         fail Unreadable {}

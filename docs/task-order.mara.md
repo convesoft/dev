@@ -236,9 +236,9 @@ If a copy is missing or damaged, or a file cannot be replaced, run the task. A r
 | Contributes to | [GOAL-NATIVE-TOOLS](product.mara.md#01MAT5N01PYARN41ZQCC1CHX0R) |
 | Derives from | [REQ-CACHE-OUTPUTS](#01MBB5D6DF7EY6H0KMDSMV5ASR) |
 
-The records and copies of a clone take at most 2 GiB. When a call stores or reuses a pass and the cache is above that, remove the results that were unused for the longest time first. A copy stays while another result needs it. At least once a day of use, also remove results that nobody used for 30 days, damaged records, and copies that belong to no record, such as those of an interrupted call.
+The records and copies of a clone take at most 2 GiB. When a call stores or reuses a pass and the cache is above that, remove the results that were unused for the longest time first. A copy stays while another result needs it. At least once a day of use, also remove results that nobody used for 30 days, damaged records, and copies that have belonged to no record for a day, such as those of an interrupted call. A group stores its records only at its end, so its copies can wait that long. A time far in the future counts as old, because a wrong clock set it.
 
-Never remove a file that was written, or a record that was used, in the last ten minutes, because a call can still need it. So many large results in a short time can exceed the limit for that long. A call that is reading a copy finishes with it. A removed result is an ordinary miss.
+Never remove a file that was written, or a record that was used, in the last ten minutes, because a call can still need it. So many large results in a short time can exceed the limit for that long. A call that is reading a copy finishes with it. A removed result is an ordinary miss. If a record cannot be removed, its copies stay.
 
 Remove nothing outside this cache. Each clone has its own, and the caches of compilers stay as they are.
 

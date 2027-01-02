@@ -2,9 +2,12 @@
 import json
 import os
 import shutil
+import signal
+import subprocess
 import time
 
 from cache_support import CacheTest
+from support import commit, git
 
 GIB = 1024 ** 3
 MINUTE = 60
@@ -112,6 +115,7 @@ class CacheRetentionTest(CacheTest):
         recent = self.fake("a", 2 * GIB, MINUTE)
         orphan = self.copies / ("d" * 64)
         orphan.write_text("about to get a record")
+        self.age(orphan, 20 * 60 * MINUTE)
         self.ran("new")
         self.assertGreater(self.total(), 2 * GIB)
         self.assert_kept(*recent, orphan)
@@ -138,3 +142,131 @@ class CacheRetentionTest(CacheTest):
         self.ran("next day")
         self.assert_gone(*old, damaged, scrap)
         self.assert_kept(*idle)
+
+    # @mara verifies REQ-CACHE-RETENTION
+    # @mara verifies REQ-CACHE-PASS
+    def test_impossible_times_and_sizes_end_no_task_and_protect_no_file(self):
+        self.ran("mine")
+        swept = self.common / "dev-cache-swept"
+        for number, seconds in enumerate((300 * 365 * DAY, -10 * DAY)):
+            with self.subTest(seconds):
+                odd = self.fake("a", 3 * GIB, seconds)
+                self.age(swept, seconds)
+                self.ran(f"run {number}")
+                self.assert_gone(*odd)
+                self.assertLess(abs(time.time() - swept.stat().st_mtime), MINUTE)
+        huge = [self.fake(letter, 2 ** 62, 2 * DAY) for letter in "abcde"]
+        self.ran("huge")
+        for pair in huge:
+            self.assert_gone(*pair)
+
+    # @mara verifies REQ-CACHE-RETENTION
+    def test_what_cannot_be_removed_counts_and_keeps_its_copies(self):
+        if os.geteuid() == 0:
+            self.fail("root can remove everything, so run this test as another user")
+        self.ran("mine")
+        record, copy = self.fake("a", 3 * GIB, 5 * DAY)
+        self.records.chmod(0o500)
+        try:
+            self.reused("mine")
+        finally:
+            self.records.chmod(0o700)
+        self.assert_kept(record, copy)
+
+        # Checks store no copy, so they can go on while that directory refuses changes.
+        self.describe()
+        other, _ = self.fake("b", 10, 4 * DAY)
+        self.copies.chmod(0o500)
+        try:
+            self.ran("check")
+        finally:
+            self.copies.chmod(0o700)
+        self.assert_gone(record, other)
+        self.assert_kept(copy)
+
+    # @mara verifies REQ-CACHE-RETENTION
+    def test_restore_in_progress_finishes_after_its_result_is_removed(self):
+        big = 96 * 1024 * 1024
+        self.task("import pathlib\npathlib.Path('out').mkdir(exist_ok=True)\n"
+                  "with open('out/report', 'w') as out:\n"
+                  "    out.write(os.environ['MODE'])\n"
+                  f"    out.truncate({big} if os.environ['MODE'] == 'big' else 5)\n")
+        linked = self.base / "second/linked"
+        git("worktree", "add", "-q", "--detach", str(linked), cwd=self.repo)
+        report = self.repo / "out/report"
+        for attempt in range(20):
+            self.assertEqual(self.check(env=self.mode("big")).returncode, 0)
+            for path in [*self.records.iterdir(), *self.copies.iterdir()]:
+                self.age(path, 5 * DAY)
+            self.fake("a", 2 * GIB, 4 * DAY)
+            report.write_text("old")
+            runs = self.runs()
+            proc = subprocess.Popen([self.dev, "check"], cwd=self.repo, env=self.mode("big"),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            try:
+                while proc.poll() is None and not list(report.parent.glob(".dev-output-*")):
+                    time.sleep(0.0005)
+                proc.send_signal(signal.SIGSTOP)
+                time.sleep(0.02)
+                part = list(report.parent.glob(".dev-output-*"))
+                caught = bool(part) and part[0].stat().st_size < big
+                if caught:
+                    other = self.check(cwd=linked, env=self.mode(f"{attempt:05}"))
+                    self.assertIn("running", other.stderr)
+                    self.assertEqual([p for p in self.copies.iterdir() if p.stat().st_size == big], [])
+                proc.send_signal(signal.SIGCONT)
+                _, err = proc.communicate(timeout=20)
+            finally:
+                proc.kill()
+                proc.wait()
+                proc.stderr.close()
+            if caught:
+                self.assertIn("reused pass", err)
+                self.assertEqual(self.runs(), runs + 1)
+                self.assertEqual(report.stat().st_size, big)
+                # The reuse must not bring back the record of a copy that is gone.
+                self.assertEqual(len([p for p in self.records.iterdir() if p.name != f"{'a' * 64}.json"]), 1)
+                return
+        self.fail("no call was still restoring when it was stopped")
+
+    # @mara verifies REQ-CACHE-RETENTION
+    def test_long_group_keeps_the_copies_of_all_its_steps(self):
+        (self.repo / "dev.toml").write_text(
+            'format = 1\n[task.slow]\nextension = "fixture"\nweight = "light"\n'
+            '[task.fast]\nextension = "fixture"\nweight = "light"\n'
+            '[task.both]\nneeds = ["slow", "fast"]\n')
+        self.origin = commit("feat: group", cwd=self.repo)
+        self.script(self.helper, "import json, sys\nname = json.load(sys.stdin)['task']\n"
+                    "print(json.dumps(dict(version=1, inputs=dict(files=['dev.toml'], trees=['src'], env=[],"
+                    " tools=[], consumes=[], outputs=['out/' + name]))))\n")
+        gate = self.base / "gate"
+        self.task(f"""import pathlib, time
+pathlib.Path('out').mkdir(exist_ok=True)
+pathlib.Path('out', sys.argv[1]).write_text(sys.argv[1])
+end = time.monotonic() + 20
+while sys.argv[1] == 'slow' and not pathlib.Path({str(gate)!r}).exists() and time.monotonic() < end:
+    time.sleep(0.01)
+""")
+        proc = subprocess.Popen([self.dev, "both"], cwd=self.repo, env=self.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.monotonic() + 20
+            while not (self.copies.exists() and [p for p in self.copies.iterdir() if len(p.name) == 64]):
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.01)
+            for path in self.copies.iterdir():
+                self.age(path, 15 * MINUTE)
+            self.records.mkdir(mode=0o700, exist_ok=True)
+            self.fake("a", 3 * GIB, 5 * DAY)
+            gate.touch()
+            _, err = proc.communicate(timeout=20)
+        finally:
+            proc.kill()
+            proc.wait()
+            proc.stderr.close()
+        self.assertEqual(proc.returncode, 0, err)
+        before = self.runs()
+        shutil.rmtree(self.repo / "out")
+        again = self.call("both", cwd=self.repo, env=self.env)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.runs(), before, again.stderr)
