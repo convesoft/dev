@@ -5,7 +5,6 @@ namespace blood
 enum Action {
     Build { entry: str, output: str, target: Option<str> },
     Check,
-    Test,
 }
 
 /// Metadata from a tool in the task's directory and environment. Never invoke the task itself here.

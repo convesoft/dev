@@ -232,7 +232,7 @@ class BloodExtensionTest(DevTest):
         return found
 
     # @mara verifies REQ-BLOOD-INPUTS
-    def test_helper_describes_build_check_and_test_without_running_them(self):
+    def test_helper_describes_build_and_check_without_running_them(self):
         root, tools, log, env = self.fixture()
         marker = "secret-cpu-value-2f9e1c"
         marked = {**env, "BLOOD_CPU": marker}
@@ -271,20 +271,44 @@ class BloodExtensionTest(DevTest):
         self.assertEqual(targeted["outputs"], ["dist/app"])
         self.assertEqual(self.actions(log), [])
 
-        for task, argv in (
-            ("check", ["dev-blood", "check"]),
-            ("test", ["dev-blood", "test"]),
-            ("test", ["dev-blood", "test", "-k", "focused alpha"]),
-        ):
-            reply, ran = self.helper(root, tools, marked, self.request(root, task, argv))
-            inputs = self.described(reply, ran, marker)
-            self.assertEqual(inputs["outputs"], [], inputs)
-            for path in ("workspace.blood", "package.lock", "app/main.blood", "lib/lib.blood"):
-                self.assertTrue(self.covered(inputs, path), (task, path, inputs))
-            self.assertIn("BLOOD_CPU", inputs["env"])
-            self.assertTrue(inputs["tools"])
-            self.assertIn(self.version_token, " ".join(inputs["tools"]))
+        reply, ran = self.helper(root, tools, marked, self.request(root, "check", ["dev-blood", "check"]))
+        inputs = self.described(reply, ran, marker)
+        self.assertEqual(inputs["outputs"], [], inputs)
+        for path in ("workspace.blood", "package.lock", "app/main.blood", "lib/lib.blood"):
+            self.assertTrue(self.covered(inputs, path), (path, inputs))
+        self.assertIn("BLOOD_CPU", inputs["env"])
+        self.assertIn(self.version_token, " ".join(inputs["tools"]))
         self.assertEqual(self.actions(log), [])
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_tests_that_read_undeclared_inputs_run_again_while_a_check_is_reused(self):
+        root, _, log, env = self.fixture()
+        env = {name: value for name, value in env.items()
+               if name not in ("CI", "DEV_CACHE") and not name.startswith(("GITHUB_", "GITLAB_"))}
+        write(root / "app/app_tests.blood", """namespace app
+
+test "reads a file outside every member" {
+    provide { std.sys.Host } {
+        let text: str = std.sys.Fs.read_text("fixtures/value") ?? ""
+        assert text == "good"
+    }
+}
+""")
+        write(root / "fixtures/value", "good")
+        commit("read a fixture", cwd=root)
+        self.assertEqual(self.call("test", cwd=root, env=env).returncode, 0)
+        write(root / "fixtures/value", "bad")
+        ran = self.call("test", cwd=root, env=env)
+        self.assertNotIn("reused pass", ran.stderr)
+        self.assertEqual([verb for verb, _, _ in self.actions(log)], ["test", "test"])
+        self.assertNotEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+        log.unlink()
+        for expected in ("running", "reused pass"):
+            ran = self.call("check", cwd=root, env=env)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertIn(expected, ran.stderr)
+        self.assertEqual([verb for verb, _, _ in self.actions(log)], ["check"])
 
     # @mara verifies REQ-BLOOD-TASK
     # @mara verifies REQ-BLOOD-INPUTS
@@ -481,7 +505,7 @@ class BloodExtensionTest(DevTest):
             self.assertNotEqual(ran.returncode, 0)
             self.assertIn("semver", ran.stdout + ran.stderr)
         shutil.copyfile(pathlib.Path(__file__).resolve().parents[2] / "package.lock", root / "package.lock")
-        for words in commands:
+        for words in commands[:2]:
             request = self.request(root, words[0], ["dev-blood", *words, "--offline"])
             inputs = self.described(*self.helper(root, tools, env, request))
             self.assertIn("blood package semver", " ".join(inputs["tools"]))
