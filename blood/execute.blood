@@ -1,0 +1,62 @@
+/// Runs the Blood task the caller asks for, replacing this process with the compiler.
+namespace blood
+
+const EXECUTE_HELP: str = """
+    Usage:
+      dev-blood build [ARG...]
+      dev-blood check [ARG...]
+      dev-blood test [ARG...]
+
+    Runs the Blood compiler with the task name `build`, `check` or `test` and every further
+    argument unchanged, so all options and arguments that Blood accepts pass through. For example:
+      dev-blood build app.main --release -o dist/app
+    runs `blood build app.main --release -o dist/app` once.
+
+    Options:
+      --help     Shows this text
+      --version  Shows the version
+    """
+
+/// Runs `blood` with the requested task and every raw argument after it, or reports why it cannot.
+// @mara implements REQ-BLOOD-TASK
+fn execute(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.sys.Stdio, dev.process.Libc } {
+    if words.is_empty() {
+        std.sys.Stdio.eprintln("dev-blood: A command is missing.\nRun `dev-blood --help` to see how to use it.")
+        return 2
+    }
+    let first = words[0].view_of()
+    let shown: Option<str> = if first == std.bytes.of_str("--help").view_of() {
+        .Some(EXECUTE_HELP.trim())
+    } else if first == std.bytes.of_str("--version").view_of() {
+        .Some("dev-blood ${dev.help.VERSION}")
+    } else {
+        .None
+    }
+    if shown is .Some(text) {
+        std.sys.Stdio.write_out("$text\n") catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("dev-blood: cannot write the output: $kind")
+                return 1
+            }
+        }
+        return 0
+    }
+    if first != std.bytes.of_str("build").view_of()
+        && first != std.bytes.of_str("check").view_of()
+        && first != std.bytes.of_str("test").view_of()
+    {
+        let name = std.text.from_utf8_lossy(first)
+        std.sys.Stdio.eprintln("dev-blood: Not a command: $name\nRun `dev-blood --help` to see how to use it.")
+        return 2
+    }
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("blood"))]
+    for word in words { argv.push(word.clone()) }
+    let path = std.sys.Env.var_bytes("PATH") ?? std.bytes.Bytes.from_vec(std.bytes.of_str("/bin:/usr/bin"))
+    let why = dev.process.become(argv, path)
+    if why.errno == std.os.ENOENT {
+        std.sys.Stdio.eprintln("dev-blood: cannot find the program blood on PATH")
+        return 127
+    }
+    std.sys.Stdio.eprintln("dev-blood: cannot start the program blood (error ${why.errno})")
+    126
+}

@@ -54,7 +54,7 @@ fn clear_output(root: str, rel: str) -> bool needs { std.sys.Fs } {
 }
 
 // @mara implements REQ-EXTENSION-INPUTS
-priv fn valid_paths(root: str, inputs: Inputs) -> bool needs { std.sys.Fs } {
+pub fn valid_paths(root: str, inputs: Inputs) -> bool needs { std.sys.Fs } {
     if !clean_all(inputs.files, false) || !clean_all(inputs.consumes, false) { return false }
     if !clean_all(inputs.trees, true) || !clean_all(inputs.outputs, false) { return false }
     if !separate(inputs.outputs) { return false }

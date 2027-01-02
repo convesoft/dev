@@ -1,0 +1,202 @@
+/// What a build reads, from package metadata alone. Nothing here compiles or opens a store.
+namespace blood
+
+@derive(std.Json)
+struct Source { kind: str, path: Option<str>, commit: Option<str>, hash: Option<str> }
+
+/// The fields used from `blood pkg info NAME --json`.
+@derive(std.Json)
+struct Package {
+    ok: bool,
+    name: str,
+    version: Option<str>,
+    source: Source,
+    deps: Vec<str>,
+    test_deps: Option<Vec<str>>,
+    allow_ffi: bool,
+    entry: Option<str>,
+    ffi_summary: Option<str>,
+}
+
+/// `None` when Blood does not know the package or its native inputs cannot all be named.
+// @mara implements REQ-BLOOD-INPUTS
+fn package_named(name: str) -> Option<Package> needs { std.sys.Process } {
+    let .Some(text) = probe(["blood", "pkg", "info", name.clone(), "--json"]) else { return .None }
+    let .Ok(package) = (try std.json.decode<Package>(text)) else { return .None }
+    if !package.ok || package.name != name { return .None }
+    // C sources and libraries read headers and archives of the machine, which no list here covers.
+    let native = package.ffi_summary ?? (if package.allow_ffi { "unknown" } else { "" })
+    if !native.is_empty() && !native.ends_with("(0 c_sources, 0 libs)") { return .None }
+    .Some(package)
+}
+
+/// The package with the longest name that is a prefix of `entry`. Package names can contain dots.
+// @mara implements REQ-BLOOD-INPUTS
+fn owner(entry: str) -> Option<Package> needs { std.sys.Process } {
+    let parts = entry.split(".")
+    for part in parts {
+        if part.is_empty() || part.starts_with("-") { return .None }
+    }
+    for dropped in 1..parts.len() {
+        let name = std.text.join(parts.slice(0, parts.len() - dropped), ".")
+        let .Some(package) = package_named(name) else { continue }
+        if package.source.kind != "workspace" || package.entry != .Some(entry.clone()) { return .None }
+        return .Some(package)
+    }
+    .None
+}
+
+priv fn is_hex(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// The locked contents of a fetched package. It leaves out the URL, which can hold credentials.
+// @mara implements REQ-BLOOD-INPUTS
+priv fn identity(package: Package) -> Option<str> {
+    let .Some(commit) = package.source.commit.clone() else { return .None }
+    let .Some(hash) = package.source.hash.clone() else { return .None }
+    if package.source.kind != "git" || !is_hex(commit) || (commit.len() != 40 && commit.len() != 64) { return .None }
+    if !hash.starts_with("blake3:") || hash.len() != 71 || !is_hex(hash[7..hash.len()]) { return .None }
+    .Some("blood package ${package.name} ${package.version ?? "-"} $commit $hash")
+}
+
+/// The members that workspace.blood lists. `None` for a pattern, or for anything but plain strings.
+// @mara implements REQ-BLOOD-INPUTS
+priv fn members(text: str) -> Option<Vec<str>> {
+    let lines: Vec<str> = []
+    for line in text.lines() {
+        let code = line.split("//")[0]
+        // A "//" inside a string would hide the rest of the line.
+        if code.split("\"").len() % 2 == 0 { return .None }
+        lines.push(code.clone())
+    }
+    let halves = std.text.join(lines, " ").split("members:")
+    if halves.len() != 2 { return .None }
+    let after = halves[1].trim()
+    if !after.starts_with("[") { return .None }
+    let list = after[1..after.len()].clone()
+    let pieces = list.split("\"")
+    let found: Vec<str> = []
+    // Even pieces lie outside the quotes, odd ones inside.
+    for i in 0..pieces.len() {
+        let piece = pieces[i]
+        if i % 2 == 0 {
+            let between = piece.replace(" ", "").trim()
+            if between.starts_with("]") || between.starts_with(",]") { return .Some(found) }
+            if !between.is_empty() && between != "," { return .None }
+            continue
+        }
+        let path = std.path.normalize(piece)
+        if piece.is_empty() || piece.contains("*") || piece.contains("\\") || path.starts_with("/") || path.starts_with("..") { return .None }
+        found.push(path)
+    }
+    .None
+}
+
+/// Whether the directory holds only regular files and directories. A link can lead out of the tree.
+// @mara implements REQ-BLOOD-INPUTS
+priv fn is_plain_tree(root: str) -> bool needs { std.sys.Fs } {
+    let open: Vec<str> = [root.clone()]
+    while open.len() > 0 {
+        let dir = open.pop() ?? ""
+        let .Ok(entries) = (try std.sys.Fs.list(dir)) else { return false }
+        for entry in entries {
+            if entry.name == ".git" { continue }
+            match entry.kind {
+                .File => {},
+                .Dir => open.push(std.path.join(dir, entry.name)),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = (try std.sys.Fs.stat(path)) else { return false }
+    stat.kind == .File
+}
+
+/// The dependency names not seen before, from both `deps` and `test_deps`.
+// @mara implements REQ-BLOOD-INPUTS
+priv fn unseen_deps(package: Package, mut seen: Set<str>) -> Vec<str> {
+    let fresh: Vec<str> = []
+    for name in package.deps {
+        if seen.insert(name.clone()) { fresh.push(name.clone()) }
+    }
+    if package.test_deps is .Some(names) {
+        for name in names {
+            if seen.insert(name.clone()) { fresh.push(name.clone()) }
+        }
+    }
+    fresh
+}
+
+/// The files, trees and tool identities behind a task, from the workspace root.
+/// `None` when any part is uncertain.
+// @mara implements REQ-BLOOD-INPUTS
+fn sources(entry: Option<str>) -> Option<(Vec<str>, Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    // Blood gives a local standard library precedence even outside the listed members.
+    let .Err(error) = (try std.sys.Fs.lstat("std/package.blood")) else { return .None }
+    if error.kind != .NotFound { return .None }
+    let waiting: Vec<Package> = []
+    let seen = Set.new<str>()
+    if entry is .Some(name) {
+        let .Some(first) = owner(name) else { return .None }
+        let _ = seen.insert(first.name.clone())
+        waiting.push(first)
+    }
+    let files: Vec<str> = []
+    for name in ["package.blood", "package.lock", "workspace.blood"] {
+        if is_file(name) {
+            files.push(name.clone())
+        } else if std.sys.Fs.exists(name) ?? true { return .None }
+    }
+    let workspace = files.contains("workspace.blood")
+    if workspace {
+        // Blood parses even unrelated members. A syntax error in one breaks the whole build.
+        let text: Option<str> = try std.sys.Fs.read_text("workspace.blood")
+        let .Some(text) = text else { return .None }
+        let .Some(paths) = members(text) else { return .None }
+        for path in paths {
+            let manifest = if path == "." { "package.blood" } else { "$path/package.blood" }
+            if !is_file(manifest) { return .None }
+            if !files.contains(manifest) { files.push(manifest) }
+            if waiting.len() > 0 && waiting[0].source.path == .Some(path.clone()) { continue }
+            let .Ok(name) = (try std.path.file_name(path)) else { return .None }
+            if !seen.insert(name.clone()) { return .None }
+            let .Some(package) = package_named(name) else { return .None }
+            if package.source.kind != "workspace" || package.source.path != .Some(path.clone()) { return .None }
+            waiting.push(package)
+        }
+    }
+
+    let trees: Vec<str> = []
+    let tools: Vec<str> = []
+    if waiting.is_empty() { return .None }
+    while waiting.len() > 0 {
+        let .Ok(package) = (try waiting.pop()) else { return .None }
+        if package.source.kind == "workspace" {
+            let .Some(path) = package.source.path.clone() else { return .None }
+            let manifest = if path == "." { "package.blood" } else { "$path/package.blood" }
+            // Without a workspace here, another path means that Blood found one above this directory.
+            if (!workspace && path != ".") || !files.contains(manifest) || !is_plain_tree(path) { return .None }
+            if !trees.contains(path) { trees.push(path) }
+        } else {
+            let .Some(tool) = identity(package) else { return .None }
+            tools.push(tool)
+        }
+        for name in unseen_deps(package, mut seen) {
+            let .Some(next) = package_named(name) else { return .None }
+            waiting.push(next)
+        }
+    }
+    files.sort()
+    trees.sort()
+    tools.sort()
+    .Some((files, trees, tools))
+}

@@ -1,0 +1,76 @@
+/// Nominal identities of the tools, target and environment that change a Blood task's result.
+namespace blood
+
+/// The environment settings that `blood test -h` documents as changing a test run.
+const TEST_ENVIRONMENT: [str; 7] = [
+    "BLOOD_TEST_TIMEOUT_MS", "BLOOD_TEST_VM", "BLOOD_TEST_CC", "BLOOD_TEST_COHORT",
+    "BLOOD_TEST_ALL_REACHING", "BLOOD_TEST_PROFILE", "BLOOD_NO_VERDICT_CACHE",
+]
+
+/// Removes absolute executable paths that a tool's version text might echo.
+fn without_path(text: str, executable: str, resolved: str) -> str {
+    let out = if executable.contains("/") {
+        let leaf = std.path.file_name(executable) ?? "compiler"
+        text.replace(executable, leaf)
+    } else {
+        text
+    }
+    if resolved.contains("/") {
+        let leaf = std.path.file_name(resolved) ?? "compiler"
+        out.replace(resolved, leaf)
+    } else {
+        out
+    }
+}
+
+/// Removes `InstalledDir` lines, which name an installation path rather than the compiler.
+fn version_text(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("InstalledDir:") { continue }
+        out.push(trimmed.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// Identifies the Blood compiler, C compiler, target and relevant environment variable names for
+/// `call`, using version metadata only. Returns `None` when a required identity is unavailable.
+// @mara implements REQ-BLOOD-INPUTS
+fn toolchain(call: Action) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let explicit_target: Option<str> = .None
+    let compiler = std.sys.Env.var_non_empty("BLOOD_CC") ?? "clang"
+    let env: Vec<str> = ["BLOOD_CPU", "BLOOD_JOBS", "BLOOD_CC", "BLOOD_KEEP_SYMS"]
+    match call {
+        .Build { target, .. } => explicit_target = target.clone(),
+        .Test => {
+            for name in TEST_ENVIRONMENT { env.push(name.clone()) }
+        }
+        .Check => {}
+    }
+    // Unknown overrides may name external inputs such as a profile or a standard library.
+    for variable in std.sys.Env.vars_bytes() {
+        let .Ok(name) = (try variable.key.to_str()) else { return .None }
+        if name.starts_with("BLOOD_") && !env.contains(name) { return .None }
+    }
+    let .Some(blood_path) = std.sys.which("blood", std.sys.WhichMode.BinaryOnly) else { return .None }
+    let .Some(cc_path) = std.sys.which(compiler, std.sys.WhichMode.BinaryOnly) else { return .None }
+
+    let .Some(blood_version) = probe(["blood", "--version"]) else { return .None }
+    let .Some(cc_version) = probe([compiler.clone(), "--version"]) else { return .None }
+    let .Some(host) = probe([compiler.clone(), "-dumpmachine"]) else { return .None }
+
+    let target = if explicit_target is .Some(name) {
+        if name.is_empty() || name.starts_with("-") || name.contains("\0") { return .None }
+        if name.contains(" ") || name.contains("\t") || name.contains("\n") || name.contains("\r") { return .None }
+        name.clone()
+    } else {
+        if host.contains("\n") || host.contains("\r") || host.contains("\0") { return .None }
+        host.clone()
+    }
+
+    let blood_id = version_text(without_path(blood_version, "blood", blood_path))
+    let cc_id = version_text(without_path(cc_version, compiler, cc_path))
+    if blood_id.is_empty() || cc_id.is_empty() { return .None }
+    .Some(([blood_id, cc_id, "target $target"], env))
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "blood"
+    entry: "blood.main"
+    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "dev", allow_ffi: true }]
+}
