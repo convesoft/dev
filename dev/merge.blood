@@ -44,7 +44,10 @@ fn call(signals: dev.process.Signals, dir: str, ticket: str, words: [str]) -> Op
     let argv: Vec<str> = ["/proc/self/exe"]
     for word in words { argv.push(word.clone()) }
     let told = dev.scope.Told.nothing()
-    let start = dev.process.Start { argv, env: dev.execute.environment_for([dev.config.Variable { name: TICKET.clone(), value: ticket.clone() }], dir, true), path: .None, cwd: dir.clone() }
+    let env: Vec<dev.config.Variable> = [dev.config.Variable { name: TICKET.clone(), value: ticket.clone() }]
+    // Only a check can wait for more commits. Cleanup has to run in any case.
+    env.push(dev.config.Variable { name: dev.merge_queue.BATCH.clone(), value: if words[0] == "verify" { ticket.clone() } else { "" } })
+    let start = dev.process.Start { argv, env: dev.execute.environment_for(env, dir, true), path: .None, cwd: dir.clone() }
     let outcome = dev.process.run(signals, start, true, .None, .None, mut told) catch {
         dev.process.CannotStart { errno, .. } => {
             say("cannot start dev in the merge candidate (error $errno)")
@@ -236,64 +239,76 @@ fn newest(signals: dev.process.Signals, remote: dev.merge_remote.Remote) -> str 
     base
 }
 
-fn moved(remote: dev.merge_remote.Remote) needs { std.sys.Stdio } { say("${remote.branch} of ${remote.name} moved, so the merge starts again") }
-
-/// Publishes for the queue in `queue`, where `own` is the first ticket: its commit, and those of others
+/// Publishes for the queue in `queue`, where `name` is the first ticket: its commit, and those of others
 /// that wait for the same branch. Returns what became of its own.
 // @mara implements REQ-MERGE-QUEUE
+// @mara implements REQ-MERGE-BATCH
 // @mara implements REQ-MERGE-RECOVERY
-fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, own: dev.merge_queue.Entry) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped, dev.queue.Unavailable } {
+fn lead(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: str, name: str) -> End needs { std.sys.Env, std.sys.FsSys, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, dev.process.Libc } fails { Refused, dev.merge_remote.Failed, dev.process.Stopped, dev.queue.Unavailable } {
     sweep(remote.root)?
-    let commit = own.submission.commit.clone()
+    // Empty while the batch has to be made, also again.
     let batch: Vec<str> = []
     let commits: Vec<str> = []
     let moves: u64 = 0
     while moves < ATTEMPTS {
         let base = newest(signals, remote)?
         if batch.is_empty() {
+            let own = own_turn(queue, name)?
             // An earlier publisher can have ended after the update and before its answer.
-            if dev.merge_remote.contains(signals, remote, base, commit)? {
+            if dev.merge_remote.contains(signals, remote, base, own.submission.commit)? {
                 for id in own.candidates {
                     let is_there = dev.merge_remote.contains(signals, remote, base, id) catch { dev.merge_remote.Failed { .. } => false, _ => ? }
                     if is_there { return .Answer { answer: .Published { id: id.clone() } } }
                 }
                 return .Answer { answer: .Contained }
             }
+            let entries = dev.merge_queue.read(queue, false)?
+            let seen: u64 = 0
+            for entry in entries { seen = std.num.max(seen, entry.sequence) }
             let names: Vec<str> = []
-            for other in dev.merge_queue.partners(dev.merge_queue.read(queue, false)?, own) {
+            for other in dev.merge_queue.partners(entries, own) {
                 // One that is merged, or that Git cannot find, learns this on its own turn.
                 let is_merged = dev.merge_remote.contains(signals, remote, base, other.submission.commit) catch { dev.merge_remote.Failed { .. } => true, _ => ? }
                 if !is_merged { names.push(other.name.clone()) }
             }
-            for entry in dev.merge_queue.take(queue, own.name, names)? {
+            commits = []
+            for entry in dev.merge_queue.take(queue, name, names, seen)? {
                 batch.push(entry.name.clone())
                 if !commits.contains(entry.submission.commit) { commits.push(entry.submission.commit.clone()) }
             }
         }
         let end = attempt(signals, remote, base, commits, false, queue, batch)?
-        let others = batch.filter { name => name != own.name }
         match end {
             .Again => {
                 moves += 1
-                moved(remote)
+                say("${remote.branch} of ${remote.name} moved, so the merge starts again")
             }
             .Answer { answer } => {
+                let others = batch.filter { other => other != name }
                 if !others.is_empty() {
                     dev.merge_queue.tell(queue, others, dev.merge_queue.event_of(answer)) catch { dev.queue.Unavailable { why } => say("cannot tell the other calls the result, so they ask the remote: $why") }
                 }
                 return end
             }
             .Rejected { status } => {
-                if commits.len() == 1 { return .Status { status } }
-                say("${commits.len()} commits do not merge or pass together, so each is checked alone")
-                dev.merge_queue.tell(queue, others, dev.merge_queue.Event { kind: "alone", value: "" })?
-                batch = [own.name.clone()]
-                commits = [commit.clone()]
+                if !own_turn(queue, name)?.is_reopened {
+                    if commits.len() == 1 { return .Status { status } }
+                    say("${commits.len()} commits do not merge or pass together, so each is checked alone")
+                    dev.merge_queue.tell(queue, batch, dev.merge_queue.Event { kind: "alone", value: "" })?
+                }
+                batch = []
             }
             _ => return end,
         }
     }
     .Again
+}
+
+/// The ticket `name` as it is now. It belongs to the publisher, so it is still the first one.
+fn own_turn(queue: str, name: str) -> dev.merge_queue.Entry needs { std.sys.Fs, dev.process.Libc } fails { dev.queue.Unavailable } {
+    let now = dev.merge_queue.turn(queue, name)?
+    let .Some(own) = now else { fail dev.merge_queue.lost(queue, name) }
+    own
 }
 
 /// What a call with the ticket `own` tells its user while it waits.
@@ -316,8 +331,7 @@ fn wait(signals: dev.process.Signals, remote: dev.merge_remote.Remote, queue: st
         let .Some(own) = found else { fail dev.merge_queue.lost(queue, name) }
         if own.answer is .Some(answer) { return .Answer { answer: answer.clone() } }
         if dev.merge_queue.open(entries)[0].name == name {
-            let first = dev.merge_queue.turn(queue, name)?
-            if first is .Some(now) { return lead(signals, remote, queue, now)? }
+            if dev.merge_queue.turn(queue, name)?.is_some() { return lead(signals, remote, queue, name)? }
             // An answer or a lost ticket shows in the next look.
             continue
         }

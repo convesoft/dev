@@ -43,7 +43,7 @@ test "a turn comes with what the publisher wrote before it left" {
         // The tickets have to go before an assertion can end the test.
         let (one, two) = (first.name.clone(), second.name.clone())
         let early: Option<Option<Entry>> = try turn(dir, two)
-        let batch: Vec<Entry> = take(dir, one, [two.clone()]) ?? []
+        let batch: Vec<Entry> = take(dir, one, [two.clone()], 0) ?? []
         for (kind, value) in [("candidate", "abc"), ("alone", "")] { tell(dir, [two.clone()], Event { kind: kind.clone(), value: value.clone() }) ?? () }
         let _ = leave(dir, first)
         let now: Option<Option<Entry>> = try turn(dir, two)
@@ -58,4 +58,24 @@ test "a turn comes with what the publisher wrote before it left" {
         assert last is .Some(entry) && entry.answer == .Some(.Failed { why: "no" })
         assert read(dir, false)?.is_empty()
     }
+}
+
+// @mara verifies REQ-MERGE-BATCH
+test "an open batch changes with an arrival or a call that ended, and a closed one does not" {
+    let taken = "{\"kind\":\"taken\",\"value\":\"1-1\"}\n"
+    let batch = "$taken{\"kind\":\"batch\",\"value\":\"2 2\"}\n"
+    let own = ticket(1, "t", batch)?
+    let both: Vec<Entry> = [own.clone(), ticket(2, "t", taken)?]
+    assert !is_changed(both, own)
+    // The publisher looked at 2, but left it for its own turn.
+    assert is_changed([own.clone(), ticket(2, "t", "")?], own)
+    assert !is_changed([own.clone(), ticket(2, "t", taken)?, ticket(3, "other", "")?], own)
+    let more: Vec<Entry> = [own.clone(), ticket(2, "t", taken)?, ticket(3, "t", "")?]
+    assert is_changed(more, own)
+    assert !is_changed(more, ticket(1, "t", "$batch{\"kind\":\"closed\",\"value\":\"\"}\n")?)
+    let again = ticket(1, "t", "$batch{\"kind\":\"reopened\",\"value\":\"7\"}\n{\"kind\":\"reopened\",\"value\":\"5\"}\n{\"kind\":\"reopened\",\"value\":\"\"}\n")?
+    assert is_changed(both, again)
+    assert again.place == .Some(5)
+    // The next batch keeps the place until a command starts.
+    assert ticket(1, "t", "{\"kind\":\"reopened\",\"value\":\"5\"}\n$batch")?.place == .Some(5)
 }

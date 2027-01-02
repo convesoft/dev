@@ -48,7 +48,8 @@ pub linear struct Ticket { pub name: str, priv sequence: u64, priv path: str, pr
 
 /// Why a command got no slot. After `Busy`, an exclusive command waited in vain. `Interrupted` names
 /// the signal that ended the wait.
-pub enum Denied { Busy, Interrupted { signal: i32 }, Unavailable { why: str } }
+/// After `Restarted`, the merge that this command checks needs a new candidate.
+pub enum Denied { Busy, Interrupted { signal: i32 }, Restarted, Unavailable { why: str } }
 
 /// The directory or the lock of the queue cannot be used.
 pub struct Unavailable { pub why: str }
@@ -305,6 +306,9 @@ fn create_held(dir: str, name: str, sequence: u64, content: str) -> Ticket needs
     Ticket { name: name.clone(), sequence, path, file }
 }
 
+/// The place of `ticket` in the queue.
+fn Ticket.place(ticket: Ticket) -> u64 { ticket.sequence }
+
 /// Leaves the queue, or frees the slot.
 pub fn Ticket.release(move ticket: Ticket) needs { std.sys.Fs } {
     let Ticket { name: _, sequence: _, path, file } = ticket
@@ -322,12 +326,19 @@ fn set_state(ticket: Ticket, state: State) needs { std.sys.Fs } fails { Denied }
 /// A new ticket, and where it waits if it may not start at once.
 linear struct Placed { ticket: Ticket, place: Option<str> }
 
-fn enqueue(dir: str, slots: u64, exclusive: bool, work: Work) -> Placed needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
+/// `earlier` is the number of a ticket that is gone and whose place this one may have.
+fn enqueue(dir: str, slots: u64, exclusive: bool, work: Work, earlier: Option<u64>) -> Placed needs { std.sys.Fs, dev.process.Libc } fails { Unavailable, Denied } {
     let mutex = lock(dir)?
     defer { std.sys.Fs.close_quiet(move mutex) }
     let found = scan(dir, true) catch { std.sys.IoError { kind, .. } => fail .Unavailable { why: "cannot read $dir: $kind" } }
     let sequence = number_after(found.last)
+    if earlier is .Some(place) {
+        let is_free = true
+        for entry in found.entries { is_free = is_free && entry.sequence != place }
+        if is_free { sequence = place }
+    }
     found.entries.push(Entry { sequence, pid: 0, state: .Waiting, exclusive, work: work.clone(), since: std.time.Timestamp { ns: 0 } })
+    found.entries.sort_by { a, b => a.sequence.cmp(b.sequence) }
     let starts = may_start(found.entries, sequence, slots)
     // The one that nobody can read may be running.
     if starts && exclusive { if found.unreadable is .Some(why) { fail .Unavailable { why: why.clone() } } }
@@ -365,13 +376,14 @@ priv fn look(dir: str, slots: u64, exclusive: bool, overdue: bool, ticket: Ticke
 /// `beside` the step that waits if its call has several.
 // @mara implements REQ-QUEUE-FAILURE
 // @mara implements REQ-WAIT-SIGNALS
-fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str, beside: Option<dev.output.Place>) needs { std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
+fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, seconds: u64, ticket: Ticket, place: str, beside: Option<dev.output.Place>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
     let looked = std.perf.now_ns()
     // The time that counts for the limit.
     let spent: u64 = 0
     let shown = place.clone()
     while true {
         if dev.process.pause(signals, POLL_NS) is .Some(signal) { fail .Interrupted { signal } }
+        if dev.merge_queue.must_restart(.Some(ticket.sequence), false) { fail .Restarted }
         let entries: Vec<Entry> = []
         // Most looks need no lock. A look that fails says nothing, so the next step finds out more.
         if (try scan(dir, false)) is .Ok(found) { entries = found.entries.clone() }
@@ -413,7 +425,7 @@ fn wait(signals: dev.process.Signals, dir: str, slots: u64, exclusive: bool, sec
 // @mara implements ADR-OWN-QUEUE
 pub fn take(signals: dev.process.Signals, settings: dev.machine.Settings, exclusive: bool, work: Work, beside: Option<dev.output.Place>) -> Ticket needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, dev.process.Libc } fails { Denied } {
     let dir = directory() catch { Unavailable { why } => fail .Unavailable { why } }
-    let Placed { ticket, place } = enqueue(dir, settings.slots, exclusive, Work { command: shortened(work.command), ..work.clone() }) catch {
+    let Placed { ticket, place } = enqueue(dir, settings.slots, exclusive, Work { command: shortened(work.command), ..work.clone() }, dev.merge_queue.earlier_place()) catch {
         Unavailable { why } => fail .Unavailable { why }
         _ => ?,
     }
