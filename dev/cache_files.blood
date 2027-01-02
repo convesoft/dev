@@ -1,0 +1,158 @@
+/// Fingerprints the files that a task reads, independently of where its checkout lies.
+namespace dev.cache
+
+/// A file could not be read completely, or is no regular file or directory.
+@derive(Copy)
+struct Unreadable {}
+
+const READ_SIZE: u64 = 65_536
+
+/// Whether both describe one file with no change in between.
+fn unchanged(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.kind == b.kind && a.dev == b.dev && a.inode == b.inode && a.mode == b.mode && a.len == b.len
+        && a.modified.ns == b.modified.ns && a.changed.ns == b.changed.ns
+}
+
+/// The digest of the open regular file `fd` and its metadata.
+fn content(fd: std.os.Fd) -> (str, std.sys.Stat) needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let before = std.sys.Fs.stat_fd(fd)?
+    if before.kind != .File { fail Unreadable {} }
+    let hash = std.hash.Blake3.new()
+    let chunk = std.bytes.Bytes.with_capacity(READ_SIZE)
+    let total: u64 = 0
+    loop {
+        chunk.clear()
+        let count = std.sys.Fs.read_some(fd, mut chunk)?
+        if count == 0 { break }
+        hash.update(chunk)
+        total += count
+    }
+    if total != before.len || !unchanged(before, std.sys.Fs.stat_fd(fd)?) { fail Unreadable {} }
+    (std.enc.hex_32(hash.finish()), before)
+}
+
+/// The same for the file at `path`. Opening a pipe must not wait for its writer.
+fn content_at(path: std.path.OsPath, how: std.sys.OpenHow) -> (str, std.sys.Stat) needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(path, how)?
+    defer std.sys.Fs.close_quiet(move fd)
+    content(fd)?
+}
+
+/// The digest of the contents of a regular file. It follows symbolic links, so use it only for a
+/// resolved program and never for a declared input.
+// @mara implements REQ-CACHE-KEY
+fn digest(path: std.path.OsPath) -> Option<str> needs { std.sys.Fs } {
+    let (sum, _) = content_at(path, .ReadNonBlock) catch {
+        Unreadable {} => return .None,
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(sum)
+}
+
+/// Adds the name, type and permissions of one entry.
+fn entry(mut hash: std.hash.Blake3, kind: str, rel: str, stat: std.sys.Stat) {
+    text(mut hash, kind)
+    text(mut hash, rel)
+    text(mut hash, "${stat.mode & 0o7777}")
+}
+
+fn add_file(mut hash: std.hash.Blake3, path: str, rel: str, seen: std.sys.Stat) needs { std.sys.Fs } fails { Unreadable, std.sys.IoError } {
+    let (sum, stat) = content_at(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow)?
+    if !unchanged(seen, stat) { fail Unreadable {} }
+    entry(mut hash, "file", rel, stat)
+    text(mut hash, sum)
+}
+
+/// Adds the checked-out commit if the directory `path` is a repository of its own.
+fn add_revision(mut hash: std.hash.Blake3, path: str, rel: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Unreadable, std.sys.IoError, dev.checkout.Refused, std.Malformed } {
+    let _ = std.sys.Fs.lstat(std.path.join(path, ".git")) catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => return,
+        _ => ?,
+    }
+    // With a broken `.git`, Git would answer for the repository around it.
+    let top = dev.checkout.path_of(path, "--show-toplevel")?
+    if !dev.checkout.same(std.path.OsPath.from_str(top), std.path.OsPath.from_str(path)) { fail Unreadable {} }
+    let commit = std.text.from_utf8(dev.checkout.ask(path, ["rev-parse", "--verify", "HEAD^{commit}"])?)?
+    text(mut hash, "revision")
+    text(mut hash, rel)
+    text(mut hash, commit.trim())
+}
+
+/// Adds everything in the directory `path` except the files of Git itself.
+fn add_dir(mut hash: std.hash.Blake3, path: str, rel: str, seen: std.sys.Stat) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Unreadable, std.sys.IoError, dev.checkout.Refused, std.Malformed } {
+    entry(mut hash, "directory", rel, seen)
+    let listing = std.sys.Fs.list_lossless(path)?
+    if !listing.invalid.is_empty() { fail Unreadable {} }
+    let names = [item.name.clone() for item in listing.entries]
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    for name in names {
+        if name == ".git" { continue }
+        let below = std.path.join(path, name)
+        let below_rel = if rel == "." { name.clone() } else { "$rel/$name" }
+        let stat = std.sys.Fs.lstat(below)?
+        match stat.kind {
+            .File => add_file(mut hash, below, below_rel, stat)?,
+            .Dir => {
+                add_revision(mut hash, below, below_rel)?
+                add_dir(mut hash, below, below_rel, stat)?
+            },
+            _ => fail Unreadable {},
+        }
+    }
+    if !unchanged(seen, std.sys.Fs.lstat(path)?) { fail Unreadable {} }
+}
+
+/// Adds the input `rel`, which must be reachable from `root` without a symbolic link.
+fn add_input(mut hash: std.hash.Blake3, root: str, rel: str, tree: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Unreadable, std.sys.IoError, dev.checkout.Refused, std.Malformed } {
+    let path = root.clone()
+    let stat = std.sys.Fs.lstat(path)?
+    let at = ""
+    if rel != "." {
+        for part in rel.split("/") {
+            if stat.kind != .Dir { fail Unreadable {} }
+            path = std.path.join(path, part)
+            at = if at.is_empty() { part.clone() } else { "$at/$part" }
+            stat = std.sys.Fs.lstat(path)?
+            // An input inside a submodule depends on its commit too.
+            if stat.kind == .Dir { add_revision(mut hash, path, at)? }
+        }
+    }
+    if tree {
+        if stat.kind != .Dir { fail Unreadable {} }
+        add_dir(mut hash, path, rel, stat)?
+    } else {
+        if stat.kind != .File { fail Unreadable {} }
+        add_file(mut hash, path, rel, stat)?
+    }
+}
+
+/// Adds one kind of input. The order in which an extension names its inputs has no meaning.
+fn add_inputs(mut hash: std.hash.Blake3, root: str, kind: str, paths: Vec<str>, tree: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Unreadable, std.sys.IoError, dev.checkout.Refused, std.Malformed } {
+    if !dev.extension.clean_all(paths, tree) { fail Unreadable {} }
+    let sorted = paths.clone()
+    sorted.sort_by { a, b => std.text.cmp(a, b) }
+    text(mut hash, kind)
+    text(mut hash, "${sorted.len()}")
+    for rel in sorted { add_input(mut hash, root, rel, tree)? }
+}
+
+/// Adds the declared files, the consumed outputs and the directory trees below the absolute path
+/// `root`. With `false`, something is missing, unsafe or unreadable, and `hash` is of no use.
+// @mara implements REQ-CACHE-KEY
+fn files(mut hash: std.hash.Blake3, root: str, inputs: dev.extension.Inputs) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } {
+    if !root.starts_with("/") { return false }
+    // With an ignored SIGCHLD, the kernel would discard the exit status of `git`.
+    let prev = std.sys.ProcSys.signal(dev.checkout.CHLD, 0)
+    defer { if prev != std.u64.MAX { let _ = std.sys.ProcSys.signal(dev.checkout.CHLD, prev) } }
+    try {
+        add_inputs(mut hash, root, "files", inputs.files, false)?
+        add_inputs(mut hash, root, "consumes", inputs.consumes, false)?
+        add_inputs(mut hash, root, "trees", inputs.trees, true)?
+    } catch {
+        Unreadable {} => return false,
+        std.sys.IoError { .. } => return false,
+        dev.checkout.Refused { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    true
+}
