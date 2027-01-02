@@ -1,0 +1,409 @@
+"""Checks that dev-blood describes Blood tasks like the compiler and runs each action once."""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+from support import DevTest, commit, git
+
+WORKSPACE = """Workspace {
+    members: ["app", "lib"]
+    toolchain: "0.0.28"
+}
+"""
+
+APP_PACKAGE = """Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    deps: [Dep { name: "lib" }]
+}
+"""
+
+LIB_PACKAGE = """Package {
+    name: "lib"
+    version: "0.1.0"
+}
+"""
+
+APP_MAIN = """namespace app
+
+pub fn greet() -> str {
+    lib.greet()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+"""
+
+APP_TESTS = """namespace app
+
+test "focused alpha" {
+    assert greet() == "hello from lib\\n"
+}
+
+test "focused beta" {
+    assert greet() == "hello from lib\\n"
+}
+"""
+
+LIB = """namespace lib
+
+pub fn greet() -> str {
+    "hello from lib\\n"
+}
+"""
+
+LOCK = """Lock {
+  deps: []
+}
+"""
+
+TASKS = """format = 1
+
+[task.build]
+extension = "blood"
+args = ["app.main", "-o", "dist/app"]
+
+[task.check]
+extension = "blood"
+
+[task.test]
+extension = "blood"
+"""
+
+WRAPPER = """#!%(python)s
+import json
+import os
+import sys
+
+with open(%(log)r, "a") as out:
+    out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+os.execv(%(blood)r, [%(blood)r, *sys.argv[1:]])
+"""
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class BloodExtensionTest(DevTest):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        found = shutil.which("blood")
+        if not found:
+            raise RuntimeError("test_blood_extension needs the pinned blood compiler on PATH")
+        cls.real_blood = os.path.abspath(found)
+        version = subprocess.run([cls.real_blood, "--version"], capture_output=True, text=True, check=True).stdout
+        match = re.search(r"\d+\.\d+\.\d+", version)
+        if not match:
+            raise RuntimeError(f"cannot read the blood version from {version!r}")
+        cls.version_token = match.group(0)
+
+    @staticmethod
+    def program(path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def fixture(self):
+        base = pathlib.Path(self.dir.name, self._testMethodName)
+        root = base / "repo"
+        tools = base / "tools"
+        control = base / "control"
+        for folder in (root, tools, control):
+            folder.mkdir(parents=True, exist_ok=True)
+        root = root.resolve()
+        tools = tools.resolve()
+        control = control.resolve()
+
+        write(root / "dev.toml", TASKS)
+        write(root / "workspace.blood", WORKSPACE.replace("0.0.28", self.version_token))
+        write(root / "package.lock", LOCK)
+        write(root / "app/package.blood", APP_PACKAGE)
+        write(root / "app/main.blood", APP_MAIN)
+        write(root / "app/app_tests.blood", APP_TESTS)
+        write(root / "lib/package.blood", LIB_PACKAGE)
+        write(root / "lib/lib.blood", LIB)
+
+        log = control / "blood.log"
+        self.program(tools / "blood", WRAPPER % {"python": sys.executable, "log": str(log), "blood": self.real_blood})
+        dev_blood = os.environ["DEV_BLOOD"]
+        if not os.path.isabs(dev_blood):
+            raise RuntimeError("DEV_BLOOD must be an absolute path")
+        helper = dev_blood + ".inputs-v1"
+        if not os.path.exists(helper):
+            raise RuntimeError(f"missing {helper} beside DEV_BLOOD")
+        os.symlink(dev_blood, tools / "dev-blood")
+        os.symlink(helper, tools / "dev-blood.inputs-v1")
+
+        git("init", "-q", cwd=root)
+        commit("fixture", cwd=root)
+        os.chdir(root)
+        env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("BLOOD_CPU", None)
+        return root, tools, log, env
+
+    @staticmethod
+    def request(root, task, argv):
+        return {
+            "version": 1,
+            "root": str(root),
+            "cwd": str(root),
+            "project": None,
+            "task": task,
+            "variant": None,
+            "argv": argv,
+        }
+
+    def helper(self, root, tools, env, request):
+        ran = subprocess.run(
+            [str(tools / "dev-blood.inputs-v1")],
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+            cwd=root,
+            env=env,
+            timeout=15,
+        )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        reply = json.loads(ran.stdout)
+        self.assertEqual(set(reply), {"version", "inputs"}, reply)
+        self.assertEqual(reply["version"], 1)
+        return reply, ran
+
+    def described(self, reply, ran, marker=None):
+        inputs = reply["inputs"]
+        self.assertIsNotNone(inputs)
+        self.assertEqual(set(inputs), {"files", "trees", "tools", "env", "consumes", "outputs"})
+        for key, values in inputs.items():
+            self.assertIsInstance(values, list, key)
+            for value in values:
+                self.assertIsInstance(value, str, key)
+        if marker is not None:
+            self.assertNotIn(marker, ran.stdout + ran.stderr)
+            self.assertNotIn(marker, json.dumps(inputs))
+        return inputs
+
+    @staticmethod
+    def covered(inputs, path):
+        if path in inputs["files"]:
+            return True
+        for tree in inputs["trees"]:
+            tree = tree.rstrip("/")
+            if tree == "." or tree == path.rstrip("/") or path.startswith(tree + "/"):
+                return True
+        return False
+
+    @staticmethod
+    def calls(log):
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    @staticmethod
+    def action(argv):
+        """The Blood verb of an invocation, skipping global flags that take a value."""
+        valued = {"--db", "--slot", "--store-branch", "--color", "--format", "--self-profile-trace"}
+        index = 0
+        while index < len(argv):
+            word = argv[index]
+            if word in valued:
+                index += 2
+                continue
+            if word.startswith("-"):
+                index += 1
+                continue
+            return index, word
+        return None, None
+
+    def actions(self, log, verbs=("build", "check", "test")):
+        found = []
+        for entry in self.calls(log):
+            argv = entry["argv"]
+            index, verb = self.action(argv)
+            if verb in verbs:
+                found.append((verb, argv[index + 1:], entry["cwd"]))
+        return found
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_helper_describes_build_check_and_test_without_running_them(self):
+        root, tools, log, env = self.fixture()
+        marker = "secret-cpu-value-2f9e1c"
+        marked = {**env, "BLOOD_CPU": marker}
+
+        reply, ran = self.helper(
+            root,
+            tools,
+            marked,
+            self.request(root, "build", ["dev-blood", "build", "app.main", "-o", "dist/app"]),
+        )
+        inputs = self.described(reply, ran, marker)
+        trees = {tree.rstrip("/") for tree in inputs["trees"]}
+        self.assertTrue({"app", "lib"} <= trees, inputs["trees"])
+        self.assertTrue(self.covered(inputs, "workspace.blood"), inputs)
+        self.assertTrue(self.covered(inputs, "package.lock"), inputs)
+        self.assertEqual(inputs["outputs"], ["dist/app"])
+        self.assertEqual(inputs["consumes"], [])
+        self.assertIn("BLOOD_CPU", inputs["env"])
+        self.assertTrue(inputs["tools"])
+        self.assertIn(self.version_token, " ".join(inputs["tools"]))
+        self.assertEqual(self.actions(log), [])
+        self.assertFalse((root / "dist/app").exists())
+
+        reply, ran = self.helper(
+            root,
+            tools,
+            marked,
+            self.request(
+                root,
+                "build",
+                ["dev-blood", "build", "app.main", "-o", "dist/app", "--target", "aarch64-unknown-linux-gnu"],
+            ),
+        )
+        targeted = self.described(reply, ran, marker)
+        self.assertIn("aarch64-unknown-linux-gnu", " ".join(targeted["tools"]))
+        self.assertEqual(targeted["outputs"], ["dist/app"])
+        self.assertEqual(self.actions(log), [])
+
+        for task, argv in (
+            ("check", ["dev-blood", "check"]),
+            ("test", ["dev-blood", "test"]),
+            ("test", ["dev-blood", "test", "-k", "focused alpha"]),
+        ):
+            reply, ran = self.helper(root, tools, marked, self.request(root, task, argv))
+            inputs = self.described(reply, ran, marker)
+            self.assertEqual(inputs["outputs"], [], inputs)
+            for path in ("workspace.blood", "package.lock", "app/main.blood", "lib/lib.blood"):
+                self.assertTrue(self.covered(inputs, path), (task, path, inputs))
+            self.assertIn("BLOOD_CPU", inputs["env"])
+            self.assertTrue(inputs["tools"])
+            self.assertIn(self.version_token, " ".join(inputs["tools"]))
+        self.assertEqual(self.actions(log), [])
+
+    # @mara verifies REQ-BLOOD-TASK
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_dev_cli_runs_each_blood_action_once_and_preserves_arguments(self):
+        root, tools, log, env = self.fixture()
+
+        ran = self.call("build", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        actions = self.actions(log)
+        self.assertEqual([(verb, args) for verb, args, _ in actions], [("build", ["app.main", "-o", "dist/app"])])
+        for _, _, cwd in actions:
+            self.assertEqual(os.path.realpath(cwd), str(root))
+
+        binary = root / "dist/app"
+        self.assertTrue(binary.is_file())
+        dev_run = subprocess.run([str(binary)], capture_output=True, text=True, cwd=root, timeout=15)
+        direct = subprocess.run(
+            [self.real_blood, "build", "app.main", "-o", "dist/direct"],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        direct_run = subprocess.run([str(root / "dist/direct")], capture_output=True, text=True, cwd=root, timeout=15)
+        self.assertEqual((dev_run.returncode, dev_run.stdout, dev_run.stderr), (0, "hello from lib\n", ""))
+        self.assertEqual(
+            (dev_run.returncode, dev_run.stdout, dev_run.stderr),
+            (direct_run.returncode, direct_run.stdout, direct_run.stderr),
+        )
+
+        log.unlink(missing_ok=True)
+        ran = self.call("check", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("check", [])])
+
+        log.unlink(missing_ok=True)
+        ran = self.call("test", "--", "-k", "focused alpha", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("test", ["-k", "focused alpha"])])
+        self.assertIn("picked=1", ran.stdout + ran.stderr)
+
+        log.unlink(missing_ok=True)
+        ran = self.call("test", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("test", [])])
+        self.assertIn("picked=2", ran.stdout + ran.stderr)
+
+    # @mara verifies REQ-BLOOD-INPUTS
+    def test_helper_declines_unknown_flags_failed_tests_and_missing_output(self):
+        root, tools, log, env = self.fixture()
+        cases = (
+            ("build unknown flag", "build", ["dev-blood", "build", "app.main", "-o", "dist/app", "--unknown-flag"]),
+            ("check unknown flag", "check", ["dev-blood", "check", "--unknown-flag"]),
+            ("test unknown flag", "test", ["dev-blood", "test", "--unknown-flag"]),
+            ("test --failed", "test", ["dev-blood", "test", "--failed"]),
+            ("build missing -o", "build", ["dev-blood", "build", "app.main"]),
+            ("unsupported task", "lint", ["dev-blood", "lint"]),
+        )
+        for name, task, argv in cases:
+            with self.subTest(name):
+                log.unlink(missing_ok=True)
+                reply, ran = self.helper(root, tools, env, self.request(root, task, argv))
+                self.assertEqual(reply, {"version": 1, "inputs": None}, ran.stderr)
+                self.assertEqual(self.actions(log), [])
+
+        log.unlink(missing_ok=True)
+        ran = self.call("test", "--", "--failed", cwd=root, env=env)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertNotIn("ignoring", ran.stderr)
+        self.assertEqual([(verb, args) for verb, args, _ in self.actions(log)], [("test", ["--failed"])])
+
+    # @mara verifies REQ-BLOOD-TASK
+    def test_unsupported_task_is_rejected_and_compiler_failure_status_is_preserved(self):
+        root, tools, log, env = self.fixture()
+
+        direct = subprocess.run(
+            [str(tools / "dev-blood"), "lint"],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            env=env,
+            timeout=15,
+        )
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertTrue((direct.stdout + direct.stderr).strip())
+        self.assertEqual(self.calls(log), [])
+
+        with (root / "dev.toml").open("a") as out:
+            out.write('\n[task.lint]\nextension = "blood"\n')
+        log.unlink(missing_ok=True)
+        ran = self.call("lint", cwd=root, env=env)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertTrue((ran.stdout + ran.stderr).strip())
+        self.assertEqual(self.actions(log), [])
+
+        write(
+            root / "app/main.blood",
+            'namespace app\n\npub fn greet() -> str {\n    lib.greet()\n}\n\npub fn main() -> u64 {\n    "not a number"\n}\n',
+        )
+        direct = subprocess.run(
+            [self.real_blood, "build", "app.main", "-o", "dist/direct"],
+            capture_output=True,
+            text=True,
+            cwd=root,
+            env=env,
+            timeout=60,
+        )
+        self.assertNotEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        log.unlink(missing_ok=True)
+        ran = self.call("build", cwd=root, env=env)
+        self.assertEqual(ran.returncode, direct.returncode, ran.stdout + ran.stderr)
+        self.assertIn("type_mismatch", ran.stdout + ran.stderr)
+        self.assertEqual(
+            [(verb, args) for verb, args, _ in self.actions(log)],
+            [("build", ["app.main", "-o", "dist/app"])],
+        )
