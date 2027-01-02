@@ -7,20 +7,6 @@ const FRESH: str = "--fresh was given"
 /// first, because the inputs of the step can change then.
 pub enum Outlook { Group, Reuse { origin: str }, Run { why: str }, Later { after: u64 } }
 
-/// Whether `root` has every one of `outputs`, or a correct copy of it is stored. `.Some(true)` says that
-/// nothing has to be restored, and `.None` that the task has to run.
-fn in_place(common: str, root: str, outputs: Vec<Output>) -> Option<bool> needs { std.sys.Fs } {
-    let all = true
-    for output in outputs {
-        if !dev.extension.clear_output(root, output.path) { return .None }
-        if is_current(std.path.join(root, output.path), output) { continue }
-        all = false
-        let .Some(dir) = private_dir(common, OUTPUTS_DIR, false) else { return .None }
-        if digest(std.path.OsPath.from_str(std.path.join(dir, output.hash))) != .Some(output.hash.clone()) { return .None }
-    }
-    .Some(all)
-}
-
 /// What a run would do with `step` if nothing changed before it, and whether that leaves every file as it
 /// is. It asks the extension helper, as a run does.
 // @mara implements REQ-VERIFY-PLAN
@@ -35,8 +21,9 @@ fn outlook(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process
         .Unknown { why } => return (.Run { why: why.clone() }, false),
         .Known { common, key: found, .. } => (common.clone(), found.clone()),
     }
+    if !inputs.outputs.is_empty() && !can_claim(step.root) { return (.Run { why: NO_CLAIM }, false) }
     let .Some(pass) = matching(common, id, inputs) else { return (.Run { why: NO_PASS }, false) }
-    let .Some(settled) = in_place(common, step.root, pass.outputs) else { return (.Run { why: NO_COPY }, false) }
+    let .Some(settled) = can_restore(common, step.root, pass.outputs) else { return (.Run { why: NO_COPY }, false) }
     (.Reuse { origin: pass.origin.clone() }, settled)
 }
 
@@ -74,5 +61,6 @@ pub fn outlooks(signals: dev.process.Signals, steps: Vec<dev.plan.Step>) -> Vec<
         found.push(next)
         changes.push(if settled { before } else { .Some(i) })
     }
+    if dev.process.pause(signals, 0) is .Some(signal) { fail dev.process.Stopped { signal } }
     found
 }

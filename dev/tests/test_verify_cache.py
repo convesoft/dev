@@ -2,6 +2,9 @@
 import json
 import os
 import shutil
+import signal
+import subprocess
+import time
 
 from cache_support import CacheTest
 from support import commit
@@ -194,3 +197,78 @@ print(json.dumps(dict(version=1, inputs=dict(files=["dev.toml"], trees=["src"], 
         ran = self.verify()
         self.assertEqual(self.names(), ["build", "pack"])
         self.assertIn("build: running, because no stored pass has these inputs", ran.stderr)
+
+    # @mara verifies REQ-VERIFY-PLAN
+    def test_plan_knows_when_files_cannot_be_restored(self):
+        if os.geteuid() == 0:
+            self.fail("root can write everywhere, so run this test as another user")
+        out, lost = self.repo / "out", "a promised file could not be restored"
+        copies = self.repo / ".git/dev-outputs-v1"
+
+        def missing():
+            self.built.unlink()
+            return out, lost
+
+        def changed():
+            self.built.write_text("old")
+            return out, lost
+
+        def other_mode():
+            self.built.chmod(0o755)
+            return out, lost
+
+        def no_folder():
+            shutil.rmtree(out)
+            return self.repo, lost
+
+        def no_copies():
+            shutil.rmtree(copies)
+            return None, lost
+
+        def no_entry():
+            shutil.rmtree(self.repo / ".git/dev-running-v1")
+            return self.repo / ".git", "its promised files cannot be tracked"
+
+        for spoil in (missing, changed, other_mode, no_folder, no_copies, no_entry):
+            with self.subTest(spoil.__name__):
+                self.verify()
+                self.names()
+                folder, why = spoil()
+                if folder:
+                    folder.chmod(0o555)
+                try:
+                    self.assertEqual(self.plan()["build"], f"run, because {why}")
+                    # The task itself can fail in such a folder.
+                    ran = self.call("verify", cwd=self.repo, env=self.env)
+                finally:
+                    if folder:
+                        folder.chmod(0o755)
+                self.assertIn(f"build: running, because {why}", ran.stderr)
+                self.assertIn("build", self.names())
+
+    # @mara verifies REQ-VERIFY-PLAN
+    # @mara verifies REQ-SIGNALS
+    def test_signal_ends_a_plan_and_ctrl_c_also_its_script(self):
+        ready = self.base / "ready"
+        self.script(self.helper, f"import time\nopen({str(ready)!r}, 'w').close()\ntime.sleep(20)\n")
+        direct = [self.dev, "verify", "--plan"]
+        script = ["bash", "-c", '"$1" verify --plan; echo continued', "bash", self.dev]
+        for words, number, status in ((direct, signal.SIGINT, -signal.SIGINT), (script, signal.SIGINT, -signal.SIGINT),
+                                      (direct, signal.SIGTERM, 128 + signal.SIGTERM)):
+            with self.subTest(words=words[0], number=number):
+                ready.unlink(missing_ok=True)
+                proc = subprocess.Popen(words, cwd=self.repo, env=self.env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, start_new_session=True)
+                try:
+                    end = time.monotonic() + 10
+                    while not ready.exists():
+                        self.assertLess(time.monotonic(), end)
+                        time.sleep(0.01)
+                    # As a terminal does it, to the whole group.
+                    os.killpg(proc.pid, number)
+                    out, _ = proc.communicate(timeout=10)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.communicate()
+                self.assertEqual((proc.returncode, out), (status, ""))

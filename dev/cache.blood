@@ -137,6 +137,7 @@ struct Pending { common: str, key: str, origin: str, inputs: dev.extension.Input
 enum Lookup { Bypass, Hit { origin: str, restored: u64 }, Miss { why: str, pending: Option<Pending> } }
 
 const NO_PASS: str = "no stored pass has these inputs"
+const NO_CLAIM: str = "its promised files cannot be tracked"
 const NO_COPY: str = "a promised file could not be restored"
 
 /// Where a pass of a task would be. `Off` tells why this call or task never reuses one, and `Unknown` why
@@ -181,7 +182,7 @@ fn lookup(signals: dev.process.Signals, step: dev.plan.Step, start: dev.process.
         .Unknown { why } => return .Miss { why: if step.fresh { FRESH } else { why.clone() }, pending: .None },
         .Known { common, key: found, origin } => (common.clone(), found.clone(), origin.clone()),
     }
-    if !inputs.outputs.is_empty() && claim.is_none() { return .Miss { why: "its promised files cannot be tracked", pending: .None } }
+    if !inputs.outputs.is_empty() && claim.is_none() { return .Miss { why: NO_CLAIM, pending: .None } }
     let why = if step.fresh { FRESH } else { NO_PASS }
     if !step.fresh && matching(common, id, inputs) is .Some(pass) {
         why = NO_COPY

@@ -29,3 +29,5 @@ Propose REQ-VERIFY-FRESH and extend REQ-VERIFY-PLAN under ADR-ONE-PLANNER.
 Changed and never seen inputs share the reason "no stored pass has these inputs": a record holds one fingerprint, so it cannot tell which input changed. A `dev` that a task calls itself does not inherit `--fresh`.
 
 From the review of #133: a Blood test covers the overflow of sizes without real files, because ext4 refuses them.
+
+At dc5cdd5, a reviewer found that Ctrl-C during a plan ended `dev` with a plain status 130, so a calling script went on, and that a plan promised reuse where a run could not restore: in a folder without write permission, and without the directory of copies. Both are fixed with tests, as is a Git directory that refuses changes. The check of the plan now stands beside `restore`.

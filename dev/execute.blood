@@ -550,12 +550,19 @@ pub fn run(steps: Vec<dev.plan.Step>) -> u8 needs { std.sys.Env, std.sys.Fs, std
     run_step(signals, working[0], mut told).status
 }
 
-/// What a run of `steps` would do with each now. Fails with the status for `dev` after a signal.
+/// What a run of `steps` would do with each now. Fails with the status for `dev` after a signal, and Ctrl-C
+/// also ends the script that called `dev`.
+// @mara implements REQ-SIGNALS
 // @mara implements REQ-VERIFY-PLAN
 pub fn outlooks(steps: Vec<dev.plan.Step>) -> Vec<dev.cache.Outlook> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, dev.process.Libc } fails { dev.process.NoProcfs, Stopped } {
     let signals = dev.process.watch()?
     defer { dev.process.unwatch(signals) }
-    dev.cache.outlooks(signals, steps) catch { dev.process.Stopped { signal } => fail Stopped { status: 128 + signal.to_u8() } }
+    dev.cache.outlooks(signals, steps) catch {
+        dev.process.Stopped { signal } => {
+            if dev.process.is_interrupt(signal) { dev.process.interrupt(signals) }
+            fail Stopped { status: 128 + signal.to_u8() }
+        }
+    }
 }
 
 /// Runs `steps` in order up to the first failure, returning the failing command's exit status.
